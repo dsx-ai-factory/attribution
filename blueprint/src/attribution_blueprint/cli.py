@@ -281,6 +281,9 @@ def _run_config(
         dump_observations_dir=Path(dump_observations) if dump_observations else None,
         gpus_per_node=config.gpus_per_node,
         observer=pass_observer(config.reporting, logs, config_name),
+        collection_mode=config.collection_mode,
+        batch_window_hours=config.batch_window_hours,
+        batch_max_contexts=config.batch_max_contexts,
     )
 
     try:
