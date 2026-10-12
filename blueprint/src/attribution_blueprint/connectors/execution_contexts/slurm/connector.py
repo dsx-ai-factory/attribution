@@ -466,6 +466,25 @@ def _parse_rows(
     return contexts, unreadable
 
 
+def _apply_head_row_context(contexts: list[SlurmExecutionContext]) -> list[SlurmExecutionContext]:
+    """Give each step row the job-level facts sacct records only on its head row.
+
+    - Steps without their own StdOut/StdErr inherit the head row's paths.
+    """
+    heads = {ctx["sluid"]: ctx for ctx in contexts if "step_id" not in ctx}
+    for step in contexts:
+        head = heads.get(step["sluid"]) if "step_id" in step else None
+        if head is None:
+            continue
+        # The resolved path comes from the head, so a `%N` token uses the
+        # head's first node. Resolve the raw template per step if a site
+        # writes per-node step logs.
+        for field in ("std_out", "std_err"):
+            if field not in step and field in head:
+                step[field] = head[field]
+    return contexts
+
+
 def _assign_attempt_ordinals(
     contexts: list[SlurmExecutionContext],
 ) -> list[SlurmExecutionContext]:
@@ -554,7 +573,7 @@ class SlurmExecutionContextAdapter:
             self.discovery_incomplete = True
             reasons = ", ".join(f"{count} with {reason}" for reason, count in unreadable.items())
             logger.warning(f"sacct: skipped {unreadable.total()} row(s) that could not be read: {reasons}")
-        return _resolve_nonzero_cancellers(_resolve_cancellers(_assign_attempt_ordinals(contexts)))
+        return _resolve_nonzero_cancellers(_resolve_cancellers(_assign_attempt_ordinals(_apply_head_row_context(contexts))))
 
     def _format_sacct_time(self, dt: datetime) -> str:
         """sacct accepts `YYYY-MM-DD[THH:MM[:SS]]` only — no timezone offset.
