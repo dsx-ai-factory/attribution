@@ -70,24 +70,24 @@ def test_unreadable_sacct_rows_mark_discovery_incomplete_and_keep_the_readable_r
     mocker, captured_logs, nodelist, job_ids
 ):
     # No line completes a short row: 9100 has no `|` and comes first, 9101 has 12 fields and a full
-    # row on each side, and 9106 has a newline in StdOut and a `|` in JobName, so its second line would make 15 fields.
+    # row on each side, and 9106 has a newline in StdOut and a `|` in JobName, so its second line would make 16 fields.
     # 9102 has a Start and 9103 an End that are not ISO 8601, and neither has its other time, so neither is skipped
-    # like a pending job. 9104 has no SLUID, and its JobName goes on after a newline with text and 13 `|`, read as a
+    # like a pending job. 9104 has no SLUID, and its JobName goes on after a newline with text and 14 `|`, read as a
     # row with no Start or End whose JobID does not start with a digit. The step 9104.interactive has no SLUID and
     # times that are not ISO 8601, and is skipped before either is checked.
     unreadable_rows = (
         "9100\n"
-        "9102|9102|sluid-9102|SUSPENDED|Ystday 15:00|Unknown|node001||60|cpu=8|/o|/e|alice|train\n"
-        "9103|9103|sluid-9103|CANCELLED|None|15:30:00|node001||60|cpu=8|/o|/e|alice|train\n"
-        "9104|9104||COMPLETED|2026-05-01T15:00:00|2026-05-01T15:30:00|node001||60|cpu=8|/o|/e|alice|train\n"
-        f"notes{'|' * 13}\n"
-        "9104.interactive|9104.interactive||COMPLETED|Ystday 15:00|Ystday 15:30|node001||60|cpu=8|||alice|interactive\n"
+        "9102|9102|sluid-9102|SUSPENDED|Ystday 15:00|Unknown|node001||60|cpu=8|/o|/e|alice||train\n"
+        "9103|9103|sluid-9103|CANCELLED|None|15:30:00|node001||60|cpu=8|/o|/e|alice||train\n"
+        "9104|9104||COMPLETED|2026-05-01T15:00:00|2026-05-01T15:30:00|node001||60|cpu=8|/o|/e|alice||train\n"
+        f"notes{'|' * 14}\n"
+        "9104.interactive|9104.interactive||COMPLETED|Ystday 15:00|Ystday 15:30|node001||60|cpu=8|||alice||interactive\n"
     )
     short_row = "9101|9101|sluid-9101|COMPLETED|2026-05-01T15:00:00|2026-05-01T15:30:00|node001||60|cpu=8|/o|/e\n"
     # 9105 is RUNNING with End Unknown, so it is read, and its JobName stays as it is.
-    running_row = "9105|9105|sluid-9105|RUNNING|2026-05-01T15:00:00|Unknown|node005||60|cpu=8|||alice|train\n"
+    running_row = "9105|9105|sluid-9105|RUNNING|2026-05-01T15:00:00|Unknown|node005||60|cpu=8|||alice||train\n"
     split_row = (
-        "9106|9106|sluid-9106|COMPLETED|2026-05-01T15:00:00|2026-05-01T15:30:00|node001||60|cpu=8|/o\nut|/e|alice|a|b\n"
+        "9106|9106|sluid-9106|COMPLETED|2026-05-01T15:00:00|2026-05-01T15:30:00|node001||60|cpu=8|/o\nut|/e|alice||a|b\n"
     )
     _mock_sacct(mocker, unreadable_rows + FIXTURE.read_text() + short_row + running_row + split_row)
     adapter = SlurmExecutionContextAdapter()
@@ -99,7 +99,7 @@ def test_unreadable_sacct_rows_mark_discovery_incomplete_and_keep_the_readable_r
     assert contexts[-1]["name"] == "train"
     assert adapter.discovery_incomplete is True
     assert logged == [
-        "sacct: skipped 8 row(s) that could not be read: 4 with fewer than 14 fields, "
+        "sacct: skipped 8 row(s) that could not be read: 4 with fewer than 15 fields, "
         "2 with a Start or End that cannot be parsed, 1 with no SLUID (needs Slurm 25.11 or later), "
         "1 with a JobID that does not start with a digit\n"
     ]
@@ -118,7 +118,7 @@ def test_unreadable_sacct_rows_mark_discovery_incomplete_and_keep_the_readable_r
 def test_a_sacct_row_split_by_newlines_in_its_fields_is_read_whole(tmp_path, std_out, std_err, name):
     rows = tmp_path / "rows"
     rows.write_text(
-        f"9200|9200|sluid-9200|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|{std_out}|{std_err}|alice|{name}\n"
+        f"9200|9200|sluid-9200|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|{std_out}|{std_err}|alice||{name}\n"
     )
     sacct = tmp_path / "sacct"
     sacct.write_text(f"#!/bin/sh\ncat '{rows}'\n")
@@ -136,18 +136,18 @@ def test_a_sacct_row_split_by_newlines_in_its_fields_is_read_whole(tmp_path, std
     [
         pytest.param(
             "metrics|stage",
-            "sacct: skipped 1 row(s) that could not be read: 1 with fewer than 14 fields\n",
+            "sacct: skipped 1 row(s) that could not be read: 1 with fewer than 15 fields\n",
             id="a-line-of-2-fields",
         ),
         pytest.param(
             f"metrics{'|' * 9}\nstage",
-            "sacct: skipped 2 row(s) that could not be read: 2 with fewer than 14 fields\n",
+            "sacct: skipped 2 row(s) that could not be read: 2 with fewer than 15 fields\n",
             id="a-line-of-10-fields-then-a-line-with-no-pipe",
         ),
         pytest.param(
-            "7 runs|a|b|c|d|e|f|g|h|i|j|k|l|m",
+            "7 runs|a|b|c|d|e|f|g|h|i|j|k|l|m|n",
             "sacct: skipped 1 row(s) that could not be read: 1 with a Start or End that cannot be parsed\n",
-            id="a-line-of-14-fields-that-starts-with-a-digit",
+            id="a-line-of-15-fields-that-starts-with-a-digit",
         ),
     ],
 )
@@ -157,9 +157,9 @@ def test_each_job_name_line_that_cannot_be_read_is_skipped_as_a_row_and_the_spli
     # A later line of 9300's JobName holds a `|` and starts a row, and the line after it starts a row too. 9301 has a
     # newline in StdOut.
     rows = (
-        "9300|9300|sluid-9300|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|/o|/e|alice|train\n"
+        "9300|9300|sluid-9300|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|/o|/e|alice||train\n"
         f"{later_job_name_lines}\n"
-        "9301|9301|sluid-9301|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|/o\nut|/e|alice|eval\n"
+        "9301|9301|sluid-9301|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|/o\nut|/e|alice||eval\n"
     )
     _mock_sacct(mocker, rows)
     adapter = SlurmExecutionContextAdapter()
@@ -182,7 +182,7 @@ def test_each_job_name_line_that_cannot_be_read_is_skipped_as_a_row_and_the_spli
         pytest.param(
             f"9401{'|' * 9}\n\n \n",
             True,
-            ["sacct: skipped 1 row(s) that could not be read: 1 with fewer than 14 fields\n"],
+            ["sacct: skipped 1 row(s) that could not be read: 1 with fewer than 15 fields\n"],
             id="blank-lines-after-a-row-of-10-fields",
         ),
     ],
@@ -191,7 +191,7 @@ def test_a_blank_line_that_joins_no_row_is_skipped(mocker, captured_logs, lines_
     # The blank lines are skipped. No line is added to a row of 10 fields, so only that row cannot be read.
     _mock_sacct(
         mocker,
-        lines_before + "9400|9400|sluid-9400|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|/o|/e|alice|train\n",
+        lines_before + "9400|9400|sluid-9400|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|/o|/e|alice||train\n",
     )
     adapter = SlurmExecutionContextAdapter()
 
@@ -201,6 +201,17 @@ def test_a_blank_line_that_joins_no_row_is_skipped(mocker, captured_logs, lines_
     assert [(c["job_id"], c["name"]) for c in contexts] == [("9400", "train")]
     assert adapter.discovery_incomplete is incomplete
     assert logged == warnings
+
+
+def test_slurm_pre_2511_row_is_skipped(mocker):
+    # SLURM 25.11+ is required; rows without SLUID are skipped with a warning
+    # rather than fabricating an `id` from job_id.
+    row = (
+        "9100|9100||COMPLETED|2026-05-01T15:00:00|2026-05-01T15:30:00|node[001,003,005]||60|cpu=8|/o|/e|alice||train\n"
+    )
+    _mock_sacct(mocker, row)
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["9100"])
+    assert contexts == []
 
 
 def test_sluid_present(mocker):
@@ -427,7 +438,7 @@ def test_cluster_tz_anchors_naive_sacct_timestamps(mocker):
 
     row = (
         "5001|5001|sluid-tz-5001|COMPLETED|2026-05-01T12:00:00|2026-05-01T13:00:00|"
-        "node100||60|cpu=8|/o|/e|alice|train\n"
+        "node100||60|cpu=8|/o|/e|alice||train\n"
     )
     _mock_sacct(mocker, row)
     contexts = SlurmExecutionContextAdapter(cluster_tz="America/Los_Angeles").discover_by_ids(["5001"])
@@ -450,10 +461,10 @@ def test_cluster_tz_invalid_zone_raises():
 
 def test_jobname_with_embedded_pipe_preserved(mocker):
     """sacct --parsable2 does not escape | inside JobName; the connector must rejoin."""
-    # 15 fields: JobName is "etl|stage1|finalize" (3 pieces) split into 3 columns.
+    # 17 fields: JobName is "etl|stage1|finalize" (3 pieces) split into 3 columns.
     row = (
         "6001|6001|sluid-pn-6001|COMPLETED|2026-05-01T12:00:00|2026-05-01T13:00:00|"
-        "node200||60|cpu=8|/o|/e|bob|etl|stage1|finalize\n"
+        "node200||60|cpu=8|/o|/e|bob||etl|stage1|finalize\n"
     )
     _mock_sacct(mocker, row)
     contexts = SlurmExecutionContextAdapter().discover_by_ids(["6001"])
@@ -469,7 +480,7 @@ def test_cancelled_plus_state_normalized(mocker):
     """sacct's transient `+` suffix on a CANCELLED state must not split downstream verdicts."""
     row = (
         "7001|7001|sluid-cx-7001|CANCELLED+|2026-05-01T12:00:00|2026-05-01T13:00:00|"
-        "node300||60|cpu=8|/o|/e|carol|short\n"
+        "node300||60|cpu=8|/o|/e|carol||short\n"
     )
     _mock_sacct(mocker, row)
     contexts = SlurmExecutionContextAdapter().discover_by_ids(["7001"])
@@ -481,7 +492,7 @@ def test_cancelled_by_state_normalized(mocker):
     `+` suffix path) so we lock down both branches of _parse_state."""
     row = (
         "7002|7002|sluid-cby-7002|CANCELLED by 9001|2026-05-01T12:00:00|2026-05-01T13:00:00|"
-        "node300||60|cpu=8|/o|/e|carol|short\n"
+        "node300||60|cpu=8|/o|/e|carol||short\n"
     )
     _mock_sacct(mocker, row)
     contexts = SlurmExecutionContextAdapter().discover_by_ids(["7002"])
@@ -683,11 +694,11 @@ def test_array_step_row_decomposes_array_id_and_attempt_index(mocker):
     # Head row for the array task, then its numeric step.
     head = (
         "8000_5|8123|sluid-arr-8000-5|COMPLETED|2026-05-01T12:00:00|2026-05-01T12:30:00|"
-        "node400||60|cpu=8|/o|/e|dora|train-array\n"
+        "node400||60|cpu=8|/o|/e|dora||train-array\n"
     )
     step = (
         "8000_5.0|8123|sluid-arr-8000-5|COMPLETED|2026-05-01T12:01:00|2026-05-01T12:29:00|"
-        "node400||60|cpu=8|/o|/e|dora|train-array\n"
+        "node400||60|cpu=8|/o|/e|dora||train-array\n"
     )
     _mock_sacct(mocker, head + step)
     contexts = SlurmExecutionContextAdapter().discover_by_ids(["8000_5"])
@@ -710,13 +721,13 @@ def test_std_out_path_with_slurm_tokens_is_resolved_at_ctx_boundary(mocker):
     token syntax. Verifies architectural rule 3: Slurm-specific parsing
     lives inside the Slurm connector, not in cross-cutting code."""
     # sacct row with StdOut/StdErr templates that carry Slurm tokens.
-    # 14-field --parsable2 row: JobID|JobIDRaw|SLUID|State|Start|End|NodeList|
-    # FailedNode|TimelimitRaw|AllocTRES|StdOut|StdErr|User|JobName
+    # 15-field --parsable2 row: JobID|JobIDRaw|SLUID|State|Start|End|NodeList|
+    # FailedNode|TimelimitRaw|AllocTRES|StdOut|StdErr|User|WorkDir|JobName
     row = (
         "9100|9100|sluid-9100|COMPLETED|2026-05-01T12:00:00|2026-05-01T12:30:00"
         "|node005||60|cpu=8,mem=32G|"
         "/path/to/logs/%u/%x/%j.out|/path/to/logs/${SLURM_JOB_NAME}/${SLURM_JOBID}.err|"
-        "alice|train-mnist"
+        "alice||train-mnist"
     )
     _mock_sacct(mocker, row)
     contexts = SlurmExecutionContextAdapter().discover_by_ids(["9100"])
@@ -737,7 +748,7 @@ def test_std_out_with_array_tokens_resolves_at_ctx_boundary(mocker):
         "8200_3|8201|sluid-8201|COMPLETED|2026-05-01T12:00:00|2026-05-01T12:30:00"
         "|node005||60|cpu=8|"
         "/path/to/logs/%A_%a.out|/path/to/logs/${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}.err|"
-        "alice|x"
+        "alice||x"
     )
     _mock_sacct(mocker, row)
     contexts = SlurmExecutionContextAdapter().discover_by_ids(["8200_3"])
@@ -747,3 +758,16 @@ def test_std_out_with_array_tokens_resolves_at_ctx_boundary(mocker):
     assert ctx["attempt_index"] == 3
     assert ctx["std_out"] == "/path/to/logs/8200_3.out"
     assert ctx["std_err"] == "/path/to/logs/8200_3.err"
+
+
+def _row(job_id, job_id_raw, sluid, state, start, end, std_out="", work_dir=""):
+    return (
+        f"{job_id}|{job_id_raw}|{sluid}|{state}|2026-05-01T{start}|2026-05-01T{end}|node001||60|cpu=8|"
+        f"{std_out}||alice|{work_dir}|train\n"
+    )
+
+
+def test_relative_std_out_is_anchored_to_work_dir(mocker):
+    _mock_sacct(mocker, _row("9500", "9500", "s-rel", "COMPLETED", "12:00:00", "13:00:00", "logs/%j.out", "/w/run"))
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["9500"])
+    assert contexts[0]["std_out"] == "/w/run/logs/9500.out"

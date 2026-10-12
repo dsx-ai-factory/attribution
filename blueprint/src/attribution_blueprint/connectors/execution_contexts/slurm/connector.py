@@ -57,14 +57,16 @@ class SlurmExecutionContext(TypedDict):
     alloc_tres: NotRequired[str]
     std_out: NotRequired[str]
     std_err: NotRequired[str]
+    work_dir: NotRequired[str]
 
 
 # JobName: needed for %x token. JobIDRaw: internal numeric jobid that Slurm
 # substitutes for %j at filename-write time. For array tasks, JobID is the
 # spec form ("1113288_265") but JobIDRaw is the unique numeric ("1117669")
-# — and that's what's in the actual filesystem path.
+# — and that's what's in the actual filesystem path. WorkDir anchors relative
+# StdOut/StdErr paths. JobName stays last because it may contain `|`.
 SACCT_FORMAT = (
-    "JobID,JobIDRaw,SLUID,State,Start,End,NodeList,FailedNode,TimelimitRaw,AllocTRES,StdOut,StdErr,User,JobName"
+    "JobID,JobIDRaw,SLUID,State,Start,End,NodeList,FailedNode,TimelimitRaw,AllocTRES,StdOut,StdErr,User,WorkDir,JobName"
 )
 # The number of fields in a sacct row, separated by `|`. JobName, the last field, can contain `|` itself.
 _FIELD_COUNT = len(SACCT_FORMAT.split(","))
@@ -236,6 +238,13 @@ def _resolve_cancellers(contexts: list[SlurmExecutionContext]) -> list[SlurmExec
     return contexts
 
 
+def _anchor(path: str, work_dir: str) -> str:
+    """Join a relative log path to the job's WorkDir, as Slurm does."""
+    if path == "" or work_dir == "" or path.startswith("/"):
+        return path
+    return f"{work_dir.rstrip('/')}/{path}"
+
+
 def _parse_row(row: str, cluster_tz: ZoneInfo | None = None) -> SlurmExecutionContext | None:
     """Parse one sacct row, or return None for a row the adapter skips on purpose, such as a pending job.
 
@@ -263,6 +272,7 @@ def _parse_row(row: str, cluster_tz: ZoneInfo | None = None) -> SlurmExecutionCo
         std_out,
         std_err,
         user_name,
+        work_dir,
         job_name,
     ) = fields
 
@@ -374,6 +384,8 @@ def _parse_row(row: str, cluster_tz: ZoneInfo | None = None) -> SlurmExecutionCo
         ctx["alloc_tres"] = alloc_tres
     if user_name:
         ctx["user_name"] = user_name
+    if work_dir:
+        ctx["work_dir"] = work_dir
     # std_out/std_err may still carry Slurm filename patterns (`%j`, `%x`,
     # `${SLURM_JOBID}`, ...) depending on the slurmctld configuration —
     # sacct returns the literal template, not always the resolved path.
@@ -382,9 +394,9 @@ def _parse_row(row: str, cluster_tz: ZoneInfo | None = None) -> SlurmExecutionCo
     # log connector then only has to handle generic `{X}` placeholders and
     # never needs to know about Slurm token syntax.
     if std_out:
-        ctx["std_out"] = filename_patterns.substitute(std_out, ctx)
+        ctx["std_out"] = _anchor(filename_patterns.substitute(std_out, ctx), work_dir)
     if std_err:
-        ctx["std_err"] = filename_patterns.substitute(std_err, ctx)
+        ctx["std_err"] = _anchor(filename_patterns.substitute(std_err, ctx), work_dir)
     return ctx
 
 
