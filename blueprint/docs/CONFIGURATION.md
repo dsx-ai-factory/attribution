@@ -1469,7 +1469,7 @@ Fields:
 | ------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `endpoint`          | Yes      | Prometheus-compatible HTTP API base URL.                                                                                |
 | `cluster`           | Yes      | Cluster label value used by bundled PromQL templates.                                                                   |
-| `cluster_from_context` | No | When `true`, a non-empty `cluster` on the execution context replaces `cluster` for that context's queries. Defaults to `false`. |
+| `cluster_from_context` | No | When `true`, a non-empty `cluster` on the execution context replaces `cluster` for that context's queries. In batch mode, contexts are grouped by cluster and each group is queried separately. Defaults to `false`. |
 | `filter_by_cluster` | No | When `false`, bundled templates omit the `{cluster_label}="{cluster}"` selector for cross-cluster stores and `up` preserves `{cluster_label}`. Defaults to `true`. |
 | `node_label`      | No       | Label containing node names, used in queries and results. Defaults to `net_host_name`.                                   |
 | `cluster_label`   | No       | Label containing the cluster name, used in queries and results. Defaults to `s_cluster`.                                |
