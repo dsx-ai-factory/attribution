@@ -580,7 +580,8 @@ def test_producer_id_is_an_identifier(producer_id, valid):
         ("../etc/passwd", False, False),
         ("/etc/localtime", False, False),
         pytest.param("", False, False, id="empty"),
-        ("A" * 65, False, False),
+        pytest.param("A" * 64, False, True, id="64-characters"),
+        pytest.param("A" * 65, False, False, id="65-characters"),
         (3, False, False),
         (None, False, False),
         pytest.param(["UTC"], False, False, id="name-in-a-list"),
@@ -720,10 +721,10 @@ def test_credentials_are_rejected_in_selectors():
 def test_a_credential_like_count_name_is_not_repeated_in_problems():
     token = "ghp_" + "k3y9" * 9
 
-    problems = validate_record(_evidence(counts={token: -1}))
-
-    assert problems
-    assert not any(token in problem or contains_credential(problem) for problem in problems)
+    assert validate_record(_evidence(counts={token: -1})) == [
+        "counts.<name> must be an integer from 0 to 9007199254740991",
+        "counts.<name> (field name) contains credential-like text",
+    ]
 
 
 # Plain JSON

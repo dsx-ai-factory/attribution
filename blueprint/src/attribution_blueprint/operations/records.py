@@ -291,7 +291,8 @@ _MAX_DEPTH = 4
 _JSON_SCALARS = (str, int, float, bool, type(None))
 _MAX_COUNTS = 32
 _MAX_REDACT_INPUT = 4096
-# Ends a message that redact_text cut short.
+# Ends a message that redact_text cut short. It must be one character with no special meaning inside a regex
+# character class, because _LIVE_VALUE puts it inside two.
 _TRUNCATION_MARKER = "…"
 # The longest field name that a problem quotes.
 _MAX_QUOTED_NAME = 64
@@ -619,6 +620,11 @@ def _shown(key: Any) -> str:
     return _REDACTED_NAME
 
 
+def _location_name(key: Any) -> str:
+    """How ``key`` appears in the location that a problem names: as itself, or as a placeholder if not safe to quote."""
+    return key if isinstance(key, str) and _shown(key) != _REDACTED_NAME else _REDACTED_NAME_IN_LOCATION
+
+
 def _is_count(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_INTEGER
 
@@ -675,8 +681,7 @@ def _check_counts(counts: Any, where: str, key_pattern: re.Pattern[str] | None, 
         if not valid_key:
             problems.append(f"{where} has an invalid name {_shown(key)}")
         elif not _is_count(value):
-            name = key if _shown(key) != _REDACTED_NAME else _REDACTED_NAME_IN_LOCATION
-            problems.append(f"{where}.{name} must be an integer from 0 to {MAX_INTEGER}")
+            problems.append(f"{where}.{_location_name(key)} must be an integer from 0 to {MAX_INTEGER}")
 
 
 def _check_reason(reason: Any, problems: list[str]) -> None:
@@ -767,7 +772,7 @@ def _scan(record: dict[str, Any]) -> tuple[list[tuple[str, str]], list[str]]:
         children: list[tuple[Any, str, int]] = []
         if isinstance(value, dict):
             for key, item in value.items():
-                name = key if isinstance(key, str) and _shown(key) != _REDACTED_NAME else _REDACTED_NAME_IN_LOCATION
+                name = _location_name(key)
                 location = f"{where}.{name}" if where else name
                 if isinstance(key, str):
                     strings.append((f"{location} (field name)", key))
