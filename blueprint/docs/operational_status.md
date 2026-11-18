@@ -155,18 +155,23 @@ The statuses mean:
   proposal pending review. `no_work` means discovery completed and found
   nothing to attribute. For Slurm, `no_work` can also mean that `sacct` exited
   with a non-zero code, because the Slurm adapter then logs a warning and
-  returns no jobs. A `sacct` query that is still running after 60 seconds, or
-  that cannot be started, makes the pass raise an error instead, so the pass
-  is `failed`. `skipped` means the configuration never ran, because an earlier
-  configuration in the same invocation failed. Only a `failed` pass makes the
-  Blueprint command exit 1, apart from a pass in which every attempted context
-  conflicted, which the proposal above covers. A `partial` pass never does,
-  although health treats it as a failure. Neither does a `failed` pass with
+  returns no execution contexts. It can also mean that the adapter skipped
+  every row that `sacct` returned, such as rows without a `SLUID`. A `sacct`
+  query that is still running after 60 seconds, or that cannot be started,
+  makes the pass raise an error instead, so the pass is `failed`. `skipped`
+  means the configuration never ran, because an earlier configuration in the
+  same invocation failed. Only a `failed` pass makes the Blueprint command
+  exit 1, apart from a pass in which every attempted context conflicted,
+  which the proposal above covers. A `partial` pass never does, although
+  health treats it as a failure. Neither does a `failed` pass with
   `reason.code` `not_configured`, because a run given neither job IDs nor a
   time window is how a configuration is smoke-tested (refer to
-  [Config Checks](CONFIGURATION.md#config-checks)). `--strict` checks the
-  evidence of every verdict after every pass has finished, so with it the
-  command can exit 1 after every pass has `succeeded`.
+  [Config Checks](CONFIGURATION.md#config-checks)). Nor does a pass
+  interrupted with Ctrl-C, which is `failed` with `reason.code` `interrupted`:
+  the command ends on the interrupt signal instead, which a shell reports as
+  status 130. `--strict` checks the evidence of every verdict after every pass
+  has finished, so with it the command can exit 1 after every pass has
+  `succeeded`.
 - `evidence`: `ok` means everything collected was sent and accepted. Entries
   dropped as expected, such as those outside the job's time window, do not
   change this; their numbers are in `counts`. `partial` means some
