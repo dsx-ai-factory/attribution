@@ -32,7 +32,8 @@ those facts and the installation owner's expectations. Producers never report
 health. Deadlines are part of each check's expectation. Stall detection is not
 built yet, and its threshold will be a setting, not a code constant, so
 changing a deadline, the stall threshold or whether an output is required
-needs no Blueprint release.
+needs no Blueprint release. That the health rules ship in this package is a
+proposal pending review.
 
 ## Record fields
 
@@ -48,14 +49,14 @@ refer to [Fields by kind](#fields-by-kind).
 | `record_id` | Unique record ID, set once when the record is built. A resend keeps it, so consumers drop duplicates. |
 | `kind` | What was observed. Refer to [Record kinds](#record-kinds). |
 | `installation_id` | Stable ID of one independently operated Attribution deployment, such as `example-slurm`. |
-| `component` | The component the record describes: `blueprint`, `attribution_service`, `kubernetes_daemon` (the Pod placement recorder used with Kueue and KAI) or `hub`. |
+| `component` | The component the record describes: `blueprint`, `attribution_service`, `kubernetes_daemon` (the Pod placement recorder used with Kueue and KAI) or `hub`. This closed list is a proposal pending review. |
 | `component_instance` | Operator-chosen name for one instance of the component, such as `service-a`. Never a URL. |
 | `component_version` | Version the component reports. |
 | `path` | Optional processing-path label from the deployment's configuration, such as `production` or `test`. It is metadata: Blueprint has no processing modes behind it. Records without a label are assessed together as unlabeled. There is no default, so an unlabeled run is never reported as production. |
-| `producer_id` | Optional ID of the producer instance that built the record, such as an ID the reporting process generates when it starts. A restart gets a new one. |
+| `producer_id` | Optional ID of the producer instance that built the record, such as an ID the reporting process generates when it starts. A restart gets a new one. That it is optional is a proposal pending review. |
 | `source` | How the observation was made: `report` (Blueprint reported it), `probe` (the Hub checked something itself) or `scrape` (the Hub read metrics). Blueprint's records are `report`. A `delivery` can also be a Hub read-back (`probe`), and a `probe` record is `probe` or `scrape`. |
 | `config` | Name of the Blueprint configuration, normally the configuration file name without `.toml`. |
-| `pass_id` | The run ID: one Blueprint pass over one configuration. It is named `pass_id` because a stored attribution result is already called a run. Every record of a pass carries the same `path` and `config`. |
+| `pass_id` | Identifies one pass: Blueprint's processing of one configuration, from discovery to output. This format says pass, not run, because Blueprint already uses run for other things, such as a stored attribution result. That `pass_id` serves as the run ID is a proposal pending review. Every record of a pass carries the same `path` and `config`. |
 | `seq` | Order of the record within its pass, starting at 0. A gap means records were lost. |
 | `stage` | `discover`, `collect`, `attribute` or `output`: the current stage, or the stage that failed. |
 | `execution` | The existing workload-attempt identity: `context_id`, and when known `scheduler`, `job_id`, `attempt_id` and `cluster`. No other execution-context field is allowed. |
@@ -227,6 +228,9 @@ part of a reason is free text, so it can never carry an exception message, a
 log excerpt or a file path.
 
 ### Reason codes
+
+The list of codes is a proposal pending review, including the name
+`not_configured`, which a health state also has.
 
 | Code | Meaning |
 | --- | --- |
@@ -676,9 +680,11 @@ offers no stable external interfaces.
   Hub to run, and a Blueprint deployment without reporting settings must work
   as it did before.
 
-Records are plain JSON and do not depend on a transport. A transport that uses
-the [CloudEvents specification](https://github.com/cloudevents/spec) maps them
-as follows: `id` is `record_id`, `source` is
+Records are plain JSON and do not depend on a transport. Proposed: a transport
+that uses the [CloudEvents specification](https://github.com/cloudevents/spec)
+maps them as follows. `id` is `record_id`, `source` is
 `/installations/<installation_id>/<component>`, `type` is
-`attribution.operations.<kind>.v1`, `time` is `observed_at`, and `data` is the
+`attribution.operations.<kind>.v1`, or
+`com.nvidia.attribution.operations.<kind>.v1` to follow the reverse-DNS types
+of Blueprint's Kafka output, `time` is `observed_at`, and `data` is the
 record.
