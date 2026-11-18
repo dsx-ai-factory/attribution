@@ -577,12 +577,17 @@ it buffers, logs or sends the record. `safe_reason` builds a reason from an
 exception without its message: it keeps the exception's class name and an
 operating-system error number. For an error raised by the `requests` library,
 it also keeps the HTTP status and the endpoint reduced to scheme, host and
-port. A producer that uses another HTTP client passes the status itself. It
-leaves out any detail that does not fit its format. `redact_text` is for a
-producer's own logs: it masks credentials and query strings and flattens text
-to one printable line of at most 200 characters. If credential-like text
-survives masking, such as the rest of a value after a mask, it replaces the
-whole message. Records never carry its output.
+port. For an error from another HTTP library, the producer passes the status
+itself, and the reason names no endpoint. Blueprint calls the Attribution
+Service through the generated API client, which uses another library: for an
+error response it raises `ApiException` or a subclass, such as
+`ServiceException` for a 5xx status, and the producer passes that exception's
+`status` as `http_status`. The failed verdict request in the examples has such
+a reason. `safe_reason` leaves out any detail that does not fit its format.
+`redact_text` is for a producer's own logs: it masks credentials and query
+strings and flattens text to one printable line of at most 200 characters. If
+credential-like text survives masking, such as the rest of a value after a
+mask, it replaces the whole message. Records never carry its output.
 
 Some identifying information can still appear. `reason.details.endpoint` names
 a host and a port. `execution.job_id` is the scheduler's own job ID: a number

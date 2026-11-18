@@ -169,7 +169,7 @@
     "stage": "attribute",
     "reason": {
       "code": "http_error",
-      "details": {"error_type": "HTTPError", "http_status": 500, "operation": "attribute", "endpoint": "http://127.0.0.1:8000"}
+      "details": {"error_type": "ServiceException", "http_status": 500, "operation": "attribute"}
     }
   },
   {

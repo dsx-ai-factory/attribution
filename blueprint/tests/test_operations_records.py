@@ -15,6 +15,7 @@ from types import MappingProxyType
 
 import pytest
 import requests
+from nvidia_attribution_client.exceptions import ServiceException
 
 from attribution_blueprint.operations import (
     REASON_CODES,
@@ -1323,6 +1324,14 @@ def test_safe_reason_reads_http_details_only_from_requests_errors():
         "details": {"error_type": "Unset"},
     }
     assert safe_reason("http_error", LookAlike()) == {"code": "http_error", "details": {"error_type": "LookAlike"}}
+
+
+def test_safe_reason_builds_the_example_verdict_failure_from_the_service_client_error():
+    # Blueprint's generated API client raises ServiceException for a 5xx response, so the producer passes its status.
+    error = ServiceException(status=500, reason="Internal Server Error")
+    example = dict(_examples())["example_records-09"]
+
+    assert safe_reason("http_error", error, operation="attribute", http_status=error.status) == example["reason"]
 
 
 def test_safe_reason_without_an_error():
