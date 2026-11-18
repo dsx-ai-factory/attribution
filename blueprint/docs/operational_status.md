@@ -185,8 +185,8 @@ The statuses mean:
   `unavailable` means a configured source was missing or unreadable;
   `reason.code` says which, such as `missing_file` or `permission_denied`. A
   connector reports these cases separately only where it can tell them apart.
-  The connectors included with Blueprint cannot yet: a missing file returns no
-  observations, which shows as `empty`.
+  The connectors included with Blueprint cannot yet: a missing or unreadable
+  file returns no observations, which shows as `empty`.
 - `delivery`: `acknowledged` means the output accepted the write, such as a
   Kafka broker acknowledgement. `verified` means the stored result was read
   back. `uncertain` means the outcome is unknown, such as after a timeout.
@@ -570,9 +570,10 @@ An evidence connector fails for one workload attempt:
 
 More examples are in `blueprint/tests/fixtures/operations/example_records.json`
 and `blueprint/tests/fixtures/operations/example_outcomes.json`. Together they
-have an example of every status of every kind. `example_outcomes.json` also
-follows four passes of one configuration: one succeeds, one fails, one is
-interrupted and one is killed.
+have an example of every status of every kind, including `unavailable`
+evidence, which the connectors included with Blueprint cannot report yet.
+`example_outcomes.json` also follows four passes of one configuration: one
+succeeds, one fails, one is interrupted and one is killed.
 
 ## Versioning and compatibility
 
