@@ -272,6 +272,29 @@ _DETAIL_CHECKS: Mapping[str, tuple[Callable[[Any], bool], str]] = {
 }
 _DETAIL_FIELDS = frozenset(_DETAIL_CHECKS)
 _SELECTOR_FIELDS = frozenset({"ids", "nodelist"})
+_WINDOW_FIELDS = frozenset({"start", "end"})
+# Every field name and fixed value that the format defines. None is credential-like, so validation does not scan
+# them, which skips most of the strings in a typical record.
+_FORMAT_WORDS = frozenset(
+    {
+        *_REQUIRED,
+        *_COMMON_OPTIONAL,
+        *(field for fields in _OPTIONAL_BY_KIND.values() for field in fields),
+        *_EXECUTION_FIELDS,
+        *_REASON_FIELDS,
+        *_DETAIL_FIELDS,
+        *_SELECTOR_FIELDS,
+        *_WINDOW_FIELDS,
+        SCHEMA_VERSION,
+        *STATUSES_BY_KIND,
+        *(status for statuses in STATUSES_BY_KIND.values() for status in statuses),
+        *(source for sources in SOURCES_BY_KIND.values() for source in sources),
+        *COMPONENTS,
+        *STAGES,
+        *REASON_CODES,
+        *OPERATIONS,
+    }
+)
 # scheme://host[:port] only: no user information, path, query or fragment.
 _ENDPOINT = re.compile(r"[a-z][a-z0-9+.-]{0,15}://[A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?")
 _TIMEZONE = re.compile(r"[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,2}")
@@ -308,13 +331,19 @@ _REDACTED_NAME = "<redacted name>"
 # Stands in for such a field name in the location that a problem names, such as counts.<name>.
 _REDACTED_NAME_IN_LOCATION = "<name>"
 
-# Names that hold a secret, such as password, DB_PASSWORD, "access_token" or sasl.password. pass and auth count only
-# as a whole word or after a separator, so bypass and oauth do not.
+# Every pattern below reads its input in linear time: a pattern that scans ahead from where it starts also limits
+# where it can start, or stops its scan where the next possible start begins, so no stretch of text is read again for
+# each position in it. Where a pattern can, it starts with literal text, which the regex engine finds quickly, and
+# checks what comes before that text with a lookbehind after it.
+#
+# Words that end the name of a secret, such as password in DB_PASSWORD, "access_token" or sasl.password. pass and auth
+# count only as a whole word or after a separator, so bypass and oauth do not.
 _SECRET_WORDS = (
     r"password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|account[_-]?key"
     r"|private[_-]?key|credentials?|session[_-]?id|signature|sig|pass(?<![A-Za-z]pass)|auth(?<![A-Za-z]auth)"
 )
-_SECRET_KEY = r"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*?(?:" + _SECRET_WORDS + r")"
+# The end of a secret's name. What comes before it in the name does not matter, so it is not part of the match.
+_SECRET_NAME = r"(?:" + _SECRET_WORDS + r")"
 _AUTH_HEADER = r"(?<![A-Za-z0-9_-])(?:proxy-)?authorization"
 # Between a name and its value: the name's closing quote, which JSON inside a JSON string escapes, then : or =.
 _SEPARATOR = r"\\?[\"']?\s*[:=]\s*"
@@ -335,81 +364,82 @@ _LIVE_VALUE = r"(?!" + _MASKED_VALUE + r")\\?[\"']?[^\s,;&'\"}\])" + _TRUNCATION
 # A bearer or basic credential: 8+ token characters including a digit or symbol,
 # so prose such as "Basic authentication failed" is left alone.
 _AUTH_TOKEN = r"(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])[A-Za-z0-9._~+/=-]{8,}"
-# The lookbehind starts a scheme at a token boundary, which keeps the scan linear.
+# A scheme starts only at the beginning of a run of scheme characters, so each run is read once.
 _SCHEME = r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://"
 # URL user info runs to the last @ of the authority, which ends at the first /, ? or #. Python's URL parser, and the
 # clients built on it, read a password that contains an unencoded @ the same way.
 _URL_USERINFO = r"[^\s/?#]*@"
 # Masked URL user info with only the host after it, up to the end of the authority.
 _MASKED_USERINFO = _ANY_MASK + r"@[^\s/?#@]*(?:[\s/?#]|$)"
+# What detection reads after a scheme: up to the first @, past the authority, so an @ that a password with an
+# unencoded / pushed into the path is still found. It stops at the next ://, where that scheme's own scan starts.
+_AFTER_SCHEME = r"(?:[^\s@:]|:(?!//))*+@"
 # The host after user:password@ without a scheme: a domain, an IPv4 address, localhost, or a name with a port.
 _HOST_AFTER_AT = (
     r"(?:[A-Za-z0-9.-]+\.[A-Za-z]{2,}|[0-9]{1,3}(?:\.[0-9]{1,3}){3}|localhost\b|[A-Za-z0-9-]+:[0-9]{1,5}\b)"
 )
 # User info without a scheme: user:password@host. The user name starts with a letter, so a time such as 08:00:00 is
 # not taken for one. The password may contain : and @, so it runs to the last @ before a host. The pattern starts only
-# at the beginning of a whitespace-separated token, and its atomic group commits to the token's first user name, so
-# each token is read once however many colons it holds. Group 1 is the text before the user name.
+# at the beginning of a whitespace-separated token that holds an @, and its atomic group commits to the token's first
+# user name, so each token is read once however many colons it holds. Group 1 is the text before the user name.
 _SCHEMELESS_USERINFO = (
-    r"(?<!\S)(?>(\S*?)(?<![\w/@:.%+-])[A-Za-z][A-Za-z0-9._%+-]*:(?!//))\S*@(?=" + _HOST_AFTER_AT + ")"
+    r"(?<!\S)(?=[^\s@]*+@)(?>(\S*?)(?<![\w/@:.%+-])[A-Za-z][A-Za-z0-9._%+-]*:(?!//))\S*@(?=" + _HOST_AFTER_AT + ")"
 )
 _PRIVATE_KEY = r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
-# For a key whose prefix a lowercase Kubernetes name can also start with: the key starts a run of token characters,
-# so its lookaheads read each run once, and it contains an uppercase letter, which such a name never does.
-_KEY_START = r"(?<![A-Za-z0-9_-])"
+# A key whose prefix a lowercase Kubernetes name can also start with must start a run of token characters, so its
+# lookaheads read each run once, and must contain an uppercase letter, which such a name never does.
 _HAS_UPPERCASE = r"(?=[A-Za-z0-9_-]*?[A-Z])"
 _HAS_DIGIT = r"(?=[A-Za-z0-9_-]*?[0-9])"
-_TOKEN_SHAPES = "|".join(
-    (
-        r"\bgh[pousr]_[A-Za-z0-9]{20,}",
-        r"\bgithub_pat_[A-Za-z0-9_]{20,}",
-        # A GitLab token has only 20 characters, which lack a digit about 3 times in 100, so it needs no digit.
-        _KEY_START + r"glpat-" + _HAS_UPPERCASE + r"[A-Za-z0-9_-]{20,}",
-        r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
-        r"\bAIza[0-9A-Za-z_-]{30,}",
-        r"\bhf_[A-Za-z0-9]{20,}",
-        r"\bnpm_[A-Za-z0-9]{30,}",
-        _KEY_START + r"nvapi-" + _HAS_UPPERCASE + _HAS_DIGIT + r"[A-Za-z0-9_-]{20,}",
-        _KEY_START + r"sk-" + _HAS_UPPERCASE + _HAS_DIGIT + r"[A-Za-z0-9_-]{20,}",
-        # A Slack token has a numeric ID after its prefix.
-        r"\bxox[abprs]-[0-9]+-[A-Za-z0-9-]{8,}",
-        r"hooks\.slack\.com/services/[A-Za-z0-9/_-]+",
-        # A JSON web token: three base64url segments, the first an encoded {".
-        r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}",
-        # A base64-encoded PEM block, as in a kubeconfig: LS0tLS1CRUdJTi encodes -----BEGIN. An encoded certificate
-        # matches too; no record needs one.
-        r"LS0tLS1CRUdJTi[A-Za-z0-9+/=]*",
-    )
+_TOKEN_SHAPES = (
+    r"gh[pousr]_(?<!\wgh[pousr]_)[A-Za-z0-9]{20,}",
+    r"github_pat_(?<!\wgithub_pat_)[A-Za-z0-9_]{20,}",
+    # A GitLab token has only 20 characters, which lack a digit about 3 times in 100, so it needs no digit.
+    r"glpat-(?<![A-Za-z0-9_-]glpat-)" + _HAS_UPPERCASE + r"[A-Za-z0-9_-]{20,}",
+    r"A[KS]IA(?<!\wA[KS]IA)[A-Z0-9]{16}\b",
+    r"AIza(?<!\wAIza)[0-9A-Za-z_-]{30,}",
+    r"hf_(?<!\whf_)[A-Za-z0-9]{20,}",
+    r"npm_(?<!\wnpm_)[A-Za-z0-9]{30,}",
+    r"nvapi-(?<![A-Za-z0-9_-]nvapi-)" + _HAS_UPPERCASE + _HAS_DIGIT + r"[A-Za-z0-9_-]{20,}",
+    r"sk-(?<![A-Za-z0-9_-]sk-)" + _HAS_UPPERCASE + _HAS_DIGIT + r"[A-Za-z0-9_-]{20,}",
+    # A Slack token has a numeric ID after its prefix.
+    r"xox[abprs]-(?<!\wxox[abprs]-)[0-9]+-[A-Za-z0-9-]{8,}",
+    r"hooks\.slack\.com/services/[A-Za-z0-9/_-]+",
+    # A JSON web token: three base64url segments, the first an encoded {".
+    r"eyJ(?<![A-Za-z0-9_-]eyJ)[A-Za-z0-9_-]{5,}+\.[A-Za-z0-9_-]{5,}+\.[A-Za-z0-9_-]{5,}",
+    # A base64-encoded PEM block, as in a kubeconfig: LS0tLS1CRUdJTi encodes -----BEGIN. An encoded certificate
+    # matches too; no record needs one.
+    r"LS0tLS1CRUdJTi[A-Za-z0-9+/=]*",
 )
 # Command-line arguments, alone or quoted in a list as an error that shows a command prints them: a flag that ends
 # with a secret word, such as --password X or --api-key X, and -u or --user with user:password.
 _ARGUMENT_SEPARATOR = r"(?:[\"'],\s*|\s+)"
-_SECRET_FLAG = r"(?<![\w-])--?[A-Za-z0-9_-]*?(?:" + _SECRET_WORDS + r")" + _ARGUMENT_SEPARATOR
-_USER_FLAG = r"(?<![\w-])(?:-u|--user)(?:" + _ARGUMENT_SEPARATOR + "|=)"
+_SECRET_FLAG = r"-(?<![\w-]-)-?[A-Za-z0-9_-]*?" + _SECRET_NAME + _ARGUMENT_SEPARATOR
+_USER_FLAG = r"-(?<![\w-]-)(?:u|-user)(?:" + _ARGUMENT_SEPARATOR + "|=)"
 
 _CREDENTIAL_PATTERNS = (
     re.compile(_PRIVATE_KEY),
-    re.compile(_SCHEME + "(?!" + _MASKED_USERINFO + r")[^\s@]+@"),
+    re.compile(_SCHEME + "(?!" + _MASKED_USERINFO + ")" + _AFTER_SCHEME),
     re.compile(_SCHEMELESS_USERINFO),
     re.compile(r"(?i)" + _AUTH_HEADER + _SEPARATOR + _LIVE_VALUE),
     re.compile(r"(?i)\b(?:bearer|basic)\s+" + _AUTH_TOKEN),
-    re.compile(r"(?i)" + _SECRET_KEY + _SEPARATOR + _LIVE_VALUE),
+    re.compile(r"(?i)" + _SECRET_NAME + _SEPARATOR + _LIVE_VALUE),
     re.compile(r"(?i)" + _SECRET_FLAG + _LIVE_VALUE),
     re.compile(_USER_FLAG + r"[\"']?[^\s:'\"]*:[^\s'\"]{2,}"),
-    re.compile(_TOKEN_SHAPES),
+    *(re.compile(shape) for shape in _TOKEN_SHAPES),
 )
 _REDACTIONS = (
     (re.compile(_PRIVATE_KEY + r".*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)", re.S), _MASK),
     (re.compile("(" + _SCHEME + ")" + _URL_USERINFO), r"\1" + _MASK + "@"),
     (re.compile(_SCHEMELESS_USERINFO), r"\1" + _MASK + "@"),
-    (re.compile(r"\?[^\s#]*=[^\s#]*"), "?" + _MASK),
+    # A query string. Its scan for = stops at the next ?, where the next scan starts.
+    (re.compile(r"\?[^\s#?]*=[^\s#]*"), "?" + _MASK),
     (re.compile(r"#[^\s#]*=[^\s#]*"), "#" + _MASK),
     (re.compile(r"(?i)(" + _AUTH_HEADER + r")" + _SEPARATOR + r"[^\r\n]*"), r"\1: " + _MASK),
     (re.compile(r"(?i)\b(bearer|basic)\s+" + _AUTH_TOKEN), r"\1 " + _MASK),
-    (re.compile(r"(?i)(" + _SECRET_KEY + r")(" + _SEPARATOR + r")" + _VALUE), r"\1\2" + _MASK),
+    (re.compile(r"(?i)(" + _SECRET_NAME + r")(" + _SEPARATOR + r")" + _VALUE), r"\1\2" + _MASK),
     (re.compile(r"(?i)(" + _SECRET_FLAG + r")(?:" + _QUOTED + r"|\S+)"), r"\1" + _MASK),
     (re.compile("(" + _USER_FLAG + r")(?:\"[^\"\s:]*:[^\"]*\"|'[^'\s:]*:[^']*'|[^\s:'\"]*:\S+)"), r"\1" + _MASK),
-    (re.compile(_TOKEN_SHAPES), _MASK),
+    *((re.compile(shape), _MASK) for shape in _TOKEN_SHAPES),
     # Validation errors quote the rejected input, which can be observation text and can contain brackets. The mask
     # runs to the last ", input_type=" on the line, or else to the end of the line.
     (re.compile(r"(input_value=)(?:.*(?=, input_type=)|.*)"), r"\1" + _MASK),
@@ -461,22 +491,16 @@ def redact_text(text: str) -> str:
     """Remove credentials, URL user info and query strings; flatten to one line of at most 200 characters.
 
     Records never carry free text; use this for a producer's own local logs.
-    Only the first 4096 characters are examined, which bounds the cost of an
-    exception that embeds a whole response body; the last, possibly cut, word
-    is dropped. If credential-like text still survives, such as a mask
-    followed directly by more of a value, the whole message is replaced. User
-    info without a scheme, such as ``user:password@host``, is recognized
-    before a dotted host name, an IPv4 address, ``localhost`` or a
+    Only the first 4096 characters are examined, both before and after
+    look-alike characters are folded, which can make text longer; this bounds
+    the cost of an exception that embeds a whole response body. The last,
+    possibly cut, word is dropped. If credential-like text still survives,
+    such as a mask followed directly by more of a value, the whole message is
+    replaced. User info without a scheme, such as ``user:password@host``, is
+    recognized before a dotted host name, an IPv4 address, ``localhost`` or a
     ``host:port``, not before a bare single-label host or an IPv6 address.
     """
-    if len(text) > _MAX_REDACT_INPUT:
-        cut = text[:_MAX_REDACT_INPUT]
-        boundary = max(cut.rfind(" "), cut.rfind("\n"), cut.rfind("\t"))
-        text = cut[:boundary] if boundary > 0 else ""
-    text = _normalize(text)
-    for pattern, replacement in _REDACTIONS:
-        text = pattern.sub(replacement, text)
-    text = " ".join(text.split())
+    text = " ".join(_mask(_normalize(_cut(text))).split())
     if len(text) > MAX_REDACTED_TEXT:
         # A mask cut here stays safe: detection reads asterisks before the truncation marker as a mask.
         text = text[: MAX_REDACTED_TEXT - len(_TRUNCATION_MARKER)] + _TRUNCATION_MARKER
@@ -639,8 +663,13 @@ def _check_strings(record: dict[str, Any], problems: list[str]) -> None:
     for where, text in strings:
         if len(text) > MAX_STRING:
             problems.append(f"{where} is longer than {MAX_STRING} characters")
-        elif contains_credential(text):
+        elif _looks_like_a_credential(text):
             problems.append(f"{where} contains credential-like text")
+
+
+def _looks_like_a_credential(text: str) -> bool:
+    """Return ``contains_credential(text)``, without scanning a name or fixed value of the format."""
+    return text not in _FORMAT_WORDS and contains_credential(text)
 
 
 def _required_fields(record: Mapping[str, Any], kind: str) -> list[str]:
@@ -655,16 +684,38 @@ def _required_fields(record: Mapping[str, Any], kind: str) -> list[str]:
 
 def _normalize(text: str) -> str:
     # Fold look-alike characters, drop invisible format characters such as zero-width spaces,
-    # and turn other non-printable characters into spaces.
-    text = unicodedata.normalize("NFKC", text)
+    # and turn other non-printable characters into spaces. Folding can make text up to 18 times
+    # longer, so the folded text is cut again before the slower pass over each character.
+    text = _cut(unicodedata.normalize("NFKC", text))
     return "".join(
         "" if unicodedata.category(char) == "Cf" else char if char.isprintable() or char in "\n\t" else " "
         for char in text
     )
 
 
+def _cut(text: str) -> str:
+    """Return ``text`` cut to its first ``_MAX_REDACT_INPUT`` characters, without the word the cut may have split."""
+    if len(text) <= _MAX_REDACT_INPUT:
+        return text
+    cut = text[:_MAX_REDACT_INPUT]
+    boundary = max(cut.rfind(" "), cut.rfind("\n"), cut.rfind("\t"))
+    return cut[:boundary] if boundary > 0 else ""
+
+
+def _mask(text: str) -> str:
+    """Apply every masking rule to ``text``, in order."""
+    for pattern, replacement in _REDACTIONS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
 def _shown(key: Any) -> str:
-    if isinstance(key, str) and len(key) <= _MAX_QUOTED_NAME and key.isprintable() and not contains_credential(key):
+    if (
+        isinstance(key, str)
+        and len(key) <= _MAX_QUOTED_NAME
+        and key.isprintable()
+        and not _looks_like_a_credential(key)
+    ):
         return repr(key)
     return _REDACTED_NAME
 
@@ -712,7 +763,7 @@ def _check_execution(execution: Any, problems: list[str]) -> None:
 
 
 def _check_window(window: Any, problems: list[str]) -> None:
-    if not isinstance(window, Mapping) or set(window) != {"start", "end"}:
+    if not isinstance(window, Mapping) or set(window) != _WINDOW_FIELDS:
         problems.append("window must be an object with exactly start and end")
         return
     if not (_is_timestamp(window["start"]) and _is_timestamp(window["end"])):

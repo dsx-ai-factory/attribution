@@ -819,6 +819,11 @@ def test_kubernetes_names_that_start_like_a_key_are_valid_identifiers(field, nam
     assert validate_record(_evidence(execution={"context_id": "4242", field: name})) == []
 
 
+def test_no_field_name_or_fixed_value_of_the_format_is_credential_like():
+    # Validation does not scan these words, so each must be safe to quote.
+    assert [word for word in records_module._FORMAT_WORDS if contains_credential(word)] == []
+
+
 def test_a_credential_like_count_name_is_not_repeated_in_problems():
     token = "ghp_" + "k3y9" * 9
 
@@ -1069,6 +1074,52 @@ def test_redact_text_bounds_huge_input():
     assert time.perf_counter() - started < 1.0
     assert len(redacted) <= 200
     assert "hunter2" not in redacted
+
+
+def test_redact_text_examines_at_most_4096_characters_after_folding_look_alikes(monkeypatch):
+    examined = []
+
+    def record_length(text):
+        examined.append(len(text))
+        return text
+
+    monkeypatch.setattr(records_module, "_mask", record_length)
+
+    redact_text("\ufdfa " * 2000)  # 4000 characters, each U+FDFA folding into 18
+
+    assert examined
+    assert max(examined) <= 4096
+
+
+# Units that made an earlier pattern read the rest of the text again from each position in it, so its time grew with
+# the square of the length: at 32,768 characters it took seconds. A linear pattern takes milliseconds.
+ADVERSARIAL_UNITS = [
+    "?",
+    "a://",
+    "eyJ-",
+    ",a:@",
+    "glpat-",
+    "nvapi-",
+    "sk-",
+    "--pass",
+    "-u ",
+    'password="',
+    "input_value=",
+]
+
+
+def _seconds_to_scan(pattern: re.Pattern[str], text: str) -> float:
+    started = time.perf_counter()
+    pattern.sub("", text)
+    return time.perf_counter() - started
+
+
+@pytest.mark.parametrize("unit", ADVERSARIAL_UNITS)
+def test_every_pattern_reads_adversarial_text_in_linear_time(unit):
+    text = unit * (32_768 // len(unit))
+    patterns = [*records_module._CREDENTIAL_PATTERNS, *(pattern for pattern, _ in records_module._REDACTIONS)]
+
+    assert [pattern.pattern for pattern in patterns if _seconds_to_scan(pattern, text) > 0.1] == []
 
 
 def test_redact_text_flattens_and_truncates_log_text():
