@@ -7,7 +7,7 @@ import re
 import socket
 import ssl
 import time
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from types import MappingProxyType
 
@@ -256,6 +256,27 @@ def test_new_record_stamps_the_current_utc_time_when_observed_at_is_omitted():
 
     # The stamp keeps whole milliseconds, so it can be up to a millisecond before the call.
     assert before - timedelta(milliseconds=1) <= parse_timestamp(record["observed_at"]) <= datetime.now(UTC)
+
+
+def test_new_record_keeps_a_copy_of_the_dicts_it_is_given():
+    counts = {"discovered": 1, "finished": 0}
+    execution = {"context_id": "4242"}
+
+    record = new_record(
+        "heartbeat",
+        installation_id="example-slurm",
+        component="blueprint",
+        status="running",
+        pass_id="p",
+        seq=3,
+        counts=counts,
+        execution=execution,
+    )
+    counts["finished"] = 99
+    execution["user_name"] = "alice"
+
+    assert record["counts"] == {"discovered": 1, "finished": 0}
+    assert record["execution"] == {"context_id": "4242"}
 
 
 def test_an_invalid_record_error_keeps_its_problems_through_pickling():
@@ -824,6 +845,14 @@ def test_no_field_name_or_fixed_value_of_the_format_is_credential_like():
     assert [word for word in records_module._FORMAT_WORDS if contains_credential(word)] == []
 
 
+def test_a_field_name_in_look_alike_letters_is_not_quoted():
+    fullwidth_password = "\uff50\uff41\uff53\uff53\uff57\uff4f\uff52\uff44"
+
+    problems = validate_record(_evidence(**{fullwidth_password + "=" + SYNTHETIC_PASSWORD: "x"}))
+
+    assert problems == ["field <redacted name> is not allowed for evidence records"]
+
+
 def test_a_credential_like_count_name_is_not_repeated_in_problems():
     token = "ghp_" + "k3y9" * 9
 
@@ -1341,3 +1370,21 @@ def test_utc_timestamp_converts_to_utc_and_rejects_naive_times():
     assert utc_timestamp(datetime(2026, 11, 10, 8, 0, 0, 123456, tzinfo=UTC)) == "2026-11-10T08:00:00.123Z"
     with pytest.raises(InvalidTimestampError):
         utc_timestamp(datetime(2026, 11, 10, 8, 0))
+
+
+class NoOffset(tzinfo):
+    """A time zone that gives no UTC offset, which leaves a datetime naive."""
+
+    def utcoffset(self, moment):
+        return None
+
+    def dst(self, moment):
+        return None
+
+    def tzname(self, moment):
+        return "none"
+
+
+def test_utc_timestamp_rejects_a_time_zone_without_a_utc_offset():
+    with pytest.raises(InvalidTimestampError):
+        utc_timestamp(datetime(2026, 11, 10, 8, 0, tzinfo=NoOffset()))

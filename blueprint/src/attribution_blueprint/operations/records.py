@@ -19,6 +19,7 @@ Field reference: ``blueprint/docs/operational_status.md``.
 
 from __future__ import annotations
 
+import copy
 import functools
 import re
 import socket
@@ -449,7 +450,8 @@ _REDACTIONS = (
 def utc_timestamp(moment: datetime | None = None) -> str:
     """Format a moment as an RFC 3339 UTC timestamp with exactly millisecond precision."""
     moment = datetime.now(UTC) if moment is None else moment
-    if moment.tzinfo is None:
+    # A time zone that gives no UTC offset leaves the moment naive, so it would be read as local time.
+    if moment.utcoffset() is None:
         raise InvalidTimestampError("timestamps must be timezone-aware")
     return moment.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -581,8 +583,9 @@ def new_record(
     problems = validate_record(record)
     if problems:
         raise InvalidRecordError(problems)
-    # validate_record found no problems, so the dict has the shape of a record.
-    return cast(OperationalRecord, record)
+    # A copy, so that a later change to a dict the caller passed in cannot alter the validated record. validate_record
+    # found no problems, so the dict has the shape of a record and holds only plain JSON values.
+    return cast(OperationalRecord, copy.deepcopy(record))
 
 
 def validate_record(record: object) -> list[str]:
@@ -709,10 +712,12 @@ def _mask(text: str) -> str:
     return text
 
 
-def _shown(key: Any) -> str:
+def _shown(key: object) -> str:
+    # Every valid name is ASCII, and only an ASCII name is quoted, so a credential in look-alike letters is not.
     if (
         isinstance(key, str)
         and len(key) <= _MAX_QUOTED_NAME
+        and key.isascii()
         and key.isprintable()
         and not _looks_like_a_credential(key)
     ):
