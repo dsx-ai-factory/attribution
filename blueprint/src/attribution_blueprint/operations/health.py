@@ -287,7 +287,10 @@ def _due(
 
     A window that starts before the check is due pauses it and restarts the
     clock at the window's end. A window that starts after the check was
-    already due changes nothing, so a missed deadline is never erased.
+    already due changes nothing, so a missed deadline is never erased. A
+    window never makes the check due sooner: near a daylight-saving change,
+    calendar days counted from the window's end can end before those counted
+    from ``reference`` or ``started``.
     """
     due = _after(reference, deadline, zone) if started is None else _after_pass(started, reference, deadline, zone)
     for start, end in windows:
@@ -295,7 +298,7 @@ def _due(
             continue
         if start > due:
             break
-        due = _after(end, deadline, zone)
+        due = max(due, _after(end, deadline, zone))
     return due
 
 

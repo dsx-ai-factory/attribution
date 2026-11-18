@@ -540,6 +540,65 @@ def test_a_check_never_becomes_late_inside_a_maintenance_window_that_ends_in_the
     assert derive_health(latest, datetime(2026, 11, 1, 9, 31, tzinfo=UTC), expectation)["state"] == "not_reporting"
 
 
+# Clocks go back on 2026-10-25 in London: at 01:00 UTC, 02:00 BST becomes 01:00 GMT, so the hour from 01:00 repeats.
+DAILY_LONDON = {**HOURLY, "deadline_seconds": 86_400, "timezone": "Europe/London"}
+# A record at 01:59 BST, in the first 01:00 hour, and a window that ends at 01:00 GMT, when the second one starts.
+RECORD_IN_THE_FIRST_HOUR = _record("pass_finished", "succeeded", "2026-10-25T00:59:00.000Z")
+WINDOW_INTO_THE_SECOND_HOUR = {"start": "2026-10-25T00:30:00.000Z", "end": "2026-10-25T01:00:00.000Z"}
+# A pass that ran from 01:30 BST to 01:10 GMT, across the change, and a window that ends at 01:20 GMT.
+PASS_ACROSS_THE_CHANGE = _record("pass_finished", "succeeded", "2026-10-25T01:10:00.000Z", duration_ms=2_400_000)
+WINDOW_AFTER_THE_PASS = {"start": "2026-10-25T01:00:00.000Z", "end": "2026-10-25T01:20:00.000Z"}
+
+
+@pytest.mark.parametrize(
+    ("latest", "window", "now", "state"),
+    [
+        # Without the window, the check is due a calendar day after the record, at 01:59 GMT. A calendar day after
+        # the window's end is sooner, at 01:00 GMT.
+        pytest.param(
+            RECORD_IN_THE_FIRST_HOUR,
+            WINDOW_INTO_THE_SECOND_HOUR,
+            "2026-10-26T01:30:00",
+            "healthy",
+            id="record-in-the-first-repeated-hour",
+        ),
+        pytest.param(
+            RECORD_IN_THE_FIRST_HOUR,
+            WINDOW_INTO_THE_SECOND_HOUR,
+            "2026-10-26T01:59:00.001",
+            "not_reporting",
+            id="record-in-the-first-repeated-hour-after-its-calendar-day",
+        ),
+        # The pass's calendar day counts from its start, so without the window the check is due at 01:30 GMT plus
+        # the pass's 40 minutes, at 02:10. A calendar day after the window's end is sooner, at 01:20 GMT.
+        pytest.param(
+            PASS_ACROSS_THE_CHANGE, WINDOW_AFTER_THE_PASS, "2026-10-26T02:00:00", "healthy", id="pass-across-the-change"
+        ),
+        pytest.param(
+            PASS_ACROSS_THE_CHANGE,
+            WINDOW_AFTER_THE_PASS,
+            "2026-10-26T02:10:00.001",
+            "not_reporting",
+            id="pass-across-the-change-after-its-calendar-day",
+        ),
+        # Clocks go forward on 2026-03-29 in London: at 01:00 UTC, 01:00 GMT becomes 02:00 BST. Without the window, a
+        # record at 01:30 GMT the day before is due at 01:30 that night, a clock time that does not exist and counts
+        # as 01:30 GMT. A calendar day after the window's end, 02:05 GMT, is 02:05 BST, which is sooner.
+        pytest.param(
+            _record("pass_finished", "succeeded", "2026-03-28T01:30:00.000Z"),
+            {"start": "2026-03-28T01:00:00.000Z", "end": "2026-03-28T02:05:00.000Z"},
+            "2026-03-29T01:20:00",
+            "healthy",
+            id="record-the-day-before-clocks-go-forward",
+        ),
+    ],
+)
+def test_a_maintenance_window_never_makes_a_calendar_day_check_due_sooner(latest, window, now, state):
+    expectation = {**DAILY_LONDON, "maintenance": [window]}
+
+    assert derive_health(latest, _at_time(now), expectation)["state"] == state
+
+
 DAILY_PACIFIC = {**HOURLY, "deadline_seconds": 86400, "timezone": "America/Los_Angeles"}
 FIRST_MOMENT = "0001-01-01T00:00:00.000Z"
 

@@ -330,7 +330,9 @@ that may decide the check, with the check's expectation.
    that this system's time zone database does not know. A record's own
    `timezone` field never affects deadlines. A maintenance window pauses a
    check that is not yet late and restarts its deadline when the window ends;
-   a check that was already late stays late.
+   a check that was already late stays late. A window never makes a check due
+   sooner than it would be without the window, as calendar days counted from
+   the window's end could otherwise do near a daylight-saving change.
 5. With no record yet, a check is `unknown` if the Hub could not collect, if it
    has no reporting deadline (such as an on-demand installation), or while it
    is not late: it is waiting for the first record. Once late, it is
