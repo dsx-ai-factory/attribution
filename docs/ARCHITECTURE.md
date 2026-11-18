@@ -81,6 +81,11 @@ flowchart TD
 Proposed extensions are documented separately. See the
 [KubernetesDaemon reference](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/src/attribution_blueprint/kubernetes/daemon/docs/README.md)
 for durable Pod-to-node placement before post-hoc Kubernetes attribution.
+Refer to the
+[operational status reference](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/operational_status.md)
+for proposed records that say whether attribution runs, where processing fails
+and whether results reach their outputs, and for the rules that derive health
+from those records. Blueprint does not send these records yet.
 
 ## End-to-end flow for one workload
 
