@@ -143,7 +143,8 @@ def derive_health(
 
     ``now`` must be timezone-aware. ``collection_error`` is a short, already
     safe description of why the Hub could not collect this check's records.
-    ``idle_at`` is the time of the newest pass that found no work, for a
+    Any string, even an empty one, is a collection error; None means that the
+    Hub could collect. ``idle_at`` is the time of the newest pass that found no work, for a
     connector or output check that such a pass keeps fresh; a value that is
     not a record timestamp is ignored.
 
@@ -256,7 +257,7 @@ def _assess_without_record(
 ) -> Assessment:
     """Rule 5: a check with no record yet is unknown, or not_reporting once it is late and the Hub could collect."""
     note = expectation.get("note")
-    if collection_error:
+    if collection_error is not None:
         return _assess("unknown", _noted(_collection_note(collection_error), note), None)
     if expectation["deadline_seconds"] is None:
         return _assess("unknown", _noted("no record yet, and the check has no reporting deadline", note), None)
@@ -279,7 +280,7 @@ def _assess_late(
     zone = _calendar_zone(expectation)
     if zone is not None and deadline >= _DAY_SECONDS:
         stale += f" on {zone.key} clocks"
-    if collection_error:
+    if collection_error is not None:
         stale += f"; {_collection_note(collection_error)}"
     return _assess("not_reporting", _noted(stale, expectation.get("note")), latest)
 
@@ -288,7 +289,7 @@ def _assess_collection_error(
     latest: Mapping[str, object], expectation: Expectation, collection_error: str | None
 ) -> Assessment | None:
     """Rule 7: when the Hub could not collect, a fresh record gives unknown."""
-    if not collection_error:
+    if collection_error is None:
         return None
     return _assess("unknown", _noted(_collection_note(collection_error), expectation.get("note")), latest)
 
@@ -471,7 +472,8 @@ def _window(window: object) -> tuple[datetime, datetime]:
 
 
 def _collection_note(collection_error: str) -> str:
-    return f"collection error: {collection_error}"
+    """Name a collection error in an explanation. One without a description, such as an empty message, still counts."""
+    return f"collection error: {collection_error}" if collection_error else "collection error (no description)"
 
 
 def _noted(explanation: str, note: str | None) -> str:

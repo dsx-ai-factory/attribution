@@ -219,6 +219,26 @@ def test_a_stale_record_keeps_the_collection_error_in_the_explanation():
     assert assessment["explanation"].endswith("collection error: collector timed out")
 
 
+@pytest.mark.parametrize(
+    ("latest", "state", "explanation"),
+    [
+        pytest.param(_record("probe", "ok"), "unknown", "collection error (no description)", id="fresh-record"),
+        pytest.param(None, "unknown", "collection error (no description)", id="no-record"),
+        pytest.param(
+            _record("probe", "ok", "2026-11-10T08:00:00.000Z"),
+            "not_reporting",
+            "no record within the 7200 s reporting deadline; collection error (no description)",
+            id="stale-record",
+        ),
+    ],
+)
+def test_an_empty_collection_error_is_still_a_collection_error(latest, state, explanation):
+    # An exception without a message, such as a timeout, gives an empty description.
+    assessment = derive_health(latest, NOW, HOURLY, collection_error="")
+
+    assert (assessment["state"], assessment["explanation"]) == (state, explanation)
+
+
 def test_failed_explanation_includes_the_reason_code():
     latest = _record("delivery", "failed", reason={"code": "timeout"})
 

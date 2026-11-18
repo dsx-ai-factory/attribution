@@ -384,6 +384,8 @@ ever reading `healthy`. The caller supplies the check's expectation as an
 `collection_error`, a short, safe description of why the caller could not
 collect the check's records, and `idle_at`, the time of the latest pass that
 found no work, for a connector or output check that such a pass keeps fresh.
+Any `collection_error` string, even an empty one, means that the caller could
+not collect; `None` means that it could.
 
 `derive_health` raises `InvalidExpectationError` when `expected_since` is not a
 record timestamp, or a maintenance window is not an object with `start` and
