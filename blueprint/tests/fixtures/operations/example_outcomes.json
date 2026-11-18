@@ -304,7 +304,7 @@
     "counts": {
       "observations": 1,
       "observations_failed": 0,
-      "observations_empty": 0,
+      "observations_empty": 1,
       "entries_accepted": 0,
       "entries_dropped_unknown_node": 57
     }

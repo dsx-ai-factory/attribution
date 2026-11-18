@@ -208,7 +208,7 @@
     "seq": 357,
     "connector": "log.applog",
     "evidence_source": "applog",
-    "counts": {"contexts_ok": 116, "contexts_collection_failed": 1}
+    "counts": {"contexts_ok": 117, "contexts_collection_failed": 1}
   },
   {
     "schema_version": "1",

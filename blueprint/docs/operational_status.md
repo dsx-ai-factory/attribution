@@ -177,21 +177,37 @@ The statuses mean:
   status 130. `--strict` checks the evidence of every verdict after every pass
   has finished, so with it the command can exit 1 after every pass has
   `succeeded`.
-- `evidence`: `ok` means everything collected was sent and accepted. Entries
-  dropped as expected, such as those outside the job's time window, do not
-  change this; their numbers are in `counts`. `partial` means some
-  observations were not sent or had no entry accepted, but some entries were
-  accepted. `empty` means the connector returned no observations. `truncated`
-  means the source returned only part of the data, such as a response cut at
-  a size limit. `collection_failed` means the connector raised an error.
-  `not_sent` means observations were collected but none could be sent to the
-  Attribution Service. `rejected` means they were sent, but the Service
-  accepted none of their entries; `counts` give the drop reasons.
-  `unavailable` means a configured source was missing or unreadable;
-  `reason.code` says which, such as `missing_file` or `permission_denied`. A
-  connector reports these cases separately only where it can tell them apart.
-  The connectors included with Blueprint cannot yet: a missing or unreadable
-  file returns no observations, which shows as `empty`.
+- `evidence`: what became of one connector's evidence for one attempt. An
+  observation failed when it could not be validated or sent to the
+  Attribution Service, and came back empty when the Service accepted none of
+  its entries; `observations_failed` and `observations_empty` count them. A
+  duplicate, an observation that the Service already held (HTTP 409), did
+  neither: as in Blueprint, it counts as delivered, but none of its entries
+  counts as accepted. When more than one status fits, the record has the most
+  severe, in the order under [Pass summaries](#pass-summaries).
+  - `ok`: the connector collected without an error, at least one entry was
+    accepted, and no observation failed or came back empty. Dropped entries,
+    whatever their reason, do not change this; `counts` give them by reason,
+    so a Hub that must catch heavy drops reads them.
+  - `partial`: the connector reported that its collection was incomplete, or
+    some entries were accepted but some observations failed or came back
+    empty.
+  - `empty`: the connector returned no observations.
+  - `truncated`: the source returned only part of the data, such as a
+    response cut at a size limit. No connector included with Blueprint
+    reports it yet. VictoriaLogs reports an incomplete collection, which is
+    `partial`. Loki, `local_file` and `kubectl_logs` stop at their page or
+    size limits without reporting it, which shows as `ok`.
+  - `collection_failed`: the connector raised an error, so it returned no
+    observations.
+  - `not_sent`: no entry was accepted, and at least one observation failed.
+  - `rejected`: observations were sent, but none failed and no entry was
+    accepted, such as when the Service dropped every entry or every
+    observation was a duplicate. `counts` give any drop reasons.
+  - `unavailable`: a configured source was missing or unreadable;
+    `reason.code` says which, such as `missing_file` or `permission_denied`.
+    No connector included with Blueprint reports it yet: a missing or
+    unreadable file returns no observations, which shows as `empty`.
 - `delivery`: `acknowledged` means the output accepted the write, such as a
   Kafka broker acknowledgement. `verified` means the stored result was read
   back. `uncertain` means the outcome is unknown, such as after a timeout.
@@ -505,7 +521,7 @@ records yet.
 
 | Existing Blueprint result | Record |
 | --- | --- |
-| A pass starts, before discovery | `pass_started`, with the requested window, selectors and time zone |
+| A pass starts, before discovery | `pass_started`, with the requested window, selectors and time zone. A pass given more than 100 job IDs leaves `selectors` out of its records, a proposal pending review. |
 | At least one context succeeded and none failed; others may have conflicted | `pass_finished` `succeeded` |
 | Some contexts succeeded and others failed | `pass_finished` `partial`, `reason.code` `contexts_failed` |
 | No context succeeded and at least one failed | `pass_finished` `failed`, `reason.code` `contexts_failed` |
@@ -517,15 +533,17 @@ records yet.
 | A configuration not run after an earlier one failed | `pass_finished` `skipped`, `reason.code` `earlier_config_failed` |
 | A context whose verdict reached at least one output | `context_finished` `attributed` |
 | A verdict that no output accepted | `context_finished` `failed`, `stage` `output`, `reason.code` `no_output_accepted` |
-| A verdict request that raised | `context_finished` `failed`, `stage` `attribute`, `reason.code` `verdict_failed` or the transport's code |
+| A verdict request that raised, or a session that could not be created for a reason other than a conflict | `context_finished` `failed`, `stage` `attribute`, `reason.code` `verdict_failed` or the transport's code |
 | An existing session for the attempt | `context_finished` `conflict` |
 | `ConnectorReport.status` `error` | `evidence` `collection_failed` |
-| `ConnectorReport.status` `partial` (`PartialCollectionError`) | `evidence` `truncated`, `reason.code` `truncated` |
+| `ConnectorReport.status` `partial` (`PartialCollectionError`) | `evidence` `partial`, without a reason code. Of the connectors included with Blueprint, only VictoriaLogs raises it: when paging may have missed entries, and also when some of its queries or pages fail, a query needs a template value that is not configured, or rows cannot be read. The error does not say which. |
 | A collector that returned no observations | `evidence` `empty` |
 | `IngestionReport.status` `ok`, `partial` | `evidence` `ok`, `partial` |
-| `IngestionReport.status` `error`: no entry was accepted and at least one observation POST failed | `evidence` `not_sent` when every POST failed (`failed` equals `attempted`), otherwise `rejected` |
-| `IngestionReport.status` `empty` with observations sent | `evidence` `rejected` |
-| `IngestionReport` `attempted`, `failed`, `empty`, `accepted`, `dropped` | `counts` `observations`, `observations_failed`, `observations_empty`, `entries_accepted`, `entries_dropped_<reason>` |
+| `IngestionReport.status` `error`: no entry was accepted, and at least one observation could not be validated or sent | `evidence` `not_sent` |
+| `IngestionReport.status` `empty` with `attempted` above 0: observations were sent, but none failed and no entry was accepted | `evidence` `rejected` |
+| `IngestionReport` `attempted`, `failed`, `empty`, `accepted`, `dropped` | `counts` `observations`, `observations_failed`, `observations_empty`, `entries_accepted`, `entries_dropped_<reason>`. A duplicate counts only in `observations`. |
+| A connector's `ConnectorReport` and `IngestionReport` for one attempt | One `evidence` record, with the most severe status that the rows above give it |
+| An attempt that ends after collection but before its observations are sent: another session holds it, or its session could not be created | No `evidence` record, and the evidence pass summaries do not count it. Its `context_finished` record says how it ended. |
 | A write that returned or raised, per output | `delivery` `acknowledged` or `failed`; a Kafka timeout is `uncertain` |
 | Kafka discovery that did not complete | `pass_finished` `failed`, `stage` `discover` |
 | The command's exit code | No record of its own. [Record kinds](#record-kinds) says which `pass_finished` statuses go with which exit codes. |
@@ -614,8 +632,9 @@ An evidence connector fails for one workload attempt:
 
 More examples are in `blueprint/tests/fixtures/operations/example_records.json`
 and `blueprint/tests/fixtures/operations/example_outcomes.json`. Together they
-have an example of every status of every kind, including `unavailable`
-evidence, which the connectors included with Blueprint cannot report yet.
+have an example of every status of every kind, including `truncated` and
+`unavailable` evidence, which the connectors included with Blueprint cannot
+report yet.
 `example_outcomes.json` also follows four passes of one configuration: one
 succeeds, one fails, one is interrupted and one is killed.
 
