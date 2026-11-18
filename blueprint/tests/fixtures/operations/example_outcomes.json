@@ -39,7 +39,7 @@
       "attempted": 12,
       "succeeded": 12,
       "failed": 0,
-      "conflicts": 0,
+      "conflicted": 0,
       "finished": 12
     },
     "duration_ms": 221120
@@ -84,7 +84,7 @@
       "attempted": 9,
       "succeeded": 0,
       "failed": 9,
-      "conflicts": 0,
+      "conflicted": 0,
       "finished": 9
     },
     "duration_ms": 72480,
@@ -345,7 +345,7 @@
       "attempted": 0,
       "succeeded": 0,
       "failed": 0,
-      "conflicts": 0,
+      "conflicted": 0,
       "finished": 0
     },
     "duration_ms": 1830

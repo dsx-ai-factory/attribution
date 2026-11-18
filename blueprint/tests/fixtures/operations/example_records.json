@@ -264,7 +264,7 @@
       "attempted": 118,
       "succeeded": 117,
       "failed": 1,
-      "conflicts": 0,
+      "conflicted": 0,
       "finished": 118
     },
     "stage_ms": {"discover": 410, "collect": 151200, "attribute": 73100, "output": 2900},

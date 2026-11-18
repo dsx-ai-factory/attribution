@@ -251,7 +251,7 @@ so a duplicate or late record never inflates them. Use these names:
 
 | Records | Count names |
 | --- | --- |
-| `heartbeat`, `pass_finished` | `discovered`, `attempted`, `succeeded` (attempts that ended `attributed`), `failed`, `conflicts`, `finished` (all attempts that ended so far) |
+| `heartbeat`, `pass_finished` | `discovered`, `attempted`, `succeeded` (attempts that ended `attributed`), `failed`, `conflicted`, `finished` (all attempts that ended so far) |
 | `evidence` for one attempt | `observations`, `observations_failed`, `observations_empty`, `entries_accepted`, `entries_dropped_<reason>` |
 | `evidence` pass summary | `contexts_<status>`, such as `contexts_ok` and `contexts_collection_failed` |
 | `delivery` pass summary | `acknowledged`, `failed`, `uncertain`: the number of attempts with each status |
