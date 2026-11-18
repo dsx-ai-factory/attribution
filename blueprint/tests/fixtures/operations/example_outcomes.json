@@ -31,7 +31,7 @@
     "observed_at": "2026-11-10T09:03:41.120Z",
     "config": "hourly",
     "pass_id": "pass-20261110T090000Z-2f6b9d14-5a1c3e7f",
-    "seq": 1,
+    "seq": 77,
     "timezone": "America/Los_Angeles",
     "window": {"start": "2026-11-10T07:55:00.000Z", "end": "2026-11-10T09:00:00.000Z"},
     "counts": {
@@ -76,7 +76,7 @@
     "observed_at": "2026-11-10T10:01:12.480Z",
     "config": "hourly",
     "pass_id": "pass-20261110T100000Z-9c3e5a70-c2d4f6a8",
-    "seq": 1,
+    "seq": 39,
     "timezone": "America/Los_Angeles",
     "window": {"start": "2026-11-10T08:55:00.000Z", "end": "2026-11-10T10:00:00.000Z"},
     "counts": {
@@ -123,6 +123,7 @@
     "config": "hourly",
     "pass_id": "pass-20261110T110000Z-b7a24e19-0e9d8c7b",
     "seq": 1,
+    "stage": "discover",
     "timezone": "America/Los_Angeles",
     "window": {"start": "2026-11-10T09:55:00.000Z", "end": "2026-11-10T11:00:00.000Z"},
     "duration_ms": 47300,

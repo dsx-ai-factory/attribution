@@ -105,6 +105,15 @@ def test_examples_cover_every_kind_and_status():
     assert any(record["kind"] == "delivery" and record["source"] == "probe" for record in examples)
 
 
+def test_example_passes_leave_room_for_the_records_of_their_attempts():
+    # A pass_started record has seq 0, and each attempt that the pass finished sent a context_started and a
+    # context_finished record after it, so the pass's pass_finished record comes after all of them.
+    passes = [record for _path, record in _examples() if record["kind"] == "pass_finished" and "counts" in record]
+
+    assert passes
+    assert [record["record_id"] for record in passes if record["seq"] <= 2 * record["counts"]["finished"]] == []
+
+
 def test_reference_page_examples_are_valid():
     blocks = re.findall(r"```json\n(.*?)```", REFERENCE.read_text(), flags=re.S)
 
