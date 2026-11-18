@@ -291,10 +291,16 @@ _MAX_DEPTH = 4
 _JSON_SCALARS = (str, int, float, bool, type(None))
 _MAX_COUNTS = 32
 _MAX_REDACT_INPUT = 4096
-# The longest field name that a problem quotes, and the longest time zone name.
-_MAX_NAME = 64
+# Ends a message that redact_text cut short.
+_TRUNCATION_MARKER = "…"
+# The longest field name that a problem quotes.
+_MAX_QUOTED_NAME = 64
+# The longest time zone name that a record or is_timezone accepts.
+_MAX_ZONE_NAME = 64
 # Stands in for a field name that a problem cannot quote safely.
 _REDACTED_NAME = "<redacted name>"
+# Stands in for such a field name in the location that a problem names, such as counts.<name>.
+_REDACTED_NAME_IN_LOCATION = "<name>"
 
 # Names that hold a secret, such as password, DB_PASSWORD, "access_token" or sasl.password.
 _SECRET_WORDS = (
@@ -308,7 +314,13 @@ _SEPARATOR = r"[\"']?\s*[:=]\s*"
 _VALUE = r"(?:\"[^\"]*\"|'[^']*'|[^,;&'\"}\])\r\n]+)"
 # A value of at least two characters that is not a *** mask, whole or cut short by truncation. Punctuation
 # may follow a mask, because masking a quoted value keeps what came after its closing quote.
-_LIVE_VALUE = r"(?![\"']?\*+[.:!?]*(?:[\"'\s,;&}\])…]|$))[\"']?[^\s,;&'\"}\])…]{2,}"
+_LIVE_VALUE = (
+    r"(?![\"']?\*+[.:!?]*(?:[\"'\s,;&}\])"
+    + _TRUNCATION_MARKER
+    + r"]|$))[\"']?[^\s,;&'\"}\])"
+    + _TRUNCATION_MARKER
+    + r"]{2,}"
+)
 # A bearer or basic credential: 8+ token characters including a digit or symbol,
 # so prose such as "Basic authentication failed" is left alone.
 _AUTH_TOKEN = r"(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])[A-Za-z0-9._~+/=-]{8,}"
@@ -417,7 +429,7 @@ def redact_text(text: str) -> str:
     text = " ".join(text.split())
     if len(text) > MAX_REDACTED_TEXT:
         # A *** mask cut here stays safe: detection ignores values made only of asterisks.
-        text = text[: MAX_REDACTED_TEXT - 1] + "…"
+        text = text[: MAX_REDACTED_TEXT - len(_TRUNCATION_MARKER)] + _TRUNCATION_MARKER
     return REMOVED_MESSAGE if contains_credential(text) else text
 
 
@@ -602,7 +614,7 @@ def _normalize(text: str) -> str:
 
 
 def _shown(key: Any) -> str:
-    if isinstance(key, str) and len(key) <= _MAX_NAME and key.isprintable() and not contains_credential(key):
+    if isinstance(key, str) and len(key) <= _MAX_QUOTED_NAME and key.isprintable() and not contains_credential(key):
         return repr(key)
     return _REDACTED_NAME
 
@@ -663,7 +675,7 @@ def _check_counts(counts: Any, where: str, key_pattern: re.Pattern[str] | None, 
         if not valid_key:
             problems.append(f"{where} has an invalid name {_shown(key)}")
         elif not _is_count(value):
-            name = key if _shown(key) != _REDACTED_NAME else "<name>"
+            name = key if _shown(key) != _REDACTED_NAME else _REDACTED_NAME_IN_LOCATION
             problems.append(f"{where}.{name} must be an integer from 0 to {MAX_INTEGER}")
 
 
@@ -722,7 +734,7 @@ def _endpoint_of(error: requests.RequestException) -> str | None:
 
 
 def _is_zone_name(value: Any) -> bool:
-    return isinstance(value, str) and len(value) <= _MAX_NAME and _TIMEZONE.fullmatch(value) is not None
+    return isinstance(value, str) and len(value) <= _MAX_ZONE_NAME and _TIMEZONE.fullmatch(value) is not None
 
 
 @functools.cache
@@ -755,7 +767,7 @@ def _scan(record: dict[str, Any]) -> tuple[list[tuple[str, str]], list[str]]:
         children: list[tuple[Any, str, int]] = []
         if isinstance(value, dict):
             for key, item in value.items():
-                name = key if isinstance(key, str) and _shown(key) != _REDACTED_NAME else "<name>"
+                name = key if isinstance(key, str) and _shown(key) != _REDACTED_NAME else _REDACTED_NAME_IN_LOCATION
                 location = f"{where}.{name}" if where else name
                 if isinstance(key, str):
                     strings.append((f"{location} (field name)", key))
