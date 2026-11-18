@@ -24,17 +24,19 @@ import functools
 import re
 import socket
 import ssl
+import sys
 import unicodedata
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
-from typing import Any, Literal, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, TypeGuard, cast
 from urllib.parse import unquote, urlsplit
 from zoneinfo import available_timezones
 
-import requests
-
 from attribution_blueprint.exceptions import BlueprintComponentError
+
+if TYPE_CHECKING:
+    import requests
 
 SCHEMA_VERSION = "1"
 MAX_REDACTED_TEXT = 200
@@ -533,7 +535,7 @@ def safe_reason(
         # TLS and name-resolution errors are OSErrors whose numbers are not operating-system error numbers.
         if isinstance(error, OSError) and not isinstance(error, ssl.SSLError | socket.gaierror | socket.herror):
             found["errno"] = error.errno
-    if isinstance(error, requests.RequestException):
+    if _is_requests_error(error):
         if error.response is not None:
             found["http_status"] = error.response.status_code
         found["endpoint"] = _endpoint_of(error)
@@ -824,6 +826,17 @@ def _check_selectors(selectors: Any, problems: list[str]) -> None:
     nodelist = selectors.get("nodelist")
     if "nodelist" in selectors and (not isinstance(nodelist, str) or _IDENTIFIER.fullmatch(nodelist) is None):
         problems.append(f"selectors.nodelist must be printable ASCII without spaces, at most {MAX_STRING} characters")
+
+
+def _is_requests_error(error: BaseException | None) -> TypeGuard[requests.RequestException]:
+    """Return True if the ``requests`` library raised ``error``.
+
+    Such an error exists only once ``requests`` is imported, so this module
+    looks the library up rather than importing it, and code that uses only
+    the record format never loads an HTTP client.
+    """
+    library = sys.modules.get("requests")
+    return library is not None and isinstance(error, library.RequestException)
 
 
 def _endpoint_of(error: requests.RequestException) -> str | None:

@@ -6,6 +6,8 @@ import pickle
 import re
 import socket
 import ssl
+import subprocess
+import sys
 import time
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -1358,6 +1360,18 @@ def test_safe_reason_reads_the_endpoint_of_a_request_without_a_response():
         "code": "connection_failed",
         "details": {"error_type": "ConnectionError", "endpoint": "https://api.example.com:8443"},
     }
+
+
+def test_importing_the_record_format_does_not_import_requests():
+    # safe_reason still reads requests errors, as the tests above show, by looking the library up once loaded.
+    result = subprocess.run(
+        [sys.executable, "-c", "import sys, attribution_blueprint.operations; print('requests' in sys.modules)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert result.stdout == "False\n"
 
 
 # Timestamps
