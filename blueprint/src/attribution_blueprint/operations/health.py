@@ -165,7 +165,7 @@ def derive_health(
     if (assessment := _assess_format(problem, expectation)) is not None:
         return assessment
     idle = _optional_time(idle_at)
-    if (assessment := _assess_clock(latest, now=now, observed=observed, idle=idle)) is not None:
+    if (assessment := _assess_clock(latest, expectation, now=now, observed=observed, idle=idle)) is not None:
         return assessment
     reference = _reference_time(observed=observed, since=since, idle=idle)
     due = _due_time(latest, expectation, windows, observed=observed, reference=reference)
@@ -207,21 +207,26 @@ def _assess_format(problem: str | None, expectation: Expectation) -> Assessment 
 
 
 def _assess_clock(
-    latest: Mapping[str, object] | None, *, now: datetime, observed: datetime | None, idle: datetime | None
+    latest: Mapping[str, object] | None,
+    expectation: Expectation,
+    *,
+    now: datetime,
+    observed: datetime | None,
+    idle: datetime | None,
 ) -> Assessment | None:
     """Rule 3: a record time that is invalid or in the future, or an idle pass in the future, gives unknown.
 
     ``observed`` is the record's parsed time, None when it is not a valid
     timestamp. The future starts ``CLOCK_SKEW_TOLERANCE`` after ``now``.
     """
+    note = expectation.get("note")
     if latest is not None and observed is None:
-        return _assess("unknown", "the record time is not a valid timestamp", None)
+        return _assess("unknown", _noted("the record time is not a valid timestamp", note), None)
     if observed is not None and observed - now > CLOCK_SKEW_TOLERANCE:
-        return _assess("unknown", "the record time is in the future; check the producer clock", latest)
+        return _assess("unknown", _noted("the record time is in the future; check the producer clock", note), latest)
     if idle is not None and idle - now > CLOCK_SKEW_TOLERANCE:
-        return _assess(
-            "unknown", "the latest pass that found no work is in the future; check the producer clock", latest
-        )
+        explanation = "the latest pass that found no work is in the future; check the producer clock"
+        return _assess("unknown", _noted(explanation, note), latest)
     return None
 
 

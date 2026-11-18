@@ -625,6 +625,41 @@ def test_notes_are_added_to_disabled_and_collection_error_explanations():
     assert collection["explanation"] == f"collection error: timed out; {note}"
 
 
+@pytest.mark.parametrize(
+    ("latest", "idle_at", "explanation"),
+    [
+        pytest.param(
+            {**_record("probe", "ok"), "schema_version": "2"},
+            None,
+            "the record's schema_version is not a documented version; cluster upgrade",
+            id="record-outside-the-format",
+        ),
+        pytest.param(
+            _record("probe", "ok", "10 Nov 2026 08:00"),
+            None,
+            "the record time is not a valid timestamp; cluster upgrade",
+            id="invalid-record-time",
+        ),
+        pytest.param(
+            _record("probe", "ok", "2026-11-10T12:10:00.000Z"),
+            None,
+            "the record time is in the future; check the producer clock; cluster upgrade",
+            id="record-from-the-future",
+        ),
+        pytest.param(
+            _record("delivery", "acknowledged", "2026-11-05T00:00:00.000Z"),
+            "2026-11-11T12:00:00.000Z",
+            "the latest pass that found no work is in the future; check the producer clock; cluster upgrade",
+            id="idle-pass-from-the-future",
+        ),
+    ],
+)
+def test_rule_3_explanations_keep_the_note(latest, idle_at, explanation):
+    assessment = derive_health(latest, NOW, {**HOURLY, "note": "cluster upgrade"}, idle_at=idle_at)
+
+    assert (assessment["state"], assessment["explanation"]) == ("unknown", explanation)
+
+
 def test_a_deadline_with_a_time_zone_is_counted_on_its_clocks():
     # Clocks go back on 2026-11-01 in Los Angeles, so 24 clock hours after 02:30 PDT are 25 elapsed hours.
     latest = _record("pass_finished", "succeeded", "2026-10-31T09:30:00.000Z")
