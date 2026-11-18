@@ -602,7 +602,7 @@ def test_times_beyond_the_calendar_do_not_raise(latest, expectation, state):
         (87_000_001, "not_reporting"),
         (-1, "not_reporting"),
         (True, "not_reporting"),
-        ("7200000", "not_reporting"),
+        pytest.param("7200000", "not_reporting", id="duration-as-text"),
     ],
 )
 def test_calendar_days_count_from_the_start_of_the_latest_pass(duration_ms, state):

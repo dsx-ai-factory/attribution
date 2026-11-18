@@ -625,35 +625,44 @@ def test_selector_formats(selectors, valid):
 # Credentials
 
 
-# Synthetic credentials in this file are joined at run time so the repository secret scan does not flag them.
+# Synthetic credentials in this file are joined at run time so the repository secret scan does not flag them, and the
+# ids of their cases describe them without showing them.
 LEAKED_TEXT = [
-    "login failed: password=" + "hunter2xyz",
+    pytest.param("login failed: password=" + "hunter2xyz", id="password-pair"),
     # Values that start with asterisks but are not *** masks.
-    "login failed: password=*" + "Synthetic123",
-    "login failed: password=***." + "Synthetic123",
-    "config error: DB_PASSWORD=" + "hunter2xyz" + " is rejected",
-    "PGPASSWORD=" + "hunter2xyz" + " psql failed",
-    "refresh failed: access_token=" + "ya29." + "a0AfH6SMBexample123" + " expired",
-    "kafka: sasl_plain_password=" + "hunter2xyz" + " rejected",
-    "aws_secret_access_key = " + "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY",
-    '{"username": "svc", "password": "' + "Synthetic123" + '"}',
-    "{'sasl.username': 'svc', 'sasl.password': '" + "Synthetic123" + "'}",
-    "MYSQL_ROOT_PASSWORD: " + "s3cr3tvalue",
-    "api_key: '" + "abcd1234" + "' rejected",
-    "Authorization: Bearer " + "abcdef0123456789",
-    "Authorization: ApiKey " + "VnVhQ2ZHY0JDZGJrUW0tZTVhT3g6dWkybHAyYXhU",
-    "Settings(authorization='Bearer " + "abc123def456ghi" + "')",
-    "GET https://user:" + "hunter2" + "@logs.example.com/api failed",
-    "redis://:" + "hunter2pw" + "@cache.example.com:6379/0",
-    "connect admin:" + "hunter2" + "@db.example.com failed",
-    "connect admin:" + "hunter2" + "@10.0.0.5 failed",
-    "svc:" + "hunter2pw" + "@localhost:5432",
-    "admin:" + "hunter2" + "@db-1:5432",
-    "token ghp_" + "a" * 36 + " expired",
-    "token glpat-" + "a" * 20 + " expired",
-    "key " + "AKIA" + "ABCDEFGHIJKLMNOP" + " denied",
-    "jwt " + "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl" + " rejected",
-    "-----BEGIN RSA " + "PRIVATE KEY-----",
+    pytest.param("login failed: password=*" + "Synthetic123", id="password-starting-with-an-asterisk"),
+    pytest.param("login failed: password=***." + "Synthetic123", id="password-starting-with-asterisks-and-a-period"),
+    pytest.param("config error: DB_PASSWORD=" + "hunter2xyz" + " is rejected", id="db-password-variable"),
+    pytest.param("PGPASSWORD=" + "hunter2xyz" + " psql failed", id="pgpassword-variable"),
+    pytest.param(
+        "refresh failed: access_token=" + "ya29." + "a0AfH6SMBexample123" + " expired", id="access-token-pair"
+    ),
+    pytest.param("kafka: sasl_plain_password=" + "hunter2xyz" + " rejected", id="kafka-sasl-password"),
+    pytest.param(
+        "aws_secret_access_key = " + "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY", id="secret-access-key-pair"
+    ),
+    pytest.param('{"username": "svc", "password": "' + "Synthetic123" + '"}', id="json-password-key"),
+    pytest.param("{'sasl.username': 'svc', 'sasl.password': '" + "Synthetic123" + "'}", id="dotted-password-key"),
+    pytest.param("MYSQL_ROOT_PASSWORD: " + "s3cr3tvalue", id="root-password-after-a-colon"),
+    pytest.param("api_key: '" + "abcd1234" + "' rejected", id="quoted-api-key"),
+    pytest.param("Authorization: Bearer " + "abcdef0123456789", id="bearer-authorization-header"),
+    pytest.param(
+        "Authorization: ApiKey " + "VnVhQ2ZHY0JDZGJrUW0tZTVhT3g6dWkybHAyYXhU", id="api-key-authorization-header"
+    ),
+    pytest.param("Settings(authorization='Bearer " + "abc123def456ghi" + "')", id="authorization-setting"),
+    pytest.param("GET https://user:" + "hunter2" + "@logs.example.com/api failed", id="url-user-information"),
+    pytest.param("redis://:" + "hunter2pw" + "@cache.example.com:6379/0", id="url-password-without-a-user"),
+    pytest.param("connect admin:" + "hunter2" + "@db.example.com failed", id="user-information-before-a-domain"),
+    pytest.param("connect admin:" + "hunter2" + "@10.0.0.5 failed", id="user-information-before-an-ipv4-address"),
+    pytest.param("svc:" + "hunter2pw" + "@localhost:5432", id="user-information-before-localhost"),
+    pytest.param("admin:" + "hunter2" + "@db-1:5432", id="user-information-before-a-host-and-port"),
+    pytest.param("token ghp_" + "a" * 36 + " expired", id="github-token"),
+    pytest.param("token glpat-" + "a" * 20 + " expired", id="gitlab-token"),
+    pytest.param("key " + "AKIA" + "ABCDEFGHIJKLMNOP" + " denied", id="access-key"),
+    pytest.param(
+        "jwt " + "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl" + " rejected", id="json-web-token"
+    ),
+    pytest.param("-----BEGIN RSA " + "PRIVATE KEY-----", id="private-key-header"),
 ]
 ORDINARY_TEXT = [
     "max_tokens: 4096",
@@ -779,11 +788,19 @@ def test_redact_text_keeps_ordinary_messages(text):
 @pytest.mark.parametrize(
     ("raw", "secret"),
     [
-        ("url: /select/logsql/query?query=x&sig=" + "abcdef123", "abcdef123"),
-        ("password: " + "correct horse battery staple", "horse"),
-        ("pass\u200bword=hunter2zz", "hunter2zz"),  # a zero-width space inside the name
-        ("\uff50\uff41\uff53\uff53\uff57\uff4f\uff52\uff44=hunter2zz", "hunter2zz"),  # fullwidth letters
-        ("-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----", "MIIEowIBAAKCAQEA"),
+        pytest.param("url: /select/logsql/query?query=x&sig=" + "abcdef123", "abcdef123", id="query-string-signature"),
+        pytest.param("password: " + "correct horse battery staple", "horse", id="passphrase-with-spaces"),
+        pytest.param("pass\u200bword=" + "hunter2zz", "hunter2zz", id="zero-width-space-inside-the-name"),
+        pytest.param(
+            "\uff50\uff41\uff53\uff53\uff57\uff4f\uff52\uff44=" + "hunter2zz",
+            "hunter2zz",
+            id="name-in-fullwidth-letters",
+        ),
+        pytest.param(
+            "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----",
+            "MIIEowIBAAKCAQEA",
+            id="private-key-block",
+        ),
     ],
 )
 def test_redact_text_covers_query_strings_passphrases_and_disguised_names(raw, secret):
