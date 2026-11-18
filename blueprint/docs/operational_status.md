@@ -387,12 +387,16 @@ found no work, for a connector or output check that such a pass keeps fresh.
 Any `collection_error` string, even an empty one, means that the caller could
 not collect; `None` means that it could.
 
-`derive_health` raises `InvalidExpectationError` when `expected_since` is not a
-record timestamp, or a maintenance window is not an object with `start` and
-`end` record timestamps that ends after it starts, whichever rule would
-decide, so those mistakes are reported rather than skipped. An unknown
-`timezone` is not an error: whole days then count as elapsed time, as rule 4
-says. An `idle_at` that is not a record timestamp is ignored.
+`derive_health` raises `InvalidTimestampError` when `now` has no UTC offset.
+It raises `InvalidExpectationError` when `applicable`, `enabled` or
+`required` is missing or is not `True` or `False`, when `deadline_seconds` is
+missing or is not `None` or a positive integer, when `expected_since` is not
+a record timestamp, or when a maintenance window is not an object with
+`start` and `end` record timestamps that ends after it starts. It raises
+them whichever rule would decide, so those mistakes are reported rather than
+skipped. An unknown `timezone` is not an error: whole days then count as
+elapsed time, as rule 4 says. An `idle_at` that is not a record timestamp is
+ignored.
 
 ### Progress
 

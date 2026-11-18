@@ -54,6 +54,8 @@ HEALTH_STATES: tuple[str, ...] = (
 )
 CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
 _DAY_SECONDS = 24 * 3600
+# The flags of an Expectation, each True or False.
+_FLAGS = ("applicable", "enabled", "required")
 
 # (kind, status) facts that establish health. Every other fact is indeterminate.
 HEALTHY_FACTS: frozenset[tuple[str, str]] = frozenset(
@@ -122,7 +124,7 @@ class Assessment(TypedDict):
 
 
 class InvalidExpectationError(OperationsError):
-    """Raised by ``derive_health`` when the expectation's ``expected_since`` or a maintenance window is malformed."""
+    """Raised by ``derive_health`` for a malformed expectation, before any rule applies."""
 
 
 def derive_health(
@@ -148,13 +150,17 @@ def derive_health(
     connector or output check that such a pass keeps fresh; a value that is
     not a record timestamp is ignored.
 
-    Raises InvalidExpectationError when ``expected_since`` or a maintenance
-    window is malformed, before any rule applies, so that mistake is reported
-    rather than skipped. An unknown ``timezone`` is not an error: whole days
-    then count as elapsed time.
+    Raises InvalidTimestampError when ``now`` has no UTC offset. Raises
+    InvalidExpectationError when ``applicable``, ``enabled`` or ``required``
+    is not a bool, ``deadline_seconds`` is not None or a positive integer, or
+    ``expected_since`` or a maintenance window is malformed. Both are raised
+    before any rule applies, so a mistake is reported rather than skipped. An
+    unknown ``timezone`` is not an error: whole days then count as elapsed
+    time.
     """
-    if now.tzinfo is None:
+    if now.utcoffset() is None:
         raise InvalidTimestampError("now must be timezone-aware")
+    _check_flags_and_deadline(expectation)
     since, windows = _expected_since(expectation), _windows(expectation.get("maintenance"))
     problem = None if latest is None else _format_problem(latest)
     observed = None if latest is None or problem is not None else _optional_time(latest.get("observed_at"))
@@ -430,6 +436,19 @@ def _calendar_zone(expectation: Expectation) -> ZoneInfo | None:
     """The zone on whose clocks the deadline's whole days count, or None when the deadline is elapsed time."""
     name = expectation.get("timezone")
     return ZoneInfo(name) if is_timezone(name) else None
+
+
+def _check_flags_and_deadline(expectation: Expectation) -> None:
+    """Raise InvalidExpectationError unless the flags are bools and the deadline is None or a positive integer."""
+    for flag in _FLAGS:
+        if not isinstance(expectation.get(flag), bool):
+            raise InvalidExpectationError(f"{flag} must be True or False")
+    if "deadline_seconds" not in expectation or not _is_deadline(expectation["deadline_seconds"]):
+        raise InvalidExpectationError("deadline_seconds must be a positive integer or None")
+
+
+def _is_deadline(value: object) -> bool:
+    return value is None or (isinstance(value, int) and not isinstance(value, bool) and value > 0)
 
 
 def _expected_since(expectation: Expectation) -> datetime | None:

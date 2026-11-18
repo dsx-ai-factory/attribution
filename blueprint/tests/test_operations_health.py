@@ -4,7 +4,7 @@
 import json
 import re
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 
 import pytest
@@ -427,9 +427,31 @@ def test_the_pass_started_of_the_killed_pass_does_not_establish_health():
     )
 
 
-def test_now_must_be_timezone_aware():
-    with pytest.raises(InvalidTimestampError):
-        derive_health(None, datetime(2026, 11, 10, 12, 0), HOURLY)
+class _NoOffset(tzinfo):
+    """A time zone that gives no UTC offset, so Python counts a time in it as naive."""
+
+    def utcoffset(self, dt):
+        return None
+
+    def dst(self, dt):
+        return None
+
+    def tzname(self, dt):
+        return None
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        pytest.param(datetime(2026, 11, 10, 12, 0), id="naive"),
+        pytest.param(datetime(2026, 11, 10, 12, 0, tzinfo=_NoOffset()), id="time-zone-without-an-offset"),
+    ],
+)
+def test_now_must_be_timezone_aware(now):
+    with pytest.raises(InvalidTimestampError) as raised:
+        derive_health(_record("probe", "ok"), now, HOURLY)
+
+    assert str(raised.value) == "now must be timezone-aware"
 
 
 @pytest.mark.parametrize(
@@ -519,6 +541,57 @@ def test_a_note_explains_inapplicable_checks_and_annotates_others():
             "expected_since must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp",
             id="check-that-does-not-apply",
         ),
+        pytest.param({**HOURLY, "applicable": "no"}, "applicable must be True or False", id="applicable-as-text"),
+        pytest.param({**HOURLY, "enabled": 1}, "enabled must be True or False", id="enabled-as-a-number"),
+        pytest.param({**HOURLY, "required": None}, "required must be True or False", id="required-as-none"),
+        pytest.param(
+            {"applicable": True, "enabled": True, "deadline_seconds": 7200},
+            "required must be True or False",
+            id="no-required-flag",
+        ),
+        pytest.param(
+            {**HOURLY, "deadline_seconds": True},
+            "deadline_seconds must be a positive integer or None",
+            id="deadline-as-a-bool",
+        ),
+        pytest.param(
+            {**HOURLY, "deadline_seconds": 0}, "deadline_seconds must be a positive integer or None", id="zero-deadline"
+        ),
+        pytest.param(
+            {**HOURLY, "deadline_seconds": -60},
+            "deadline_seconds must be a positive integer or None",
+            id="negative-deadline",
+        ),
+        pytest.param(
+            {**HOURLY, "deadline_seconds": "7200"},
+            "deadline_seconds must be a positive integer or None",
+            id="deadline-as-text",
+        ),
+        pytest.param(
+            {**HOURLY, "deadline_seconds": 7200.0},
+            "deadline_seconds must be a positive integer or None",
+            id="deadline-as-a-float",
+        ),
+        pytest.param(
+            {**HOURLY, "deadline_seconds": float("inf")},
+            "deadline_seconds must be a positive integer or None",
+            id="infinite-deadline",
+        ),
+        pytest.param(
+            {**HOURLY, "deadline_seconds": float("nan")},
+            "deadline_seconds must be a positive integer or None",
+            id="deadline-not-a-number",
+        ),
+        pytest.param(
+            {"applicable": True, "enabled": True, "required": True},
+            "deadline_seconds must be a positive integer or None",
+            id="no-deadline-field",
+        ),
+        pytest.param(
+            {**HOURLY, "applicable": False, "deadline_seconds": -1},
+            "deadline_seconds must be a positive integer or None",
+            id="deadline-of-a-check-that-does-not-apply",
+        ),
     ],
 )
 def test_a_malformed_expectation_is_rejected_before_any_rule_applies(expectation, problem):
@@ -526,6 +599,12 @@ def test_a_malformed_expectation_is_rejected_before_any_rule_applies(expectation
         derive_health(_record("probe", "ok"), NOW, expectation)
 
     assert str(raised.value) == problem
+
+
+def test_the_shortest_deadline_is_one_second():
+    latest = _record("probe", "ok", _at(timedelta(seconds=-1)))
+
+    assert derive_health(latest, NOW, {**HOURLY, "deadline_seconds": 1})["state"] == "healthy"
 
 
 def test_an_idle_pass_time_that_is_not_a_timestamp_is_ignored():
