@@ -113,6 +113,24 @@ def test_reference_page_examples_are_valid():
         assert validate_record(json.loads(block)) == []
 
 
+def test_reference_page_record_fields_match_the_validator():
+    section = REFERENCE.read_text().split("## Record fields", 1)[1].split("\n## ", 1)[0]
+
+    documented = set(re.findall(r"^\| `(\w+)` \|", section, flags=re.M))
+
+    by_kind = set().union(*records_module._OPTIONAL_BY_KIND.values())
+    assert documented == set(records_module._REQUIRED) | records_module._COMMON_OPTIONAL | by_kind
+
+
+def test_reference_page_record_kinds_match_the_validator():
+    section = REFERENCE.read_text().split("## Record kinds", 1)[1].split("\n## ", 1)[0]
+    rows = re.findall(r"^\| `(\w+)` \| .*? \| (.*?) \|$", section, flags=re.M)
+
+    documented = {kind: set(re.findall(r"`(\w+)`", statuses)) for kind, statuses in rows}
+
+    assert documented == {kind: set(statuses) for kind, statuses in STATUSES_BY_KIND.items()}
+
+
 def test_reference_page_fields_by_kind_match_the_validator():
     section = REFERENCE.read_text().split("## Fields by kind", 1)[1].split("\n## ", 1)[0]
     rows = re.findall(r"^\| `(\w+)` \| (.*?) \| (.*?) \|$", section, flags=re.M)

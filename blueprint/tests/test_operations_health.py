@@ -67,6 +67,12 @@ def _at_time(text: str) -> datetime:
         pytest.param(_record("delivery", "verified"), HOURLY, {}, "healthy", id="verified-delivery"),
         pytest.param(_record("delivery", "uncertain"), HOURLY, {}, "unknown", id="uncertain-delivery"),
         pytest.param(_record("delivery", "failed"), HOURLY, {}, "failed", id="failed-delivery"),
+        pytest.param(_record("context_finished", "attributed"), HOURLY, {}, "healthy", id="attributed-attempt"),
+        pytest.param(_record("context_finished", "failed"), HOURLY, {}, "failed", id="failed-attempt"),
+        pytest.param(_record("context_finished", "conflict"), HOURLY, {}, "unknown", id="conflicted-attempt"),
+        pytest.param(_record("evidence", "ok"), HOURLY, {}, "healthy", id="ok-evidence"),
+        pytest.param(_record("evidence", "collection_failed"), HOURLY, {}, "failed", id="collection-failed-evidence"),
+        pytest.param(_record("evidence", "truncated"), HOURLY, {}, "unknown", id="truncated-evidence"),
         pytest.param(_record("evidence", "partial"), HOURLY, {}, "unknown", id="partial-evidence"),
         pytest.param(_record("evidence", "empty"), HOURLY, {}, "unknown", id="empty-evidence"),
         pytest.param(_record("evidence", "rejected"), HOURLY, {}, "unknown", id="all-entries-dropped"),
@@ -182,6 +188,12 @@ def test_every_state_is_reachable():
         derive_health(None, NOW, {**HOURLY, "applicable": False})["state"],
     }
     assert reached == set(HEALTH_STATES)
+
+
+def test_reference_page_health_states_match_the_code():
+    section = REFERENCE.read_text().split("## Health", 1)[1].split("\n#", 1)[0]
+
+    assert tuple(re.findall(r"^\| `(\w+)` \|", section, flags=re.M)) == HEALTH_STATES
 
 
 def test_reference_page_expectation_fields_match_the_code():
@@ -648,3 +660,211 @@ def test_an_unknown_time_zone_counts_elapsed_time(zone, state):
     daily = {**HOURLY, "deadline_seconds": 86400, "timezone": zone}
 
     assert derive_health(latest, _at_time("2026-11-01T10:00:00"), daily)["state"] == state
+
+
+# The Transitions table of the reference page. Like the table, the cases assume an hourly configuration with a
+# two-hour reporting deadline (HOURLY), unless they say otherwise.
+
+# An installation that became active an hour before NOW, and its first pass, which finished two minutes before NOW.
+NEW_INSTALLATION = {**HOURLY, "expected_since": _at(timedelta(hours=-1))}
+FIRST_PASS = _record("pass_finished", "succeeded", "2026-11-10T11:58:00.000Z")
+# A check that was current when WINDOW started: its last pass is from before the window.
+HOURLY_WITH_MAINTENANCE = {**HOURLY, "maintenance": WINDOW}
+PASS_BEFORE_THE_WINDOW = _record("pass_finished", "succeeded", "2026-11-10T07:00:00.000Z")
+# An idle installation: its latest pass found no work, and its latest pass summaries are from ten hours before NOW.
+IDLE_PASS = _record("pass_finished", "no_work")
+LAST_SUMMARIES_AT = _at(timedelta(hours=-10))
+
+
+def _check(latest, expectation, *, now=NOW, **options) -> dict:
+    """The ``derive_health`` arguments that assess a check at ``now``: its latest record, expectation and options."""
+    return {"latest": latest, "now": now, "expectation": expectation, **options}
+
+
+@pytest.mark.parametrize(
+    ("checks", "expected"),
+    [
+        pytest.param(
+            [_check(None, NEW_INSTALLATION)],
+            [("unknown", "waiting for the first record, due by 2026-11-10T13:00:00.000Z", None)],
+            id="active-for-an-hour-without-a-record",
+        ),
+        pytest.param(
+            [_check(None, NEW_INSTALLATION, now=_at_time("2026-11-10T13:30:00"))],
+            [("not_reporting", "no record has been received", None)],
+            id="never-reported-two-hours-after-becoming-active",
+        ),
+        pytest.param(
+            [_check(FIRST_PASS, NEW_INSTALLATION)],
+            [("healthy", "latest pass_finished is succeeded", "succeeded")],
+            id="first-pass-finishes",
+        ),
+        pytest.param(
+            [_check(FIRST_PASS, NEW_INSTALLATION, now=_at_time("2026-11-10T14:30:00"))],
+            [("not_reporting", "no record within the 7200 s reporting deadline", "succeeded")],
+            id="no-pass-finishes-for-two-hours",
+        ),
+        pytest.param(
+            [_check(_record("pass_finished", "failed", reason={"code": "contexts_failed"}), HOURLY)],
+            [("failed", "latest pass_finished is failed (contexts_failed)", "failed")],
+            id="next-pass-fails",
+        ),
+        pytest.param(
+            [_check(_record("pass_finished", "succeeded"), HOURLY)],
+            [("healthy", "latest pass_finished is succeeded", "succeeded")],
+            id="following-pass-succeeds",
+        ),
+        pytest.param(
+            [_check(_record("pass_finished", "succeeded", _at(timedelta(weeks=-1))), ON_DEMAND)],
+            [("healthy", "latest pass_finished is succeeded", "succeeded")],
+            id="on-demand-installation-idle-for-a-week",
+        ),
+        pytest.param(
+            [
+                _check(
+                    _record("probe", "ok", component="attribution_service"),
+                    HOURLY,
+                    collection_error="connection_failed",
+                )
+            ],
+            [("unknown", "collection error: connection_failed", "ok")],
+            id="hub-cannot-reach-the-service",
+        ),
+        pytest.param(
+            [_check(_record("delivery", "uncertain", destination="events", counts={"uncertain": 1}), HOURLY)],
+            [("unknown", "latest delivery status uncertain does not establish health", "uncertain")],
+            id="kafka-write-times-out",
+        ),
+        pytest.param(
+            [_check(_record("delivery", "failed", destination="db", counts={"acknowledged": 1, "failed": 1}), HOURLY)],
+            [("failed", "latest delivery is failed", "failed")],
+            id="failed-write-before-a-successful-one",
+        ),
+        pytest.param(
+            [
+                _check(_record("delivery", "acknowledged", destination="events", counts={"acknowledged": 117}), HOURLY),
+                _check(
+                    _record("delivery", "failed", destination="db", counts={"acknowledged": 116, "failed": 1}), HOURLY
+                ),
+            ],
+            [
+                ("healthy", "latest delivery is acknowledged", "acknowledged"),
+                ("failed", "latest delivery is failed", "failed"),
+            ],
+            id="one-pass-summary-per-output",
+        ),
+        pytest.param(
+            [_check(None, {**HOURLY, "enabled": False, "required": False})],
+            [("not_configured", "the optional feature is disabled", None)],
+            id="optional-output-disabled",
+        ),
+        pytest.param(
+            [_check(None, {**HOURLY, "enabled": False})],
+            [("failed", "a required check is not configured", None)],
+            id="required-output-not-configured",
+        ),
+        pytest.param(
+            [
+                _check(None, {**HOURLY, "applicable": False}),
+                _check(_record("probe", "failed", component="kubernetes_daemon"), {**HOURLY, "applicable": False}),
+            ],
+            [
+                ("not_applicable", "the check does not apply to this installation", None),
+                ("not_applicable", "the check does not apply to this installation", "failed"),
+            ],
+            id="kubernetes-check-on-a-slurm-only-installation",
+        ),
+        pytest.param(
+            [_check(_record("pass_finished", "succeeded", _at(timedelta(minutes=10))), HOURLY)],
+            [("unknown", "the record time is in the future; check the producer clock", "succeeded")],
+            id="producer-clock-ten-minutes-ahead",
+        ),
+        pytest.param(
+            [
+                _check(_record("pass_finished", "succeeded", path="test", config="hourly-test"), HOURLY),
+                _check(_record("pass_finished", "failed", path="production", config="hourly"), HOURLY),
+            ],
+            [
+                ("healthy", "latest pass_finished is succeeded", "succeeded"),
+                ("failed", "latest pass_finished is failed", "failed"),
+            ],
+            id="configurations-labeled-production-and-test",
+        ),
+        pytest.param(
+            [
+                # During the window, after the check would have been due without it.
+                _check(PASS_BEFORE_THE_WINDOW, HOURLY_WITH_MAINTENANCE, now=_at_time("2026-11-10T09:30:00")),
+                # A full deadline after the window ends, and just after that.
+                _check(PASS_BEFORE_THE_WINDOW, HOURLY_WITH_MAINTENANCE, now=_at_time("2026-11-10T12:00:00")),
+                _check(PASS_BEFORE_THE_WINDOW, HOURLY_WITH_MAINTENANCE, now=_at_time("2026-11-10T12:00:00.001")),
+            ],
+            [
+                ("healthy", "latest pass_finished is succeeded", "succeeded"),
+                ("healthy", "latest pass_finished is succeeded", "succeeded"),
+                ("not_reporting", "no record within the 7200 s reporting deadline", "succeeded"),
+            ],
+            id="maintenance-window-starts-while-current",
+        ),
+        pytest.param(
+            [
+                _check(IDLE_PASS, HOURLY),
+                _check(
+                    _record(
+                        "delivery", "acknowledged", LAST_SUMMARIES_AT, destination="db", counts={"acknowledged": 3}
+                    ),
+                    HOURLY,
+                    idle_at=IDLE_PASS["observed_at"],
+                ),
+                _check(
+                    _record("evidence", "ok", LAST_SUMMARIES_AT, connector="log.applog", counts={"contexts_ok": 3}),
+                    HOURLY,
+                    idle_at=IDLE_PASS["observed_at"],
+                ),
+            ],
+            [
+                ("healthy", "latest pass_finished is no_work", "no_work"),
+                ("healthy", "latest delivery is acknowledged", "acknowledged"),
+                ("healthy", "latest evidence is ok", "ok"),
+            ],
+            id="idle-passes-find-no-work",
+        ),
+    ],
+)
+def test_every_documented_transition_gives_its_health(checks, expected):
+    """One case per row of the Transitions table, except the daylight-saving row, which has its own test.
+
+    A row with more than one check, or with one check at more than one time, expects an assessment for each.
+    """
+    assessments = [derive_health(**check) for check in checks]
+
+    assert [(item["state"], item["explanation"], item["last_status"]) for item in assessments] == expected
+
+
+# The daylight-saving row: a daily pass at 03:30 Pacific time, with a deadline of one day plus a 10-minute grace
+# period. The previous pass finished at 03:30 Pacific daylight time, the day before the clocks go back, and the next
+# one arrives at 03:30 Pacific standard time, 25 hours later.
+DAILY_WITH_GRACE = {**HOURLY, "deadline_seconds": 86_400 + 600}
+PREVIOUS_DAILY_PASS = _record("pass_finished", "succeeded", "2026-10-31T10:30:00.000Z")
+NEXT_DAILY_PASS_AT = "2026-11-01T11:30:00"
+
+
+@pytest.mark.parametrize(
+    ("expectation", "now", "state"),
+    [
+        pytest.param(
+            {**DAILY_WITH_GRACE, "timezone": "America/Los_Angeles"},
+            NEXT_DAILY_PASS_AT,
+            "healthy",
+            id="calendar-day-on-pacific-clocks",
+        ),
+        pytest.param(DAILY_WITH_GRACE, NEXT_DAILY_PASS_AT, "not_reporting", id="elapsed-time"),
+        # In elapsed time, the check is late for the 50 minutes before the next pass arrives.
+        pytest.param(
+            DAILY_WITH_GRACE, "2026-11-01T10:40:00", "healthy", id="elapsed-time-50-minutes-before-the-next-pass"
+        ),
+        pytest.param(DAILY_WITH_GRACE, "2026-11-01T10:40:00.001", "not_reporting", id="elapsed-time-just-after-that"),
+    ],
+)
+def test_the_documented_daylight_saving_transition_counts_a_calendar_day(expectation, now, state):
+    """The daylight-saving row of the reference page's Transitions table."""
+    assert derive_health(PREVIOUS_DAILY_PASS, _at_time(now), expectation)["state"] == state
