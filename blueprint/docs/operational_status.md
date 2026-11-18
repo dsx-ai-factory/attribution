@@ -153,10 +153,20 @@ The statuses mean:
   attempted context conflicted is also `failed`, with `reason.code`
   `session_conflict`, because the command exits 1 for it. This last rule is a
   proposal pending review. `no_work` means discovery completed and found
-  nothing to attribute. `skipped` means the configuration never ran, because
-  an earlier configuration in the same invocation failed. A pass is never
-  `succeeded` or `no_work` when the Blueprint command exits with an error for
-  that pass.
+  nothing to attribute. For Slurm, `no_work` can also mean that `sacct` exited
+  with a non-zero code, because the Slurm adapter then logs a warning and
+  returns no jobs. A `sacct` query that is still running after 60 seconds, or
+  that cannot be started, makes the pass raise an error instead, so the pass
+  is `failed`. `skipped` means the configuration never ran, because an earlier
+  configuration in the same invocation failed. Only a `failed` pass makes the
+  Blueprint command exit 1, apart from a pass in which every attempted context
+  conflicted, which the proposal above covers. A `partial` pass never does,
+  although health treats it as a failure. Neither does a `failed` pass with
+  `reason.code` `not_configured`, because a run given neither job IDs nor a
+  time window is how a configuration is smoke-tested (refer to
+  [Config Checks](CONFIGURATION.md#config-checks)). `--strict` checks the
+  evidence of every verdict after every pass has finished, so with it the
+  command can exit 1 after every pass has `succeeded`.
 - `evidence`: `ok` means everything collected was sent and accepted. Entries
   dropped as expected, such as those outside the job's time window, do not
   change this; their numbers are in `counts`. `partial` means some
@@ -478,7 +488,7 @@ records yet.
 | `IngestionReport` `attempted`, `failed`, `empty`, `accepted`, `dropped` | `counts` `observations`, `observations_failed`, `observations_empty`, `entries_accepted`, `entries_dropped_<reason>` |
 | A write that returned or raised, per output | `delivery` `acknowledged` or `failed`; a Kafka timeout is `uncertain` |
 | Kafka discovery that did not complete | `pass_finished` `failed`, `stage` `discover` |
-| The command's exit code | Consistent with `pass_finished`: a pass that makes the command exit 1 is `failed`. The reverse does not hold: for a scheduler run given neither job IDs nor a time window, the pass is `failed` but the command exits 0, because that is how a configuration is smoke-tested (refer to [Config Checks](CONFIGURATION.md#config-checks)). `--strict` checks evidence after every pass has finished, so it can exit 1 without changing any pass's status. |
+| The command's exit code | No record of its own. [Record kinds](#record-kinds) says which `pass_finished` statuses go with which exit codes. |
 
 ## What records contain
 
