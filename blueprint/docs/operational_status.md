@@ -379,7 +379,7 @@ ever reading `healthy`. The caller supplies the check's expectation as an
 | `applicable` | Whether the check applies to this installation. |
 | `enabled` | Whether the feature that the check covers is enabled. |
 | `required` | Whether the installation owner requires the check. |
-| `deadline_seconds` | The longest time, in seconds, without a record before the check is late, or `None` for no deadline, such as for an on-demand installation. |
+| `deadline_seconds` | The longest time without a record before the check is late, as a positive whole number of seconds, or `None` for no deadline, such as for an on-demand installation. |
 | `timezone` | Optional IANA time zone name of a launcher that starts passes at the same local time every day or every few days. Refer to rule 4. |
 | `expected_since` | Optional time at which the check became expected, as a record timestamp. The deadline counts from it until a newer record arrives. |
 | `maintenance` | Optional maintenance windows that have started, each with `start` and `end` record timestamps, ending after it starts. Refer to rule 4. |

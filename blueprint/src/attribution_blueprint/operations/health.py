@@ -89,8 +89,9 @@ class Expectation(TypedDict):
     applicable: bool
     enabled: bool
     required: bool
-    # Maximum time without a record before the check is not reporting.
-    # None means on-demand: no deadline, so silence is not a failure.
+    # Maximum time without a record before the check is not reporting, as a
+    # positive whole number of seconds. None means on-demand: no deadline, so
+    # silence is not a failure.
     deadline_seconds: int | None
     # IANA time zone of a launcher that starts passes at the same local time
     # every day or every few days. The deadline's whole days are calendar days on
@@ -146,9 +147,9 @@ def derive_health(
     ``now`` must be timezone-aware. ``collection_error`` is a short, already
     safe description of why the Hub could not collect this check's records.
     Any string, even an empty one, is a collection error; None means that the
-    Hub could collect. ``idle_at`` is the time of the newest pass that found no work, for a
-    connector or output check that such a pass keeps fresh; a value that is
-    not a record timestamp is ignored.
+    Hub could collect. ``idle_at`` is the time of the newest pass that found
+    no work, for a connector or output check that such a pass keeps fresh; a
+    value that is not a record timestamp is ignored.
 
     Raises InvalidTimestampError when ``now`` has no UTC offset. Raises
     InvalidExpectationError when ``applicable``, ``enabled`` or ``required``
