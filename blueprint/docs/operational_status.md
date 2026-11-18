@@ -144,9 +144,9 @@ The statuses mean:
 
 - `context_finished`: `attributed` means a verdict reached at least one output,
   which is what Blueprint counts as a success. `failed` means it did not: with
-  `stage` `attribute`, the verdict request failed; with `stage` `output`, a
-  verdict was obtained but no output accepted it. `conflict` means another
-  session already holds the attempt.
+  `stage` `attribute`, the session could not be created or the verdict
+  request failed; with `stage` `output`, a verdict was obtained but no output
+  accepted it. `conflict` means another session already holds the attempt.
 - `pass_finished`: `succeeded` means discovery completed, at least one
   context was attributed, with its verdict accepted by at least one output,
   and none failed. Other contexts may have been held by another session
@@ -551,7 +551,7 @@ records yet.
 | `IngestionReport.status` `empty` with `attempted` above 0: observations were sent, but none failed and no entry was accepted | `evidence` `rejected` |
 | `IngestionReport` `attempted`, `failed`, `empty`, `accepted`, `dropped` | `counts` `observations`, `observations_failed`, `observations_empty`, `entries_accepted`, `entries_dropped_<reason>`. A duplicate counts only in `observations`. |
 | A connector's `ConnectorReport` and `IngestionReport` for one attempt | One `evidence` record, with the most severe status that the rows above give it |
-| An attempt that ends after collection but before its observations are sent: another session holds it, or its session could not be created | No `evidence` record, and the evidence pass summaries do not count it. Its `context_finished` record says how it ended. |
+| An attempt that ends after collection but before its observations are sent, such as one that another session holds or whose session could not be created | No `evidence` record, and the evidence pass summaries do not count it. Its `context_finished` record says how it ended. |
 | A write that returned or raised, per output | `delivery` `acknowledged` or `failed`; a Kafka timeout is `uncertain` |
 | Kafka discovery that did not complete | `pass_finished` `failed`, `stage` `discover` |
 | The command's exit code | No record of its own. [Record kinds](#record-kinds) says which `pass_finished` statuses go with which exit codes. |
