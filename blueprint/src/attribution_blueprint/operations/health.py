@@ -28,10 +28,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 from zoneinfo import ZoneInfo
 
 from attribution_blueprint.operations.records import (
+    REASON_CODES,
+    SCHEMA_VERSION,
+    STATUSES_BY_KIND,
     InvalidTimestampError,
     OperationsError,
     Window,
@@ -104,7 +107,13 @@ class Expectation(TypedDict):
 
 
 class Assessment(TypedDict):
-    """One check's health: its state, why, and the status and time of its latest record, which are None without one."""
+    """One check's health: its state, why, and the status and time of its latest record.
+
+    ``last_status`` and ``last_observed_at`` are None without a record, for a
+    record whose schema_version, kind, status or reason code is not
+    documented, and for a record whose time is not a valid timestamp, so they
+    only ever hold documented values.
+    """
 
     state: HealthState
     explanation: str
@@ -117,7 +126,7 @@ class InvalidExpectationError(OperationsError):
 
 
 def derive_health(
-    latest: Mapping[str, Any] | None,
+    latest: Mapping[str, object] | None,
     now: datetime,
     expectation: Expectation,
     *,
@@ -125,6 +134,12 @@ def derive_health(
     idle_at: str | None = None,
 ) -> Assessment:
     """Assess one check from its latest conclusive record.
+
+    ``latest`` is a record that passed ``validate_record``, or None. It is not
+    validated again, which keeps each assessment fast. Rule 3 only checks
+    that its schema_version, kind, status and reason code are documented: a
+    record that fails that check is unknown, with a fixed explanation, so it
+    never reads healthy and none of its values reach the assessment.
 
     ``now`` must be timezone-aware. ``collection_error`` is a short, already
     safe description of why the Hub could not collect this check's records.
@@ -140,9 +155,14 @@ def derive_health(
     if now.tzinfo is None:
         raise InvalidTimestampError("now must be timezone-aware")
     since, windows = _expected_since(expectation), _windows(expectation.get("maintenance"))
-    if (assessment := _assess_applicability(latest, expectation)) is not None:
+    problem = None if latest is None else _format_problem(latest)
+    observed = None if latest is None or problem is not None else _optional_time(latest.get("observed_at"))
+    # An assessment shows a record's status and time only when rule 3 can read the record and its time.
+    shown = latest if observed is not None else None
+    if (assessment := _assess_applicability(shown, expectation)) is not None:
         return assessment
-    observed = None if latest is None else _optional_time(latest.get("observed_at"))
+    if (assessment := _assess_format(problem, expectation)) is not None:
+        return assessment
     idle = _optional_time(idle_at)
     if (assessment := _assess_clock(latest, now=now, observed=observed, idle=idle)) is not None:
         return assessment
@@ -158,20 +178,35 @@ def derive_health(
     return _assess_latest_fact(latest, expectation)
 
 
-def _assess_applicability(latest: Mapping[str, Any] | None, expectation: Expectation) -> Assessment | None:
-    """Rules 1 and 2: a check that does not apply, or is disabled, is assessed from its expectation alone."""
+def _assess_applicability(shown: Mapping[str, object] | None, expectation: Expectation) -> Assessment | None:
+    """Rules 1 and 2: a check that does not apply, or is disabled, is assessed from its expectation alone.
+
+    ``shown`` is the latest record when rule 3 can read it and its time, and None otherwise.
+    """
     note = expectation.get("note")
     if not expectation["applicable"]:
-        return _assess("not_applicable", note or "the check does not apply to this installation", latest)
+        return _assess("not_applicable", note or "the check does not apply to this installation", shown)
     if expectation["enabled"]:
         return None
     if expectation["required"]:
-        return _assess("failed", _noted("a required check is not configured", note), latest)
-    return _assess("not_configured", _noted("the optional feature is disabled", note), latest)
+        return _assess("failed", _noted("a required check is not configured", note), shown)
+    return _assess("not_configured", _noted("the optional feature is disabled", note), shown)
+
+
+def _assess_format(problem: str | None, expectation: Expectation) -> Assessment | None:
+    """Rule 3: a record whose schema_version, kind, status or reason code is not documented gives unknown.
+
+    ``problem`` is the fixed explanation from ``_format_problem``, or None for
+    a record that rule 3 can read. The assessment shows none of the record's
+    values.
+    """
+    if problem is None:
+        return None
+    return _assess("unknown", _noted(problem, expectation.get("note")), None)
 
 
 def _assess_clock(
-    latest: Mapping[str, Any] | None, *, now: datetime, observed: datetime | None, idle: datetime | None
+    latest: Mapping[str, object] | None, *, now: datetime, observed: datetime | None, idle: datetime | None
 ) -> Assessment | None:
     """Rule 3: a record time that is invalid or in the future, or an idle pass in the future, gives unknown.
 
@@ -179,7 +214,7 @@ def _assess_clock(
     timestamp. The future starts ``CLOCK_SKEW_TOLERANCE`` after ``now``.
     """
     if latest is not None and observed is None:
-        return _assess("unknown", "the record time is not a valid timestamp", latest)
+        return _assess("unknown", "the record time is not a valid timestamp", None)
     if observed is not None and observed - now > CLOCK_SKEW_TOLERANCE:
         return _assess("unknown", "the record time is in the future; check the producer clock", latest)
     if idle is not None and idle - now > CLOCK_SKEW_TOLERANCE:
@@ -195,7 +230,7 @@ def _reference_time(*, observed: datetime | None, since: datetime | None, idle: 
 
 
 def _due_time(
-    latest: Mapping[str, Any] | None,
+    latest: Mapping[str, object] | None,
     expectation: Expectation,
     windows: Sequence[tuple[datetime, datetime]],
     *,
@@ -234,7 +269,7 @@ def _assess_without_record(
 
 
 def _assess_late(
-    latest: Mapping[str, Any], expectation: Expectation, collection_error: str | None, *, late: bool
+    latest: Mapping[str, object], expectation: Expectation, collection_error: str | None, *, late: bool
 ) -> Assessment | None:
     """Rule 6: a late check with a record is not_reporting. It keeps the last status and names a collection error."""
     if not late:
@@ -250,7 +285,7 @@ def _assess_late(
 
 
 def _assess_collection_error(
-    latest: Mapping[str, Any], expectation: Expectation, collection_error: str | None
+    latest: Mapping[str, object], expectation: Expectation, collection_error: str | None
 ) -> Assessment | None:
     """Rule 7: when the Hub could not collect, a fresh record gives unknown."""
     if not collection_error:
@@ -258,12 +293,15 @@ def _assess_collection_error(
     return _assess("unknown", _noted(_collection_note(collection_error), expectation.get("note")), latest)
 
 
-def _assess_latest_fact(latest: Mapping[str, Any], expectation: Expectation) -> Assessment:
-    """Rule 8: the latest record's kind and status decide. A failure or an unreachable probe names its reason code."""
+def _assess_latest_fact(latest: Mapping[str, object], expectation: Expectation) -> Assessment:
+    """Rule 8: the latest record's kind and status decide. A failure or an unreachable probe names its reason code.
+
+    Rule 3 has read ``latest``, so its kind, status and reason code are documented values.
+    """
     note = expectation.get("note")
     fact = (latest.get("kind"), latest.get("status"))
-    code = (latest.get("reason") or {}).get("code") if isinstance(latest.get("reason"), Mapping) else None
-    detail = f" ({code})" if code else ""
+    code = _reason_code(latest)
+    detail = "" if code is None else f" ({code})"
     if fact in HEALTHY_FACTS:
         return _assess("healthy", _noted(f"latest {fact[0]} is {fact[1]}", note), latest)
     if fact in FAILED_FACTS:
@@ -340,7 +378,7 @@ def _after(moment: datetime, seconds: int, zone: ZoneInfo | None) -> datetime:
         return datetime.max.replace(tzinfo=UTC)
 
 
-def _pass_start(latest: Mapping[str, Any] | None, finished: datetime, deadline: int) -> datetime | None:
+def _pass_start(latest: Mapping[str, object] | None, finished: datetime, deadline: int) -> datetime | None:
     """When the pass that ``latest`` reports finished began, from its ``duration_ms``, or None.
 
     A start before the first time the calendar can represent is also None, so
@@ -355,6 +393,31 @@ def _pass_start(latest: Mapping[str, Any] | None, finished: datetime, deadline: 
         return finished - timedelta(milliseconds=duration)
     except OverflowError:
         return None
+
+
+def _format_problem(latest: Mapping[str, object]) -> str | None:
+    """Why rule 3 cannot read ``latest``, as a fixed explanation that never quotes it, or None when it can.
+
+    These few checks are not ``validate_record``; they keep a record whose
+    meaning this format does not define from deciding a check.
+    """
+    if latest.get("schema_version") != SCHEMA_VERSION:
+        return "the record's schema_version is not a documented version"
+    kind, status = latest.get("kind"), latest.get("status")
+    if not isinstance(kind, str) or kind not in STATUSES_BY_KIND:
+        return "the record's kind is not a documented kind"
+    if not isinstance(status, str) or status not in STATUSES_BY_KIND[kind]:
+        return "the record's status is not a documented status of its kind"
+    code = _reason_code(latest)
+    if code is not None and (not isinstance(code, str) or code not in REASON_CODES):
+        return "the record's reason code is not a documented reason code"
+    return None
+
+
+def _reason_code(latest: Mapping[str, object]) -> object:
+    """The record's ``reason.code`` as it is, or None when it has none."""
+    reason = latest.get("reason")
+    return reason.get("code") if isinstance(reason, Mapping) else None
 
 
 def _calendar_zone(expectation: Expectation) -> ZoneInfo | None:
@@ -415,7 +478,7 @@ def _noted(explanation: str, note: str | None) -> str:
     return f"{explanation}; {note}" if note else explanation
 
 
-def _optional_time(value: str | None) -> datetime | None:
+def _optional_time(value: object) -> datetime | None:
     if value is None:
         return None
     try:
@@ -424,10 +487,17 @@ def _optional_time(value: str | None) -> datetime | None:
         return None
 
 
-def _assess(state: HealthState, explanation: str, latest: Mapping[str, Any] | None) -> Assessment:
+def _assess(state: HealthState, explanation: str, latest: Mapping[str, object] | None) -> Assessment:
+    """An assessment that shows the status and time of ``latest``.
+
+    ``latest`` is None, or a record that rule 3 can read and whose time is
+    valid, so the values it shows are documented.
+    """
+    status = None if latest is None else latest.get("status")
+    observed_at = None if latest is None else latest.get("observed_at")
     return {
         "state": state,
         "explanation": explanation,
-        "last_status": None if latest is None else latest.get("status"),
-        "last_observed_at": None if latest is None else latest.get("observed_at"),
+        "last_status": status if isinstance(status, str) else None,
+        "last_observed_at": observed_at if isinstance(observed_at, str) else None,
     }

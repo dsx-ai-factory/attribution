@@ -28,7 +28,8 @@ OUTCOMES = Path(__file__).parent / "fixtures" / "operations" / "example_outcomes
 
 
 def _record(kind, status, observed_at="2026-11-10T11:30:00.000Z", **extra):
-    return {"kind": kind, "status": status, "observed_at": observed_at, **extra}
+    """A record of format version 1 with only the fields that the health rules read, unless ``extra`` adds more."""
+    return {"schema_version": "1", "kind": kind, "status": status, "observed_at": observed_at, **extra}
 
 
 def _at(offset: timedelta) -> str:
@@ -222,6 +223,103 @@ def test_failed_explanation_includes_the_reason_code():
     latest = _record("delivery", "failed", reason={"code": "timeout"})
 
     assert derive_health(latest, NOW, HOURLY)["explanation"] == "latest delivery is failed (timeout)"
+
+
+# Records that the rules cannot read. Synthetic credentials are joined at run time so the repository secret scan does
+# not flag them, and the ids of their cases describe them without showing them.
+CREDENTIAL_LIKE = "password=" + "hunter2xyz"
+
+
+@pytest.mark.parametrize(
+    ("latest", "explanation"),
+    [
+        pytest.param(
+            {**_record("pass_finished", "succeeded"), "schema_version": "2"},
+            "the record's schema_version is not a documented version",
+            id="schema-version-2",
+        ),
+        pytest.param(
+            {**_record("pass_finished", "succeeded"), "schema_version": 1},
+            "the record's schema_version is not a documented version",
+            id="schema-version-as-a-number",
+        ),
+        pytest.param(
+            {"kind": "pass_finished", "status": "succeeded", "observed_at": "2026-11-10T11:30:00.000Z"},
+            "the record's schema_version is not a documented version",
+            id="no-schema-version",
+        ),
+        pytest.param(
+            _record("pass_paused", "succeeded"), "the record's kind is not a documented kind", id="unknown-kind"
+        ),
+        pytest.param(
+            _record(["pass_finished"], "succeeded"), "the record's kind is not a documented kind", id="kind-as-a-list"
+        ),
+        pytest.param(
+            _record("pass_finished", ["succeeded"]),
+            "the record's status is not a documented status of its kind",
+            id="status-as-a-list",
+        ),
+        pytest.param(
+            _record("pass_finished", {"status": "succeeded"}),
+            "the record's status is not a documented status of its kind",
+            id="status-as-an-object",
+        ),
+        pytest.param(
+            _record("pass_finished", "acknowledged"),
+            "the record's status is not a documented status of its kind",
+            id="status-of-another-kind",
+        ),
+        pytest.param(
+            _record("pass_finished", CREDENTIAL_LIKE),
+            "the record's status is not a documented status of its kind",
+            id="credential-like-status",
+        ),
+        pytest.param(
+            _record("pass_finished", "failed", reason={"code": CREDENTIAL_LIKE}),
+            "the record's reason code is not a documented reason code",
+            id="credential-like-reason-code",
+        ),
+        pytest.param(
+            _record("pass_finished", "failed", reason={"code": ["contexts_failed"]}),
+            "the record's reason code is not a documented reason code",
+            id="reason-code-as-a-list",
+        ),
+    ],
+)
+def test_a_record_that_the_rules_cannot_read_is_unknown_and_shows_none_of_its_values(latest, explanation):
+    assert derive_health(latest, NOW, HOURLY) == {
+        "state": "unknown",
+        "explanation": explanation,
+        "last_status": None,
+        "last_observed_at": None,
+    }
+
+
+def test_a_check_that_does_not_apply_shows_no_values_of_a_record_that_the_rules_cannot_read():
+    latest = _record("probe", CREDENTIAL_LIKE)
+
+    assert derive_health(latest, NOW, {**HOURLY, "applicable": False}) == {
+        "state": "not_applicable",
+        "explanation": "the check does not apply to this installation",
+        "last_status": None,
+        "last_observed_at": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "observed_at",
+    [
+        pytest.param("10 Nov 2026 08:00", id="text-that-is-not-a-timestamp"),
+        pytest.param({"at": "2026-11-10T11:30:00.000Z"}, id="time-as-an-object"),
+    ],
+)
+def test_a_record_with_an_invalid_time_is_unknown_and_shows_neither_its_status_nor_its_time(observed_at):
+    assert derive_health(_record("probe", "ok", observed_at), NOW, HOURLY) == {
+        "state": "unknown",
+        "explanation": "the record time is not a valid timestamp",
+        "last_status": None,
+        "last_observed_at": None,
+    }
 
 
 def test_transitions_as_records_arrive_and_stop():

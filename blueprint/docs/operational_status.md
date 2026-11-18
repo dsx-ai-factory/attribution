@@ -312,9 +312,14 @@ that may decide the check, with the check's expectation.
 1. A check that does not apply is `not_applicable`.
 2. A disabled optional check is `not_configured`. A disabled required check is
    `failed`, because a required check without evidence can never appear healthy.
-3. A record with an invalid time, or a time more than five minutes in the
-   future, is `unknown`. So is a check whose latest pass that found no work
-   has a time more than five minutes in the future.
+3. A record whose `schema_version`, `kind` or `reason.code` is not documented
+   on this page, or whose `status` is not documented for its kind, is
+   `unknown`, with a fixed explanation. A record with an invalid time, or a
+   time more than five minutes in the future, is also `unknown`. So is a
+   check whose latest pass that found no work has a time more than five
+   minutes in the future. Whichever rule decides, an assessment shows neither
+   the status nor the time of a record with undocumented values or an
+   invalid time.
 4. A check is late when its deadline has passed since the latest of its
    record, the time it became expected (`expected_since`), and the latest pass
    that found no work (`idle_at`, for connector and output checks). With the
@@ -357,8 +362,12 @@ installation with no new jobs is not broken.
 
 `derive_health(latest, now, expectation)` assesses one check at the time
 `now`, which must be timezone-aware. `latest` is the latest record that may
-decide the check, or `None` before the first one. The caller supplies the
-check's expectation as an `Expectation`:
+decide the check, or `None` before the first one. It must be a record that
+passed `validate_record`: `derive_health` does not validate it again, which
+keeps each assessment fast. Rule 3 still keeps a record whose
+`schema_version`, `kind`, `status` or `reason.code` is not documented from
+ever reading `healthy`. The caller supplies the check's expectation as an
+`Expectation`:
 
 | Field | Meaning |
 | --- | --- |
