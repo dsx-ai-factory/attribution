@@ -292,7 +292,7 @@ to [Expectations](#expectations).
 | --- | --- |
 | `healthy` | A recent record shows success. |
 | `failed` | A recent record shows failure, or a required check is not configured, as rule 2 proposes. |
-| `unknown` | No reliable information: the latest record cannot establish health, the Hub could not collect, or the producer clock is wrong. |
+| `unknown` | No reliable information: the latest record cannot establish health, the Hub could not collect, or the latest record's time is more than five minutes ahead of the Hub's clock (refer to rule 3). |
 | `not_reporting` | The check missed its reporting deadline, including a check that never reported. Also called stale. |
 | `not_configured` | An optional feature is disabled. |
 | `not_applicable` | The check does not apply to this installation. |
@@ -325,8 +325,12 @@ that may decide the check, with the check's expectation.
    time more than five minutes in the future, is also `unknown`. So is a
    check whose latest pass that found no work has a time more than five
    minutes in the future. The five-minute tolerance is a proposal pending
-   review. Whichever rule decides, an assessment shows neither the status nor
-   the time of a record with undocumented values or an invalid time.
+   review. A producer clock that runs ahead is caught only while its record's
+   time is more than five minutes ahead; after that, the record decides as
+   usual. A clock that runs behind is not detected: its records look older
+   than they are, so a check can become `not_reporting` early. Whichever rule
+   decides, an assessment shows neither the status nor the time of a record
+   with undocumented values or an invalid time.
 4. A check is late when its deadline has passed since the latest of its
    record, the time it became expected (`expected_since`), and the latest pass
    that found no work (`idle_at`, for connector and output checks). With the
@@ -452,7 +456,7 @@ proposed outcome.
 | An optional output is disabled. | None | `not_configured` |
 | A required output is not configured. | None | `failed` |
 | A Kubernetes check on a Slurm-only installation. | Any | `not_applicable` |
-| A producer clock runs ten minutes ahead. | A record from the future | `unknown` |
+| A producer clock runs ten minutes ahead. | A record from the future | `unknown` for five minutes after the record is made; then the record decides as usual |
 | Two Blueprint configurations in one installation label their passes `production` and `test`. The `test` pass succeeds while the `production` pass fails. | One `pass_finished` per path | `healthy` for `test`, `failed` for `production` |
 | A planned maintenance window starts while the check is current. | The last pass, from before the window | Not late during the window; a full deadline after it ends |
 | The installation is idle and its passes find no work. | `pass_finished` `no_work` | `healthy`; output and connector checks stay fresh |
