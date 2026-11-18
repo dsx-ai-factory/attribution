@@ -561,9 +561,16 @@ interrupted and one is killed.
 
 ## Versioning and compatibility
 
-The format is version `"1"`. A Hub rejects a record whose `schema_version` it
-does not know, rather than guess at its meaning. The rules marked as proposed
-need a maintainer's agreement, because
+The format is version `"1"`. A Hub rejects a record whose `schema_version` or
+`kind` it does not know, rather than guess at its meaning. A rejected record
+never decides a check's health. So a check with a reporting deadline becomes
+`not_reporting` once the deadline passes without a valid record that the check
+uses: for a pass check, a `pass_finished` record, not a `pass_started` or
+`heartbeat` record (refer to [Health](#health)). A check without a reporting
+deadline, such as one for an on-demand installation, keeps the state of its
+last valid record, or stays `unknown` if it has none.
+
+The rules marked as proposed need a maintainer's agreement, because
 [SUPPORT.md](../../SUPPORT.md#interface-compatibility) says that Blueprint
 offers no stable external interfaces.
 

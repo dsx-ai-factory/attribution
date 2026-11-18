@@ -308,6 +308,25 @@ def test_non_object_records_are_reported():
     assert validate_record(["not", "a", "record"]) == ["record must be a JSON object"]
 
 
+@pytest.mark.parametrize(
+    "version",
+    [
+        pytest.param("2", id="future-version"),
+        pytest.param("0", id="earlier-version"),
+        pytest.param("1.0", id="decimal-spelling-of-1"),
+    ],
+)
+def test_unknown_schema_versions_are_rejected(version):
+    assert validate_record(_evidence(schema_version=version)) == ["schema_version must be '1'"]
+
+
+def test_unknown_kinds_are_rejected():
+    assert validate_record(_evidence(kind="pass_paused")) == [
+        "kind must be one of ['context_finished', 'context_started', 'delivery', 'evidence', 'heartbeat', "
+        "'pass_finished', 'pass_started', 'probe']"
+    ]
+
+
 # Value formats and limits
 
 
@@ -334,7 +353,6 @@ def test_timestamps_must_have_millisecond_utc_form(value):
 @pytest.mark.parametrize(
     ("record", "problems"),
     [
-        pytest.param(_evidence(schema_version="2"), ["schema_version must be '1'"], id="unknown-schema-version"),
         pytest.param(_evidence(schema_version=1), ["schema_version must be '1'"], id="schema-version-as-a-number"),
         pytest.param(_evidence(seq=-1), ["seq must be an integer from 0 to 9007199254740991"], id="negative-seq"),
         pytest.param(_evidence(seq=True), ["seq must be an integer from 0 to 9007199254740991"], id="boolean-seq"),
