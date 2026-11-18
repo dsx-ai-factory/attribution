@@ -532,10 +532,18 @@ records yet.
 - A reason is a documented code with details from a fixed list, each with a
   fixed format. No field holds an exception message, so a length limit is never
   what keeps log text out.
-- No value or field name may contain credential-like text: URLs with user
-  information, `Authorization` headers, bearer and basic tokens,
-  `password=`-style pairs (including names such as `DB_PASSWORD` and JSON
-  keys), common token formats and private keys.
+- No value or field name may contain credential-like text:
+  - URLs with user information, and `user:password@` before a domain, an IPv4
+    address, `localhost` or a `host:port`.
+  - `Authorization` headers, and bearer and basic tokens.
+  - `password=`-style pairs, including names such as `DB_PASSWORD`, `pass`
+    and `auth`, and JSON keys, escaped or not.
+  - Command-line arguments such as `--password X` and `-u user:password`.
+  - Common token formats, and private keys, plain or base64-encoded.
+
+  Text with URL-encoded characters is checked again once decoded. A Kubernetes
+  job name, which is lowercase, is not mistaken for a key that starts the same
+  way, such as `sk-` or `nvapi-`.
 
 A producer must build each record with `new_record`, which validates it, before
 it buffers, logs or sends the record. `safe_reason` builds a reason from an
@@ -545,8 +553,9 @@ it also keeps the HTTP status and the endpoint reduced to scheme, host and
 port. A producer that uses another HTTP client passes the status itself. It
 leaves out any detail that does not fit its format. `redact_text` is for a
 producer's own logs: it masks credentials and query strings and flattens text
-to one printable line of at most 200 characters. Records never carry its
-output.
+to one printable line of at most 200 characters. If credential-like text
+survives masking, such as the rest of a value after a mask, it replaces the
+whole message. Records never carry its output.
 
 Some identifying information can still appear. `reason.details.endpoint` names
 a host and a port. `execution.job_id` is the scheduler's own job ID: a number

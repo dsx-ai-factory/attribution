@@ -628,6 +628,9 @@ def test_selector_formats(selectors, valid):
 
 # Synthetic credentials in this file are joined at run time so the repository secret scan does not flag them, and the
 # ids of their cases describe them without showing them.
+SYNTHETIC_PASSWORD = "Hunter2" + "Zq9"
+# The body of a synthetic API key: mixed case with digits, as real keys are.
+SYNTHETIC_KEY = "AbCdEf" + "123456" + "GhIjKl" + "789012"
 LEAKED_TEXT = [
     pytest.param("login failed: password=" + "hunter2xyz", id="password-pair"),
     # Values that start with asterisks but are not *** masks.
@@ -658,12 +661,69 @@ LEAKED_TEXT = [
     pytest.param("svc:" + "hunter2pw" + "@localhost:5432", id="user-information-before-localhost"),
     pytest.param("admin:" + "hunter2" + "@db-1:5432", id="user-information-before-a-host-and-port"),
     pytest.param("token ghp_" + "a" * 36 + " expired", id="github-token"),
-    pytest.param("token glpat-" + "a" * 20 + " expired", id="gitlab-token"),
+    pytest.param("token github_pat_" + "a" * 30 + " expired", id="github-fine-grained-token"),
+    pytest.param("token glpat-" + "Ab1" * 7 + " expired", id="gitlab-token"),
     pytest.param("key " + "AKIA" + "ABCDEFGHIJKLMNOP" + " denied", id="access-key"),
+    pytest.param("key AIza" + "b" * 35 + " denied", id="google-api-key"),
+    pytest.param("token hf_" + "c" * 30 + " expired", id="hugging-face-token"),
+    pytest.param("token npm_" + "d" * 36 + " expired", id="npm-token"),
+    pytest.param("key nvapi-" + SYNTHETIC_KEY + " denied", id="nvidia-api-key"),
+    pytest.param("key sk-" + SYNTHETIC_KEY + " denied", id="sk-api-key"),
+    pytest.param("token xoxb-" + "123456789012" + "-" + "AbCdEfGhIjKl" + " expired", id="slack-token"),
+    pytest.param("post to https://hooks.slack.com/services/" + "T000/B000/XXXX" + " failed", id="slack-webhook"),
     pytest.param(
         "jwt " + "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl" + " rejected", id="json-web-token"
     ),
     pytest.param("-----BEGIN RSA " + "PRIVATE KEY-----", id="private-key-header"),
+    pytest.param("client-key-data: " + "LS0tLS1CRUdJTi" + "BSU0EgUFJJVkFURSBLRVktLS0tLQ==", id="base64-private-key"),
+    pytest.param("retry with Bearer " + "abcdef0123456789" + " failed", id="bearer-token"),
+    pytest.param("retry with Basic " + "dXNlcjpwYXNz" + "d29yZA==" + " failed", id="basic-credentials"),
+    # Passwords that hold the characters an earlier masking rule stopped at.
+    pytest.param(
+        "GET https://svc:P@" + SYNTHETIC_PASSWORD + "@logs.example.com/api failed", id="url-password-with-an-at"
+    ),
+    pytest.param("redis://:ab@" + SYNTHETIC_PASSWORD + "@cache.example.com:6379/0", id="redis-password-with-an-at"),
+    pytest.param("Server=db;Uid=sa;Pwd={ab;" + SYNTHETIC_PASSWORD + "};", id="brace-quoted-password"),
+    pytest.param("login failed: password=ab," + SYNTHETIC_PASSWORD, id="unquoted-password-with-a-comma"),
+    pytest.param("login failed: password=ab&" + SYNTHETIC_PASSWORD, id="unquoted-password-with-an-ampersand"),
+    pytest.param("login failed: password=ab)" + SYNTHETIC_PASSWORD, id="unquoted-password-with-a-parenthesis"),
+    pytest.param("login failed: password=ab;" + SYNTHETIC_PASSWORD, id="unquoted-password-with-a-semicolon"),
+    pytest.param('config: password=\\"' + SYNTHETIC_PASSWORD + '\\"', id="password-in-escaped-quotes"),
+    pytest.param('{\\"user\\":\\"svc\\",\\"password\\":\\"' + SYNTHETIC_PASSWORD + '\\"}', id="escaped-quote-json"),
+    pytest.param("admin:p:" + SYNTHETIC_PASSWORD + "@db.example.com", id="user-information-with-a-colon"),
+    pytest.param("admin:p@" + SYNTHETIC_PASSWORD + "@db.example.com", id="user-information-with-an-at"),
+    # Encoded or command-line forms, and other names for a secret.
+    pytest.param("redirect=/login%3Fpassword%3D" + SYNTHETIC_PASSWORD, id="url-encoded-password-pair"),
+    pytest.param("next=https%3A%2F%2Fadmin%3A" + SYNTHETIC_PASSWORD + "%40db.example.com", id="url-encoded-url"),
+    pytest.param("mysql --user root --password " + SYNTHETIC_PASSWORD + " failed", id="password-flag"),
+    pytest.param("kubectl --token " + SYNTHETIC_PASSWORD + " get pods failed", id="token-flag"),
+    pytest.param(
+        "Command '['curl', '-u', 'admin:" + SYNTHETIC_PASSWORD + "', 'https://x.example.com']' returned 22",
+        id="user-flag-in-a-command-list",
+    ),
+    pytest.param("app -password " + SYNTHETIC_PASSWORD + " failed", id="single-dash-password-flag"),
+    pytest.param("curl --user admin:" + SYNTHETIC_PASSWORD + " https://x.example.com", id="long-user-flag"),
+    pytest.param("fetch --user=admin:" + SYNTHETIC_PASSWORD + " https://x.example.com", id="user-flag-with-equals"),
+    # Each word that ends the name of a secret.
+    pytest.param("user=admin pass=" + SYNTHETIC_PASSWORD, id="pass-pair"),
+    pytest.param("passwd=" + SYNTHETIC_PASSWORD, id="passwd-pair"),
+    pytest.param("passphrase: " + SYNTHETIC_PASSWORD, id="passphrase-pair"),
+    pytest.param("client_secret=" + SYNTHETIC_PASSWORD, id="secret-pair"),
+    pytest.param("SECRET_KEY=" + SYNTHETIC_PASSWORD, id="secret-key-pair"),
+    pytest.param("private_key: " + SYNTHETIC_PASSWORD, id="private-key-pair"),
+    pytest.param("credentials=" + SYNTHETIC_PASSWORD, id="credentials-pair"),
+    pytest.param("session_id=" + SYNTHETIC_PASSWORD, id="session-id-pair"),
+    pytest.param("signature=" + SYNTHETIC_PASSWORD, id="signature-pair"),
+    pytest.param("sig=" + SYNTHETIC_PASSWORD, id="sig-pair"),
+    pytest.param("auth=admin:" + SYNTHETIC_PASSWORD, id="auth-pair"),
+    pytest.param(
+        "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=" + SYNTHETIC_PASSWORD + "abc==;",
+        id="account-key-pair",
+    ),
+    # A mask that masking left followed directly by more of the value.
+    pytest.param("login failed: password=***," + SYNTHETIC_PASSWORD, id="mask-followed-by-more-of-a-value"),
+    pytest.param('login failed: password=***"' + SYNTHETIC_PASSWORD + '\\"', id="mask-followed-by-a-quote"),
+    pytest.param("GET https://***@" + SYNTHETIC_PASSWORD + "@logs.example.com/api", id="mask-before-another-at"),
 ]
 ORDINARY_TEXT = [
     "max_tokens: 4096",
@@ -677,7 +737,33 @@ ORDINARY_TEXT = [
     "503 Server Error for url: https://logs.example.com/select",
     "connection to db.example.com:5432 refused",
     "risk-assessment-pipeline-v2-production-run",
+    "/lustre/fsw/portfolios/sw/users/alice/runs/llama-70b/slurm-4242.out",
+    "node[001-004,010],gpu-[1-8]",
+    "2026-11-10T08:00:00.000Z,alice@example.com",
+    "kueue:v1:3f2a1b0c-9d8e-4f6a-8b7c-1d2e3f4a5b6c:9f86d081884c7d65",
+    "pass_id=pass-20261110T080000Z-7d1e0c52",
+    "cache bypass=true",
+    "oauth=enabled",
+    "python -u train.py",
+    "--password-file /run/secrets/db",
+    "--max-tokens 4096",
+    "GET /files/a%2Fb%20c.txt",
+    # Kubernetes and cluster names, which are lowercase, that start like a key, and a name with no digit.
+    "ml-team/sk-learn-hyperparam-search-v2",
+    "sk-hynix-icheon-gpu-cluster-a",
+    "sk-Hynix-Icheon-Gpu-Cluster-A",
+    "drivers/nvapi-regression-tests-nightly",
+    "drivers/nvapi-regression-tests-v2-nightly",
+    "nvapi-Regression-Tests-Nightly",
+    "infra/glpat-rotation-job-nightly-runner",
+    "platform/xoxb-migration-bot-runner",
+    # Masks, from redact_text or another tool.
     "password=*** user=svc",
+    '{"password": ***, "user": "svc"}',
+    '{"password":***,"user":"svc"}',
+    '{"password": "********"}',
+    "token=********",
+    "GET https://***@logs.example.com/api failed",
 ]
 
 
@@ -697,7 +783,7 @@ def test_ordinary_text_is_not_mistaken_for_a_credential(text):
         pytest.param("component_instance", "AKIA" + "ABCDEFGHIJKLMNOP", id="component-instance-access-key"),
         pytest.param("pass_id", "ghp_" + "a" * 36, id="pass-id-token"),
         pytest.param("pass_id", "db?password=*" + "Synthetic123", id="pass-id-password-starting-with-an-asterisk"),
-        pytest.param("producer_id", "glpat-" + "a" * 20, id="producer-id-token"),
+        pytest.param("producer_id", "glpat-" + "Ab1" * 7, id="producer-id-token"),
         pytest.param("reason", _reason(error_type="ghp_" + "a" * 36), id="reason-error-type-token"),
         pytest.param(
             "execution",
@@ -713,9 +799,24 @@ def test_credentials_are_rejected_in_any_field(field, value):
 
 
 def test_credentials_are_rejected_in_selectors():
-    problems = validate_record(_pass_started(selectors={"ids": ["4242", "glpat-" + "a" * 20]}))
+    problems = validate_record(_pass_started(selectors={"ids": ["4242", "glpat-" + "Ab1" * 7]}))
 
     assert "selectors.ids[1] contains credential-like text" in problems
+
+
+@pytest.mark.parametrize(
+    ("field", "name"),
+    [
+        ("job_id", "ml-team/sk-learn-hyperparam-search-v2"),
+        ("job_id", "team/llama-sk-finetune-experiment-42"),
+        ("job_id", "drivers/nvapi-regression-tests-nightly"),
+        ("job_id", "infra/glpat-rotation-job-nightly-runner"),
+        ("job_id", "platform/xoxb-migration-bot-runner"),
+        ("cluster", "sk-hynix-icheon-gpu-cluster-a"),
+    ],
+)
+def test_kubernetes_names_that_start_like_a_key_are_valid_identifiers(field, name):
+    assert validate_record(_evidence(execution={"context_id": "4242", field: name})) == []
 
 
 def test_a_credential_like_count_name_is_not_repeated_in_problems():
@@ -776,7 +877,19 @@ def test_a_credential_in_a_field_name_is_not_repeated_in_problems():
 def test_redact_text_removes_credentials(text):
     redacted = redact_text(text)
 
-    for secret in ("hunter2", "Synthetic123", "s3cr3t", "abcd1234", "abcdef0123", "VnVhQ2", "abc123def", "ya29"):
+    for secret in (
+        "hunter2",
+        "Synthetic123",
+        "s3cr3t",
+        "abcd1234",
+        "abcdef0123",
+        "VnVhQ2",
+        "abc123def",
+        "ya29",
+        SYNTHETIC_PASSWORD,
+        SYNTHETIC_KEY,
+        "LS0tLS1CRUdJTi",
+    ):
         assert secret not in redacted
     assert not contains_credential(redacted)
 
@@ -784,6 +897,122 @@ def test_redact_text_removes_credentials(text):
 @pytest.mark.parametrize("text", [t for t in ORDINARY_TEXT if "***" not in t])
 def test_redact_text_keeps_ordinary_messages(text):
     assert redact_text(text) == text
+
+
+# Each masking rule leaves the rest of its message as it was. Without the rule, detection would remove the whole
+# message instead.
+@pytest.mark.parametrize(
+    ("raw", "redacted"),
+    [
+        pytest.param(
+            "key: -----BEGIN RSA " + "PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY----- loaded",
+            "key: *** loaded",
+            id="private-key-block",
+        ),
+        pytest.param(
+            "GET https://svc:P@" + SYNTHETIC_PASSWORD + "@logs.example.com/api failed",
+            "GET https://***@logs.example.com/api failed",
+            id="url-user-information-to-the-last-at",
+        ),
+        pytest.param(
+            "connect admin:p@" + SYNTHETIC_PASSWORD + "@db.example.com failed",
+            "connect ***@db.example.com failed",
+            id="user-information-without-a-scheme",
+        ),
+        pytest.param(
+            "GET /select/logsql/query?query=x&sig=" + SYNTHETIC_PASSWORD + " failed",
+            "GET /select/logsql/query?*** failed",
+            id="query-string",
+        ),
+        pytest.param(
+            "redirect to https://app.example.com/cb#state=" + SYNTHETIC_PASSWORD + " done",
+            "redirect to https://app.example.com/cb#*** done",
+            id="fragment",
+        ),
+        pytest.param(
+            "request failed: Authorization: Bearer " + SYNTHETIC_PASSWORD + " (401)",
+            "request failed: Authorization: ***",
+            id="authorization-header",
+        ),
+        pytest.param(
+            "retry with Bearer " + SYNTHETIC_PASSWORD + " failed", "retry with Bearer *** failed", id="bearer-token"
+        ),
+        pytest.param(
+            "login failed: password=" + SYNTHETIC_PASSWORD + ", retrying",
+            "login failed: password=***, retrying",
+            id="password-pair",
+        ),
+        pytest.param(
+            "login failed: password=ab," + SYNTHETIC_PASSWORD + " for svc",
+            "login failed: password=***",
+            id="password-with-a-comma",
+        ),
+        pytest.param(
+            "Server=db;Uid=sa;Pwd={ab;" + SYNTHETIC_PASSWORD + "};",
+            "Server=db;Uid=sa;Pwd=***;",
+            id="brace-quoted-password",
+        ),
+        pytest.param(
+            '{"password": "ab\\"' + SYNTHETIC_PASSWORD + '", "user": "svc"}',
+            '{"password": ***, "user": "svc"}',
+            id="json-value-with-an-escaped-quote",
+        ),
+        pytest.param(
+            '{"password":"' + SYNTHETIC_PASSWORD + '","user":"svc"}',
+            '{"password":***,"user":"svc"}',
+            id="compact-json",
+        ),
+        pytest.param(
+            '{\\"password\\":\\"' + SYNTHETIC_PASSWORD + '\\",\\"user\\":\\"svc\\"}',
+            '{\\"password\\":***,\\"user\\":\\"svc\\"}',
+            id="escaped-quote-json",
+        ),
+        pytest.param(
+            "mysql --user root --password " + SYNTHETIC_PASSWORD + " failed",
+            "mysql --user root --password *** failed",
+            id="password-flag",
+        ),
+        pytest.param(
+            "Command '['mysql', '--password', '" + SYNTHETIC_PASSWORD + "']' returned 1",
+            "Command '['mysql', '--password', ***]' returned 1",
+            id="password-flag-in-a-command-list",
+        ),
+        pytest.param(
+            "curl -u admin:" + SYNTHETIC_PASSWORD + " https://x.example.com failed",
+            "curl -u *** https://x.example.com failed",
+            id="user-flag",
+        ),
+        pytest.param("token ghp_" + "a" * 36 + " expired", "token *** expired", id="github-token"),
+        pytest.param("token github_pat_" + "a" * 30 + " expired", "token *** expired", id="github-fine-grained-token"),
+        pytest.param("token glpat-" + "Ab1" * 7 + " expired", "token *** expired", id="gitlab-token"),
+        pytest.param("key " + "AKIA" + "ABCDEFGHIJKLMNOP" + " denied", "key *** denied", id="access-key"),
+        pytest.param("key AIza" + "b" * 35 + " denied", "key *** denied", id="google-api-key"),
+        pytest.param("token hf_" + "c" * 30 + " expired", "token *** expired", id="hugging-face-token"),
+        pytest.param("token npm_" + "d" * 36 + " expired", "token *** expired", id="npm-token"),
+        pytest.param("key nvapi-" + SYNTHETIC_KEY + " denied", "key *** denied", id="nvidia-api-key"),
+        pytest.param("key sk-" + SYNTHETIC_KEY + " denied", "key *** denied", id="sk-api-key"),
+        pytest.param(
+            "token xoxb-" + "123456789012" + "-" + "AbCdEfGhIjKl" + " expired", "token *** expired", id="slack-token"
+        ),
+        pytest.param(
+            "post to https://hooks.slack.com/services/" + "T000/B000/XXXX" + " failed",
+            "post to https://*** failed",
+            id="slack-webhook",
+        ),
+        pytest.param(
+            "jwt " + "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl" + " rejected",
+            "jwt *** rejected",
+            id="json-web-token",
+        ),
+        pytest.param(
+            "client-key-data: " + "LS0tLS1CRUdJTi" + "BSU0EgUFJJVkFURSBLRVktLS0tLQ==",
+            "client-key-data: ***",
+            id="base64-private-key",
+        ),
+    ],
+)
+def test_redact_text_masks_each_credential_form_and_keeps_the_message(raw, redacted):
+    assert redact_text(raw) == redacted
 
 
 @pytest.mark.parametrize(
@@ -808,10 +1037,29 @@ def test_redact_text_covers_query_strings_passphrases_and_disguised_names(raw, s
     assert secret not in redact_text(raw)
 
 
-def test_redact_text_masks_input_quoted_by_validation_errors():
-    raw = "1 validation error [type=string_type, input_value=[{'body': 'rank 3 alice'}], input_type=list]"
-
-    assert "rank 3 alice" not in redact_text(raw)
+@pytest.mark.parametrize(
+    ("raw", "redacted"),
+    [
+        pytest.param(
+            "1 validation error [type=string_type, input_value=[{'body': 'rank 3 alice'}], input_type=list]",
+            "1 validation error [type=string_type, input_value=***, input_type=list]",
+            id="list",
+        ),
+        pytest.param(
+            "1 validation error [type=model_type, "
+            "input_value=[{'nodes': ['node-1']}, {'line': 'rank 3 alice'}], input_type=list]",
+            "1 validation error [type=model_type, input_value=***, input_type=list]",
+            id="nested-list",
+        ),
+        pytest.param(
+            "invalid input_value=[['node-1'], 'rank 3 alice']\nnext line",
+            "invalid input_value=*** next line",
+            id="no-input-type",
+        ),
+    ],
+)
+def test_redact_text_masks_the_whole_input_that_validation_errors_quote(raw, redacted):
+    assert redact_text(raw) == redacted
 
 
 def test_redact_text_bounds_huge_input():
@@ -843,7 +1091,8 @@ def test_redact_text_removes_control_and_direction_characters():
 
 @pytest.mark.parametrize("prefix", range(180, 200))
 def test_a_mask_cut_by_truncation_does_not_remove_the_message(prefix):
-    redacted = redact_text("x" * prefix + " password=" + "Synthetic123" + " trailing text")
+    # The secret is quoted, so text follows its mask and the cut can fall inside the mask.
+    redacted = redact_text("x" * prefix + " password='" + "Synthetic123" + "' trailing text")
 
     assert redacted != records_module.REMOVED_MESSAGE
     assert "Synthetic123" not in redacted
