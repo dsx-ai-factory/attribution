@@ -163,9 +163,9 @@ The statuses mean:
   same invocation failed. Only a `failed` pass makes the Blueprint command
   exit 1, apart from a pass in which every attempted context conflicted,
   which the proposal above covers. A `partial` pass never does, although
-  health treats it as a failure. Neither does a `failed` pass with
-  `reason.code` `not_configured`, because a run given neither job IDs nor a
-  time window is how a configuration is smoke-tested (refer to
+  health rule 8 proposes treating it as a failure. Neither does a `failed`
+  pass with `reason.code` `not_configured`, because a run given neither job
+  IDs nor a time window is how a configuration is smoke-tested (refer to
   [Config Checks](CONFIGURATION.md#config-checks)). Nor does a pass
   interrupted with Ctrl-C, which is `failed` with `reason.code` `interrupted`:
   the command ends on the interrupt signal instead, which a shell reports as
@@ -286,7 +286,7 @@ to [Expectations](#expectations).
 | State | Meaning |
 | --- | --- |
 | `healthy` | A recent record shows success. |
-| `failed` | A recent record shows failure, or a required check is not configured. |
+| `failed` | A recent record shows failure, or a required check is not configured, as rule 2 proposes. |
 | `unknown` | No reliable information: the latest record cannot establish health, the Hub could not collect, or the producer clock is wrong. |
 | `not_reporting` | The check missed its reporting deadline, including a check that never reported. Also called stale. |
 | `not_configured` | An optional feature is disabled. |
@@ -312,14 +312,16 @@ that may decide the check, with the check's expectation.
 1. A check that does not apply is `not_applicable`.
 2. A disabled optional check is `not_configured`. A disabled required check is
    `failed`, because a required check without evidence can never appear healthy.
+   That it is `failed`, rather than another state that is not healthy, is a
+   proposal pending review.
 3. A record whose `schema_version`, `kind` or `reason.code` is not documented
    on this page, or whose `status` is not documented for its kind, is
    `unknown`, with a fixed explanation. A record with an invalid time, or a
    time more than five minutes in the future, is also `unknown`. So is a
    check whose latest pass that found no work has a time more than five
-   minutes in the future. Whichever rule decides, an assessment shows neither
-   the status nor the time of a record with undocumented values or an
-   invalid time.
+   minutes in the future. The five-minute tolerance is a proposal pending
+   review. Whichever rule decides, an assessment shows neither the status nor
+   the time of a record with undocumented values or an invalid time.
 4. A check is late when its deadline has passed since the latest of its
    record, the time it became expected (`expected_since`), and the latest pass
    that found no work (`idle_at`, for connector and output checks). With the
@@ -353,7 +355,10 @@ that may decide the check, with the check's expectation.
    `not_sent`, `unavailable`) are `failed`. Every other status, such as
    `uncertain` delivery, `partial`, `truncated`, `empty` or `rejected`
    evidence, a `skipped` pass or an `unreachable` probe, is `unknown`.
-   `rejected` evidence is `unknown` whatever its drop reasons.
+   `rejected` evidence is `unknown` whatever its drop reasons. Two parts of
+   this rule are a proposal pending review: that a `partial` pass is
+   `failed`, and that each status this rule names as `unknown` is neither
+   `healthy` nor `failed`.
 
 A pass that finds no work is `healthy`, however often it happens: an
 installation with no new jobs is not broken.
@@ -400,9 +405,11 @@ ignored.
 
 ### Progress
 
-Idle, Stalled, Catching up and Current describe progress, not health. The code
-does not derive them yet. A Hub that does derives them from the same records,
-and shows `unknown` when the records cannot support them:
+Idle, Stalled, Catching up and Current describe progress, not health. That
+Stalled is a progress label shown beside the six health states, rather than a
+health state of its own, is a proposal pending review. The code does not
+derive them yet. A Hub that does derives them from the same records, and
+shows `unknown` when the records cannot support them:
 
 - Idle: the latest pass is `no_work`.
 - Stalled: a pass has no `pass_finished` record and keeps sending heartbeats,
@@ -420,7 +427,9 @@ and shows `unknown` when the records cannot support them:
 ### Transitions
 
 These examples assume a configuration that runs every hour, with a two-hour
-reporting deadline, unless they say otherwise.
+reporting deadline, unless they say otherwise. A row that depends on a
+proposal pending review, such as those in rules 2, 3 and 8, shows the
+proposed outcome.
 
 | Situation | Latest record | Health |
 | --- | --- | --- |
