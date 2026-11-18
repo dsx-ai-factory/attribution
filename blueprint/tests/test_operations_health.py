@@ -215,8 +215,10 @@ def test_a_stale_record_keeps_the_collection_error_in_the_explanation():
 
     assessment = derive_health(latest, NOW, HOURLY, collection_error="collector timed out")
 
-    assert assessment["state"] == "not_reporting"
-    assert assessment["explanation"].endswith("collection error: collector timed out")
+    assert (assessment["state"], assessment["explanation"]) == (
+        "not_reporting",
+        "no record within the 7200 s reporting deadline; collection error: collector timed out",
+    )
 
 
 @pytest.mark.parametrize(

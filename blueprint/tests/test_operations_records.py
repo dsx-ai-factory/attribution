@@ -20,7 +20,6 @@ from nvidia_attribution_client.exceptions import ServiceException
 
 from attribution_blueprint.operations import (
     REASON_CODES,
-    SCHEMA_VERSION,
     STATUSES_BY_KIND,
     InvalidRecordError,
     InvalidTimestampError,
@@ -84,8 +83,27 @@ def _pass_started(**overrides) -> dict:
     return record
 
 
+def _probe(**overrides) -> dict:
+    record = _pass_started(kind="probe", status="ok", source="probe")
+    for key in ("pass_id", "seq"):
+        record.pop(key)
+    record.update(overrides)
+    return record
+
+
 def _reason(code: str = "exception", **details) -> dict:
     return {"code": code, "details": details} if details else {"code": code}
+
+
+# Problems that several tests expect.
+UNKNOWN_KIND_PROBLEM = (
+    "kind must be one of ['context_finished', 'context_started', 'delivery', 'evidence', 'heartbeat', 'pass_finished', "
+    "'pass_started', 'probe']"
+)
+EVIDENCE_STATUS_PROBLEM = (
+    "status must be one of ['collection_failed', 'empty', 'not_sent', 'ok', 'partial', 'rejected', 'truncated', "
+    "'unavailable'] for evidence records"
+)
 
 
 # Examples and the reference page
@@ -102,13 +120,18 @@ def test_example_records_are_valid(record):
 
 
 def test_examples_cover_every_kind_and_status():
-    examples = [record for _name, record in _examples()]
+    covered = {(record["kind"], record["status"]) for _name, record in _examples()}
 
-    assert {(record["kind"], record["status"]) for record in examples} == {
-        (kind, status) for kind, statuses in STATUSES_BY_KIND.items() for status in statuses
+    assert covered == {(kind, status) for kind, statuses in STATUSES_BY_KIND.items() for status in statuses}
+
+
+def test_examples_include_a_delivery_for_one_attempt_a_pass_summary_and_a_hub_read_back():
+    # Each example delivery as its source and whether it names an attempt.
+    deliveries = {
+        (record["source"], "execution" in record) for _name, record in _examples() if record["kind"] == "delivery"
     }
-    assert any(record["kind"] == "delivery" and "execution" not in record for record in examples)
-    assert any(record["kind"] == "delivery" and record["source"] == "probe" for record in examples)
+
+    assert deliveries == {("report", True), ("report", False), ("probe", True)}
 
 
 def test_example_passes_leave_room_for_the_records_of_their_attempts():
@@ -122,12 +145,21 @@ def test_example_passes_leave_room_for_the_records_of_their_attempts():
     assert [name for name, record in passes if record["seq"] <= 2 * record["counts"]["finished"]] == []
 
 
-def test_reference_page_examples_are_valid():
-    blocks = re.findall(r"```json\n(.*?)```", REFERENCE.read_text(), flags=re.S)
+def _page_examples() -> list[str]:
+    """The JSON examples of the reference page, in order."""
+    return re.findall(r"```json\n(.*?)```", REFERENCE.read_text(), flags=re.S)
 
-    assert blocks
-    for block in blocks:
-        assert validate_record(json.loads(block)) == []
+
+def test_the_reference_page_has_a_json_example():
+    # Without one, the parametrized test below would have no cases and be skipped rather than fail.
+    assert _page_examples() != []
+
+
+@pytest.mark.parametrize(
+    "block", [pytest.param(block, id=f"example-{number}") for number, block in enumerate(_page_examples(), start=1)]
+)
+def test_reference_page_examples_are_valid(block):
+    assert validate_record(json.loads(block)) == []
 
 
 def test_reference_page_record_fields_match_the_validator():
@@ -210,7 +242,7 @@ def test_new_record_fills_the_envelope():
 
     first, second = build(), build()
 
-    assert first["schema_version"] == SCHEMA_VERSION
+    assert first["schema_version"] == "1"
     assert "path" not in first  # no default label, so an unlabeled run is never reported as production
     assert first["source"] == "report"
     assert len(first["record_id"]) == 32
@@ -232,29 +264,31 @@ def test_new_record_keeps_a_path_label_that_is_given():
     assert record["path"] == "test"
 
 
-@pytest.mark.parametrize(
-    ("path", "valid"),
-    [
-        ("production", True),
-        ("test-2", True),
-        pytest.param("-", False, id="hyphen-only"),
-        pytest.param("", False, id="empty"),
-    ],
-)
-def test_a_path_label_is_optional_but_must_be_a_label(path, valid):
+def test_a_record_without_a_path_label_is_valid():
     unlabeled = _evidence()
     unlabeled.pop("path")
 
     assert validate_record(unlabeled) == []
-    assert (validate_record(_evidence(path=path)) == []) is valid
 
 
-def test_new_record_rejects_an_invalid_record():
+@pytest.mark.parametrize("path", ["production", "test-2"])
+def test_a_path_label_in_the_label_format_is_accepted(path):
+    assert validate_record(_evidence(path=path)) == []
+
+
+@pytest.mark.parametrize("path", [pytest.param("-", id="hyphen-only"), pytest.param("", id="empty")])
+def test_a_path_label_outside_the_label_format_is_rejected(path):
+    assert validate_record(_evidence(path=path)) == ["path must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}"]
+
+
+def test_new_record_rejects_an_evidence_record_without_its_connector_or_counts():
     with pytest.raises(InvalidRecordError) as raised:
         new_record("evidence", installation_id="example-slurm", component="blueprint", status="ok", pass_id="p", seq=1)
 
-    assert "field 'connector' is required for evidence records" in raised.value.problems
-    assert "field 'counts' is required for evidence records" in raised.value.problems
+    assert raised.value.problems == [
+        "field 'connector' is required for evidence records",
+        "field 'counts' is required for evidence records",
+    ]
 
 
 @pytest.mark.parametrize("observed_at", ["", "yesterday"], ids=["empty", "malformed"])
@@ -353,20 +387,47 @@ def test_a_reported_delivery_needs_its_pass_and_a_hub_read_back_needs_an_attempt
     assert validate_record(read_back) == ["field 'execution' is required for delivery records"]
 
 
-def test_sources_must_fit_the_kind():
-    probe = _pass_started(kind="probe", status="ok")
-    for key in ("pass_id", "seq"):
-        probe.pop(key)
+@pytest.mark.parametrize(
+    ("record", "problems"),
+    [
+        pytest.param(
+            _evidence(source="probe"), ["source must be one of ['report'] for evidence records"], id="evidence-probe"
+        ),
+        pytest.param(
+            _probe(source="report"), ["source must be one of ['probe', 'scrape'] for probe records"], id="probe-report"
+        ),
+    ],
+)
+def test_a_source_that_the_kind_does_not_allow_is_rejected(record, problems):
+    assert validate_record(record) == problems
 
-    assert "source must be one of ['report'] for evidence records" in validate_record(_evidence(source="probe"))
-    assert "source must be one of ['probe', 'scrape'] for probe records" in validate_record(probe)
+
+def test_a_status_of_another_kind_is_rejected():
+    assert validate_record(_evidence(status="verified")) == [EVIDENCE_STATUS_PROBLEM]
 
 
-def test_status_must_belong_to_the_kind():
-    assert any(problem.startswith("status must be one of") for problem in validate_record(_evidence(status="verified")))
-
-
-@pytest.mark.parametrize("field", ["kind", "status", "component", "source", "stage", "evidence_source"])
+@pytest.mark.parametrize(
+    ("field", "problems"),
+    [
+        pytest.param("kind", [UNKNOWN_KIND_PROBLEM], id="kind"),
+        pytest.param("status", [EVIDENCE_STATUS_PROBLEM], id="status"),
+        pytest.param(
+            "component",
+            ["component must be one of ['attribution_service', 'blueprint', 'hub', 'kubernetes_daemon']"],
+            id="component",
+        ),
+        pytest.param("source", ["source must be one of ['report'] for evidence records"], id="source"),
+        pytest.param(
+            "stage",
+            [
+                "field 'stage' is not allowed for evidence records",
+                "stage must be one of ['attribute', 'collect', 'discover', 'output']",
+            ],
+            id="stage",
+        ),
+        pytest.param("evidence_source", ["evidence_source must match [a-z][a-z0-9_]{0,63}"], id="evidence-source"),
+    ],
+)
 @pytest.mark.parametrize(
     "value",
     [
@@ -376,8 +437,8 @@ def test_status_must_belong_to_the_kind():
         pytest.param(3, id="number"),
     ],
 )
-def test_non_string_choices_are_reported_not_raised(field, value):
-    assert validate_record(json.loads(json.dumps(_evidence(**{field: value})))) != []
+def test_a_choice_that_is_not_a_string_is_rejected_with_its_problem(field, problems, value):
+    assert validate_record(json.loads(json.dumps(_evidence(**{field: value})))) == problems
 
 
 def test_non_object_records_are_reported():
@@ -397,10 +458,7 @@ def test_unknown_schema_versions_are_rejected(version):
 
 
 def test_unknown_kinds_are_rejected():
-    assert validate_record(_evidence(kind="pass_paused")) == [
-        "kind must be one of ['context_finished', 'context_started', 'delivery', 'evidence', 'heartbeat', "
-        "'pass_finished', 'pass_started', 'probe']"
-    ]
+    assert validate_record(_evidence(kind="pass_paused")) == [UNKNOWN_KIND_PROBLEM]
 
 
 # Value formats and limits
@@ -422,8 +480,8 @@ def test_unknown_kinds_are_rejected():
         1731225600,
     ],
 )
-def test_timestamps_must_have_millisecond_utc_form(value):
-    assert "observed_at must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp" in validate_record(_evidence(observed_at=value))
+def test_timestamps_outside_the_millisecond_utc_form_are_rejected(value):
+    assert validate_record(_evidence(observed_at=value)) == ["observed_at must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp"]
 
 
 @pytest.mark.parametrize(
@@ -455,29 +513,54 @@ def test_a_malformed_field_is_reported_with_its_problem(record, problems):
     assert validate_record(record) == problems
 
 
-def test_window_must_be_ordered_and_may_be_empty():
+def test_a_window_that_starts_after_it_ends_is_rejected():
     later = {"start": "2026-11-10T09:00:00.000Z", "end": "2026-11-10T08:00:00.000Z"}
+
+    assert validate_record(_pass_started(window=later)) == ["window.start must not be after window.end"]
+
+
+def test_a_window_that_starts_and_ends_at_the_same_time_is_valid():
     instant = {"start": "2026-11-10T08:00:00.000Z", "end": "2026-11-10T08:00:00.000Z"}
 
-    assert "window.start must not be after window.end" in validate_record(_pass_started(window=later))
     assert validate_record(_pass_started(window=instant)) == []
 
 
 @pytest.mark.parametrize(
-    ("counts", "valid"),
+    "counts",
     [
-        pytest.param({"observations": records_module.MAX_INTEGER}, True, id="largest-integer"),
-        pytest.param({"observations": records_module.MAX_INTEGER + 1}, False, id="integer-too-large"),
-        pytest.param({"observations": -1}, False, id="negative"),
-        pytest.param({"observations": True}, False, id="boolean"),
-        pytest.param({"observations": 1.5}, False, id="fraction"),
-        pytest.param({"Observations": 1}, False, id="name-not-snake-case"),
-        pytest.param({f"count_{i}": 1 for i in range(32)}, True, id="32-entries"),
-        pytest.param({f"count_{i}": 1 for i in range(33)}, False, id="33-entries"),
+        pytest.param({"observations": 2**53 - 1}, id="largest-integer"),
+        pytest.param({f"count_{i}": 1 for i in range(32)}, id="32-entries"),
     ],
 )
-def test_counts_limits(counts, valid):
-    assert (validate_record(_evidence(counts=counts)) == []) is valid
+def test_counts_within_the_limits_are_accepted(counts):
+    assert validate_record(_evidence(counts=counts)) == []
+
+
+@pytest.mark.parametrize(
+    ("counts", "problems"),
+    [
+        pytest.param(
+            {"observations": 2**53},
+            ["counts.observations must be an integer from 0 to 9007199254740991"],
+            id="integer-too-large",
+        ),
+        pytest.param(
+            {"observations": -1}, ["counts.observations must be an integer from 0 to 9007199254740991"], id="negative"
+        ),
+        pytest.param(
+            {"observations": True}, ["counts.observations must be an integer from 0 to 9007199254740991"], id="boolean"
+        ),
+        pytest.param(
+            {"observations": 1.5}, ["counts.observations must be an integer from 0 to 9007199254740991"], id="fraction"
+        ),
+        pytest.param({"Observations": 1}, ["counts has an invalid name 'Observations'"], id="name-not-snake-case"),
+        pytest.param(
+            {f"count_{i}": 1 for i in range(33)}, ["counts must be an object with at most 32 entries"], id="33-entries"
+        ),
+    ],
+)
+def test_counts_outside_the_limits_are_rejected(counts, problems):
+    assert validate_record(_evidence(counts=counts)) == problems
 
 
 def test_strings_longer_than_any_field_allows_are_rejected_quickly():
@@ -502,7 +585,7 @@ KUBERNETES_JOB_ID = "n" * 63 + "/" + "w" * 253
     [
         _evidence(execution={"context_id": "4242", "job_id": KUBERNETES_JOB_ID}),
         _pass_started(selectors={"ids": [KUBERNETES_JOB_ID]}),
-        _evidence(execution={"context_id": "4242", "job_id": "j" * records_module.MAX_STRING}),
+        _evidence(execution={"context_id": "4242", "job_id": "j" * 512}),
     ],
     ids=["kubernetes-job-id", "selected-kubernetes-job-id", "max-string"],
 )
@@ -511,21 +594,27 @@ def test_identifiers_up_to_the_record_string_limit_are_accepted(record):
 
 
 @pytest.mark.parametrize(
-    ("record", "problem"),
+    ("record", "problems"),
     [
         (
-            _evidence(execution={"context_id": "4242", "job_id": "j" * (records_module.MAX_STRING + 1)}),
-            "execution.job_id must be printable ASCII without spaces, at most 512 characters",
+            _evidence(execution={"context_id": "4242", "job_id": "j" * 513}),
+            [
+                "execution.job_id must be printable ASCII without spaces, at most 512 characters",
+                "execution.job_id is longer than 512 characters",
+            ],
         ),
         (
-            _pass_started(selectors={"nodelist": "j" * (records_module.MAX_STRING + 1)}),
-            "selectors.nodelist must be printable ASCII without spaces, at most 512 characters",
+            _pass_started(selectors={"nodelist": "j" * 513}),
+            [
+                "selectors.nodelist must be printable ASCII without spaces, at most 512 characters",
+                "selectors.nodelist is longer than 512 characters",
+            ],
         ),
     ],
     ids=["execution", "nodelist"],
 )
-def test_an_identifier_longer_than_the_record_string_limit_is_rejected(record, problem):
-    assert problem in validate_record(record)
+def test_an_identifier_longer_than_the_record_string_limit_is_rejected(record, problems):
+    assert validate_record(record) == problems
 
 
 # Reasons
@@ -553,121 +642,213 @@ def test_a_reason_has_no_free_text_field(field):
 
 
 @pytest.mark.parametrize(
-    ("detail", "value", "valid"),
+    ("detail", "value"),
     [
-        ("error_type", "HTTPError", True),
-        ("error_type", "requests.exceptions.HTTPError", True),
-        ("error_type", "not a class name", False),
-        ("error_type", 3, False),
-        ("http_status", 99, False),
-        ("http_status", 100, True),
-        ("http_status", 599, True),
-        ("http_status", 600, False),
-        ("http_status", True, False),
-        ("errno", 0, False),
-        ("errno", 2, True),
-        ("errno", 65535, True),
-        ("errno", 65536, False),
-        ("operation", "collect", True),
-        ("operation", "upload", False),
-        ("endpoint", "https://logs.example.com", True),
-        ("endpoint", "http://127.0.0.1:8000", True),
-        ("endpoint", "https://logs.example.com/select", False),
-        ("endpoint", "https://logs.example.com?x=1", False),
-        ("endpoint", "https://svc@logs.example.com", False),
-        ("endpoint", "logs.example.com:443", False),
-        ("attempts", 0, True),
-        ("attempts", 3, True),
-        ("attempts", -1, False),
-        ("attempts", 1.5, False),
+        ("error_type", "HTTPError"),
+        ("error_type", "requests.exceptions.HTTPError"),
+        ("http_status", 100),
+        ("http_status", 599),
+        ("errno", 2),
+        ("errno", 65535),
+        ("operation", "collect"),
+        ("endpoint", "https://logs.example.com"),
+        ("endpoint", "http://127.0.0.1:8000"),
+        ("attempts", 0),
+        ("attempts", 3),
     ],
 )
-def test_reason_detail_formats(detail, value, valid):
-    record = _evidence(status="collection_failed", reason=_reason(**{detail: value}))
+def test_reason_details_in_their_format_are_accepted(detail, value):
+    assert validate_record(_evidence(status="collection_failed", reason=_reason(**{detail: value}))) == []
 
-    assert (validate_record(record) == []) is valid
+
+ERROR_TYPE_PROBLEM = "reason.details.error_type must be an exception class name"
+HTTP_STATUS_PROBLEM = "reason.details.http_status must be an integer from 100 to 599"
+ERRNO_PROBLEM = "reason.details.errno must be an integer from 1 to 65535"
+ENDPOINT_PROBLEM = "reason.details.endpoint must be scheme://host[:port]"
+ATTEMPTS_PROBLEM = "reason.details.attempts must be an integer from 0 to 9007199254740991"
 
 
 @pytest.mark.parametrize(
-    "reason",
+    ("detail", "value", "problems"),
     [
-        pytest.param(None, id="null"),
-        pytest.param("timeout", id="bare-code"),
-        pytest.param(["timeout"], id="list"),
-        pytest.param({"code": "timeout", "details": "slow"}, id="text-details"),
+        pytest.param("error_type", "not a class name", [ERROR_TYPE_PROBLEM], id="error-type-with-spaces"),
+        pytest.param("error_type", 3, [ERROR_TYPE_PROBLEM], id="error-type-as-a-number"),
+        pytest.param("http_status", 99, [HTTP_STATUS_PROBLEM], id="http-status-99"),
+        pytest.param("http_status", 600, [HTTP_STATUS_PROBLEM], id="http-status-600"),
+        pytest.param("http_status", True, [HTTP_STATUS_PROBLEM], id="http-status-as-a-boolean"),
+        pytest.param("errno", 0, [ERRNO_PROBLEM], id="errno-0"),
+        pytest.param("errno", 65536, [ERRNO_PROBLEM], id="errno-65536"),
+        pytest.param(
+            "operation",
+            "upload",
+            [
+                "reason.details.operation must be one of ['attribute', 'close', 'collect', 'discover', 'flush', "
+                "'ingest', 'probe', 'read_back', 'report', 'write']"
+            ],
+            id="undocumented-operation",
+        ),
+        pytest.param("endpoint", "https://logs.example.com/select", [ENDPOINT_PROBLEM], id="endpoint-with-a-path"),
+        pytest.param("endpoint", "https://logs.example.com?x=1", [ENDPOINT_PROBLEM], id="endpoint-with-a-query"),
+        pytest.param(
+            "endpoint",
+            "https://svc@logs.example.com",
+            [ENDPOINT_PROBLEM, "reason.details.endpoint contains credential-like text"],
+            id="endpoint-with-user-information",
+        ),
+        pytest.param("endpoint", "logs.example.com:443", [ENDPOINT_PROBLEM], id="endpoint-without-a-scheme"),
+        pytest.param("attempts", -1, [ATTEMPTS_PROBLEM], id="negative-attempts"),
+        pytest.param("attempts", 1.5, [ATTEMPTS_PROBLEM], id="fractional-attempts"),
     ],
 )
-def test_malformed_reasons_are_reported_not_raised(reason):
-    assert validate_record(_evidence(status="collection_failed", reason=reason)) != []
+def test_reason_details_outside_their_format_are_rejected(detail, value, problems):
+    assert validate_record(_evidence(status="collection_failed", reason=_reason(**{detail: value}))) == problems
+
+
+@pytest.mark.parametrize(
+    ("reason", "problems"),
+    [
+        pytest.param(None, ["reason must be an object"], id="null"),
+        pytest.param("timeout", ["reason must be an object"], id="bare-code"),
+        pytest.param(["timeout"], ["reason must be an object"], id="list"),
+        pytest.param({"code": "timeout", "details": "slow"}, ["reason.details must be an object"], id="text-details"),
+    ],
+)
+def test_a_malformed_reason_is_rejected_with_its_problem(reason, problems):
+    assert validate_record(_evidence(status="collection_failed", reason=reason)) == problems
 
 
 # Producer, scope and selection
 
 
-@pytest.mark.parametrize(
-    ("producer_id", "valid"),
-    [("7d1e0c52b4a94f3e9a1b2c3d4e5f6a7b", True), ("blueprint/host-1/4242", True), ("a b", False)],
-)
-def test_producer_id_is_an_identifier(producer_id, valid):
-    assert (validate_record(_evidence(producer_id=producer_id)) == []) is valid
+@pytest.mark.parametrize("producer_id", ["7d1e0c52b4a94f3e9a1b2c3d4e5f6a7b", "blueprint/host-1/4242"])
+def test_a_producer_id_that_is_an_identifier_is_accepted(producer_id):
+    assert validate_record(_evidence(producer_id=producer_id)) == []
+
+
+def test_a_producer_id_with_a_space_is_rejected():
+    assert validate_record(_evidence(producer_id="a b")) == ["producer_id must match [!-~]{1,512}"]
+
+
+@pytest.mark.parametrize("name", ["America/Los_Angeles", "UTC", "Etc/GMT+5", "America/Argentina/Buenos_Aires"])
+def test_is_timezone_accepts_a_zone_in_the_time_zone_database(name):
+    assert is_timezone(name) is True
 
 
 @pytest.mark.parametrize(
-    ("name", "known", "well_formed"),
+    "name",
     [
-        ("America/Los_Angeles", True, True),
-        ("UTC", True, True),
-        ("Etc/GMT+5", True, True),
-        ("America/Argentina/Buenos_Aires", True, True),
         # Well formed, but not a zone in the database: unknown, a directory, the wrong case.
-        ("Mars/Olympus_Mons", False, True),
-        ("America", False, True),
-        ("america/los_angeles", False, True),
-        ("America/Los Angeles", False, False),
-        ("../etc/passwd", False, False),
-        ("/etc/localtime", False, False),
-        pytest.param("", False, False, id="empty"),
-        pytest.param("A" * 64, False, True, id="64-characters"),
-        pytest.param("A" * 65, False, False, id="65-characters"),
-        (3, False, False),
-        (None, False, False),
-        pytest.param(["UTC"], False, False, id="name-in-a-list"),
+        "Mars/Olympus_Mons",
+        "America",
+        "america/los_angeles",
+        pytest.param("A" * 64, id="64-characters"),
+        # Not well formed.
+        "America/Los Angeles",
+        "../etc/passwd",
+        "/etc/localtime",
+        pytest.param("", id="empty"),
+        pytest.param("A" * 65, id="65-characters"),
+        3,
+        None,
+        pytest.param(["UTC"], id="name-in-a-list"),
     ],
 )
-def test_timezone_names(name, known, well_formed):
-    # Records need only a well-formed name, so a producer with newer time zone data is never rejected.
-    assert is_timezone(name) is known
-    assert (validate_record(_pass_started(timezone=name)) == []) is well_formed
+def test_is_timezone_rejects_a_name_that_is_not_a_zone_in_the_time_zone_database(name):
+    assert is_timezone(name) is False
 
 
-def test_scope_fields_belong_to_pass_records():
-    scope = {"timezone": "UTC", "selectors": {"ids": ["4242"]}}
-
-    assert validate_record(_pass_started(**scope)) == []
-    assert validate_record(_pass_started(kind="pass_finished", status="succeeded", **scope)) == []
-    assert "field 'timezone' is not allowed for evidence records" in validate_record(_evidence(timezone="UTC"))
+# Records need only a well-formed name, so a producer with newer time zone data is never rejected.
+@pytest.mark.parametrize(
+    "name",
+    [
+        "America/Los_Angeles",
+        "UTC",
+        "Etc/GMT+5",
+        "America/Argentina/Buenos_Aires",
+        "Mars/Olympus_Mons",
+        "America",
+        "america/los_angeles",
+        pytest.param("A" * 64, id="64-characters"),
+    ],
+)
+def test_a_record_accepts_a_well_formed_time_zone_name_that_the_database_may_not_know(name):
+    assert validate_record(_pass_started(timezone=name)) == []
 
 
 @pytest.mark.parametrize(
-    ("selectors", "valid"),
+    "name",
     [
-        pytest.param({"ids": ["4242", "4250"]}, True, id="job-ids"),
-        pytest.param({"nodelist": "node[001-004]"}, True, id="nodelist"),
-        pytest.param({"ids": ["team-a/train-llm"], "nodelist": "node001"}, True, id="kubernetes-job-id-and-nodelist"),
-        pytest.param({}, False, id="empty"),
-        pytest.param({"ids": []}, False, id="no-ids"),
-        pytest.param({"ids": [str(i) for i in range(records_module.MAX_SELECTED_IDS)]}, True, id="most-ids-allowed"),
-        pytest.param({"ids": [str(i) for i in range(records_module.MAX_SELECTED_IDS + 1)]}, False, id="too-many-ids"),
-        pytest.param({"ids": "4242"}, False, id="ids-not-a-list"),
-        pytest.param({"ids": ["has space"]}, False, id="id-with-a-space"),
-        pytest.param({"ids": [4242]}, False, id="id-not-a-string"),
-        pytest.param({"nodelist": "node 1"}, False, id="nodelist-with-a-space"),
-        pytest.param({"partition": "batch"}, False, id="unknown-selector"),
-        pytest.param(["4242"], False, id="not-an-object"),
+        "America/Los Angeles",
+        "../etc/passwd",
+        "/etc/localtime",
+        pytest.param("", id="empty"),
+        pytest.param("A" * 65, id="65-characters"),
+        3,
+        None,
+        pytest.param(["UTC"], id="name-in-a-list"),
     ],
 )
-def test_selector_formats(selectors, valid):
-    assert (validate_record(_pass_started(selectors=selectors)) == []) is valid
+def test_a_record_rejects_a_time_zone_name_that_is_not_well_formed(name):
+    assert validate_record(_pass_started(timezone=name)) == [
+        "timezone must be an IANA time zone name, such as America/Los_Angeles"
+    ]
+
+
+SCOPE = {"timezone": "UTC", "selectors": {"ids": ["4242"]}}
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        pytest.param(_pass_started(**SCOPE), id="pass-started"),
+        pytest.param(_pass_started(kind="pass_finished", status="succeeded", **SCOPE), id="pass-finished"),
+    ],
+)
+def test_scope_fields_are_accepted_on_pass_records(record):
+    assert validate_record(record) == []
+
+
+def test_a_scope_field_on_another_kind_of_record_is_rejected():
+    assert validate_record(_evidence(timezone="UTC")) == ["field 'timezone' is not allowed for evidence records"]
+
+
+@pytest.mark.parametrize(
+    "selectors",
+    [
+        pytest.param({"ids": ["4242", "4250"]}, id="job-ids"),
+        pytest.param({"nodelist": "node[001-004]"}, id="nodelist"),
+        pytest.param({"ids": ["team-a/train-llm"], "nodelist": "node001"}, id="kubernetes-job-id-and-nodelist"),
+        pytest.param({"ids": [str(i) for i in range(100)]}, id="100-ids"),
+    ],
+)
+def test_selectors_in_their_format_are_accepted(selectors):
+    assert validate_record(_pass_started(selectors=selectors)) == []
+
+
+SELECTORS_PROBLEM = "selectors must be an object with ids, nodelist or both"
+SELECTED_IDS_PROBLEM = "selectors.ids must be a list of 1 to 100 identifiers"
+
+
+@pytest.mark.parametrize(
+    ("selectors", "problems"),
+    [
+        pytest.param({}, [SELECTORS_PROBLEM], id="empty"),
+        pytest.param({"ids": []}, [SELECTED_IDS_PROBLEM], id="no-ids"),
+        pytest.param({"ids": [str(i) for i in range(101)]}, [SELECTED_IDS_PROBLEM], id="101-ids"),
+        pytest.param({"ids": "4242"}, [SELECTED_IDS_PROBLEM], id="ids-not-a-list"),
+        pytest.param({"ids": ["has space"]}, [SELECTED_IDS_PROBLEM], id="id-with-a-space"),
+        pytest.param({"ids": [4242]}, [SELECTED_IDS_PROBLEM], id="id-not-a-string"),
+        pytest.param(
+            {"nodelist": "node 1"},
+            ["selectors.nodelist must be printable ASCII without spaces, at most 512 characters"],
+            id="nodelist-with-a-space",
+        ),
+        pytest.param({"partition": "batch"}, ["selectors.'partition' is not allowed"], id="unknown-selector"),
+        pytest.param(["4242"], [SELECTORS_PROBLEM], id="not-an-object"),
+    ],
+)
+def test_selectors_outside_their_format_are_rejected(selectors, problems):
+    assert validate_record(_pass_started(selectors=selectors)) == problems
 
 
 # Credentials
@@ -825,30 +1006,46 @@ def test_ordinary_text_is_not_mistaken_for_a_credential(text):
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
+    ("field", "value", "problem"),
     [
-        pytest.param("component_instance", "AKIA" + "ABCDEFGHIJKLMNOP", id="component-instance-access-key"),
-        pytest.param("pass_id", "ghp_" + "a" * 36, id="pass-id-token"),
-        pytest.param("pass_id", "db?password=*" + "Synthetic123", id="pass-id-password-starting-with-an-asterisk"),
-        pytest.param("producer_id", "glpat-" + "Ab1" * 7, id="producer-id-token"),
-        pytest.param("reason", _reason(error_type="ghp_" + "a" * 36), id="reason-error-type-token"),
+        pytest.param(
+            "component_instance",
+            "AKIA" + "ABCDEFGHIJKLMNOP",
+            "component_instance contains credential-like text",
+            id="component-instance-access-key",
+        ),
+        pytest.param("pass_id", "ghp_" + "a" * 36, "pass_id contains credential-like text", id="pass-id-token"),
+        pytest.param(
+            "pass_id",
+            "db?password=*" + "Synthetic123",
+            "pass_id contains credential-like text",
+            id="pass-id-password-starting-with-an-asterisk",
+        ),
+        pytest.param(
+            "producer_id", "glpat-" + "Ab1" * 7, "producer_id contains credential-like text", id="producer-id-token"
+        ),
+        pytest.param(
+            "reason",
+            _reason(error_type="ghp_" + "a" * 36),
+            "reason.details.error_type contains credential-like text",
+            id="reason-error-type-token",
+        ),
         pytest.param(
             "execution",
             {"context_id": "4242", "job_id": "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl"},
+            "execution.job_id contains credential-like text",
             id="execution-job-id-json-web-token",
         ),
     ],
 )
-def test_credentials_are_rejected_in_any_field(field, value):
-    problems = validate_record(_evidence(status="collection_failed", **{field: value}))
-
-    assert any(problem.endswith("contains credential-like text") for problem in problems)
+def test_credentials_are_rejected_in_any_field(field, value, problem):
+    assert validate_record(_evidence(status="collection_failed", **{field: value})) == [problem]
 
 
 def test_credentials_are_rejected_in_selectors():
     problems = validate_record(_pass_started(selectors={"ids": ["4242", "glpat-" + "Ab1" * 7]}))
 
-    assert "selectors.ids[1] contains credential-like text" in problems
+    assert problems == ["selectors.ids[1] contains credential-like text"]
 
 
 @pytest.mark.parametrize(
@@ -929,8 +1126,10 @@ def test_a_credential_in_a_field_name_is_not_repeated_in_problems():
 
     problems = validate_record(_evidence(**{secret_name: "x"}))
 
-    assert problems
-    assert not any("hunter2xyz" in problem for problem in problems)
+    assert problems == [
+        "field <redacted name> is not allowed for evidence records",
+        "<name> (field name) contains credential-like text",
+    ]
 
 
 @pytest.mark.parametrize("text", LEAKED_TEXT)
@@ -1200,7 +1399,7 @@ def test_a_mask_cut_by_truncation_does_not_remove_the_message(prefix):
     # The secret is quoted, so text follows its mask and the cut can fall inside the mask.
     redacted = redact_text("x" * prefix + " password='" + "Synthetic123" + "' trailing text")
 
-    assert redacted != records_module.REMOVED_MESSAGE
+    assert redacted != "[message removed: it may contain a credential]"
     assert "Synthetic123" not in redacted
     assert not contains_credential(redacted)
 
@@ -1220,7 +1419,7 @@ def test_a_quoted_secret_before_punctuation_is_masked_without_removing_the_messa
 def test_redact_text_drops_a_message_that_still_looks_like_a_credential(monkeypatch):
     monkeypatch.setattr(records_module, "_REDACTIONS", ())
 
-    assert redact_text("login failed: password=" + "hunter2") == records_module.REMOVED_MESSAGE
+    assert redact_text("login failed: password=" + "hunter2") == "[message removed: it may contain a credential]"
 
 
 # safe_reason
@@ -1260,10 +1459,7 @@ def test_safe_reason_never_keeps_the_exception_message():
         "worker failed for /lustre/home/alice/llama-70b: password=" + "hunter2xyz" + " rank 3 NCCL error"
     )
 
-    text = json.dumps(safe_reason("exception", error))
-
-    for fragment in ("worker", "lustre", "alice", "hunter2", "NCCL"):
-        assert fragment not in text
+    assert safe_reason("exception", error) == {"code": "exception", "details": {"error_type": "RuntimeError"}}
 
 
 def test_safe_reason_keeps_the_number_but_not_the_file_of_operating_system_errors():
