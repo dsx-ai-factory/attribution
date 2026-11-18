@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -22,6 +24,7 @@ NOW = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
 HOURLY = {"applicable": True, "enabled": True, "required": True, "deadline_seconds": 7200}
 ON_DEMAND = {**HOURLY, "deadline_seconds": None}
 REFERENCE = Path(__file__).parents[1] / "docs" / "operational_status.md"
+OUTCOMES = Path(__file__).parent / "fixtures" / "operations" / "example_outcomes.json"
 
 
 def _record(kind, status, observed_at="2026-11-10T11:30:00.000Z", **extra):
@@ -228,6 +231,73 @@ def test_transitions_as_records_arrive_and_stop():
     states = [derive_health(latest, datetime.fromisoformat(now), HOURLY)["state"] for now, latest in timeline]
 
     assert states == ["not_reporting", "healthy", "not_reporting", "failed", "healthy"]
+
+
+# example_outcomes.json follows four passes of the hourly configuration. The last one was killed, so it left only
+# its pass_started record.
+
+HOURLY_PASS_CHECK = {"installation_id": "example-slurm", "path": "production", "config": "hourly"}
+KILLED_PASS_ID = "pass-20261110T120000Z-e40d7b36-71f3a5c9"
+# After the hourly pass check's deadline, while the killed pass's pass_started is still within it.
+KILLED_RUN_AT = "2026-11-10T13:30:00"
+
+
+def _outcomes() -> list[dict]:
+    return json.loads(OUTCOMES.read_text())
+
+
+def _latest_pass_finished(check: Mapping[str, str], now: datetime) -> dict:
+    """The latest example outcome at ``now`` that may decide the pass check ``check``.
+
+    It follows the reference page's rule for pass checks: they use the
+    ``pass_finished`` records of one configuration, keyed by
+    ``installation_id``, ``path`` and ``config``.
+    """
+    finished = [
+        record
+        for record in _outcomes()
+        if record["kind"] == "pass_finished"
+        and all(record.get(field) == value for field, value in check.items())
+        and record["observed_at"] <= utc_timestamp(now)
+    ]
+    return max(finished, key=lambda record: record["observed_at"])
+
+
+@pytest.mark.parametrize(
+    ("now", "state", "explanation"),
+    [
+        pytest.param("2026-11-10T09:30:00", "healthy", "latest pass_finished is succeeded", id="successful-run"),
+        pytest.param(
+            "2026-11-10T10:30:00", "failed", "latest pass_finished is failed (contexts_failed)", id="failed-run"
+        ),
+        pytest.param(
+            "2026-11-10T11:30:00", "failed", "latest pass_finished is failed (interrupted)", id="interrupted-run"
+        ),
+        # The killed pass left only its pass_started, which never decides a pass check, so the deadline counts
+        # from the interrupted pass's pass_finished.
+        pytest.param(KILLED_RUN_AT, "not_reporting", "no record within the 7200 s reporting deadline", id="killed-run"),
+    ],
+)
+def test_run_outcome_examples_give_the_documented_health(now, state, explanation):
+    """The hourly pass check of the run outcome examples, assessed after each of its four passes."""
+    moment = _at_time(now)
+
+    assessment = derive_health(_latest_pass_finished(HOURLY_PASS_CHECK, moment), moment, HOURLY)
+
+    assert (assessment["state"], assessment["explanation"]) == (state, explanation)
+
+
+def test_the_pass_started_of_the_killed_pass_does_not_establish_health():
+    # The run outcome cases pick records by the page's rule, so they keep passing if that rule changes to let a
+    # pass_started decide a pass check. This pins what derive_health itself makes of the killed pass's record.
+    [started] = [record for record in _outcomes() if record.get("pass_id") == KILLED_PASS_ID]
+
+    assessment = derive_health(started, _at_time(KILLED_RUN_AT), HOURLY)
+
+    assert (assessment["state"], assessment["explanation"]) == (
+        "unknown",
+        "latest pass_started status started does not establish health",
+    )
 
 
 def test_now_must_be_timezone_aware():

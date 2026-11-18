@@ -31,12 +31,14 @@ from attribution_blueprint.operations import (
     validate_record,
 )
 
-EXAMPLES = Path(__file__).parent / "fixtures" / "operations" / "example_records.json"
+FIXTURES = Path(__file__).parent / "fixtures" / "operations"
+EXAMPLES = (FIXTURES / "example_records.json", FIXTURES / "example_outcomes.json")
 REFERENCE = Path(__file__).parents[1] / "docs" / "operational_status.md"
 
 
-def _examples() -> list[dict]:
-    return json.loads(EXAMPLES.read_text())
+def _examples() -> list[tuple[Path, dict]]:
+    """Every example record, with the file it is in."""
+    return [(path, record) for path in EXAMPLES for record in json.loads(path.read_text())]
 
 
 def _evidence(**overrides) -> dict:
@@ -81,15 +83,24 @@ def _reason(code: str = "exception", **details) -> dict:
 # Examples and the reference page
 
 
-@pytest.mark.parametrize("record", _examples(), ids=lambda record: f"{record['kind']}-{record['status']}")
+# Kinds and statuses repeat, and both files number their record IDs from 01, so an id names the file and record too.
+@pytest.mark.parametrize(
+    "record",
+    [
+        pytest.param(record, id=f"{path.stem}-{record['record_id'][-2:]}-{record['kind']}-{record['status']}")
+        for path, record in _examples()
+    ],
+)
 def test_example_records_are_valid(record):
     assert validate_record(record) == []
 
 
-def test_examples_cover_every_kind_and_status_family():
-    examples = _examples()
+def test_examples_cover_every_kind_and_status():
+    examples = [record for _path, record in _examples()]
 
-    assert {record["kind"] for record in examples} == set(STATUSES_BY_KIND)
+    assert {(record["kind"], record["status"]) for record in examples} == {
+        (kind, status) for kind, statuses in STATUSES_BY_KIND.items() for status in statuses
+    }
     assert any(record["kind"] == "delivery" and "execution" not in record for record in examples)
     assert any(record["kind"] == "delivery" and record["source"] == "probe" for record in examples)
 

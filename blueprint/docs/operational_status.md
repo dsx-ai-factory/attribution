@@ -553,8 +553,11 @@ An evidence connector fails for one workload attempt:
 }
 ```
 
-More examples, one or more for every kind, are in
-`blueprint/tests/fixtures/operations/example_records.json`.
+More examples are in `blueprint/tests/fixtures/operations/example_records.json`
+and `blueprint/tests/fixtures/operations/example_outcomes.json`. Together they
+have an example of every status of every kind. `example_outcomes.json` also
+follows four passes of one configuration: one succeeds, one fails, one is
+interrupted and one is killed.
 
 ## Versioning and compatibility
 
