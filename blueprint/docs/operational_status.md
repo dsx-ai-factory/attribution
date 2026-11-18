@@ -52,7 +52,7 @@ refer to [Fields by kind](#fields-by-kind).
 | `component` | The component the record describes: `blueprint`, `attribution_service`, `kubernetes_daemon` (the Pod placement recorder used with Kueue and KAI) or `hub`. This closed list is a proposal pending review. |
 | `component_instance` | Operator-chosen name for one instance of the component, such as `service-a`. Never a URL. |
 | `component_version` | Version the component reports. |
-| `path` | Optional processing-path label from the deployment's configuration, such as `production` or `test`. It is metadata: Blueprint has no processing modes behind it. Records without a label are assessed together as unlabeled. There is no default, so an unlabeled run is never reported as production. |
+| `path` | Optional processing-path label from the deployment's configuration, such as `production` or `test`. It is metadata: Blueprint has no processing modes behind it. Records without a label are assessed together as unlabeled. There is no default, so an unlabeled pass is never reported as production. |
 | `producer_id` | Optional ID of the producer instance that built the record, such as an ID the reporting process generates when it starts. A restart gets a new one. That it is optional is a proposal pending review. |
 | `source` | How the observation was made: `report` (Blueprint reported it), `probe` (the Hub checked something itself) or `scrape` (the Hub read metrics). Blueprint's records are `report`. A `delivery` can also be a Hub read-back (`probe`), and a `probe` record is `probe` or `scrape`. |
 | `config` | Name of the Blueprint configuration, normally the configuration file name without `.toml`. |
@@ -64,7 +64,7 @@ refer to [Fields by kind](#fields-by-kind).
 | `evidence_source` | Evidence source the connector reads, such as `applog`, `syslog` or `node_metrics`. |
 | `destination` | Name of the configured output: the `<name>` in `[output.<name>]`. |
 | `window` | Discovery window the pass was asked to cover: `start` and `end`. |
-| `timezone` | Time zone in which the launcher chose the window, as an Internet Assigned Numbers Authority (IANA) time zone name, such as `America/Los_Angeles`. |
+| `timezone` | Time zone in which the launcher chose the window, as an Internet Assigned Numbers Authority (IANA) time zone name, such as `America/Los_Angeles`. The launcher is whatever starts Blueprint passes, such as a cron job, a systemd timer or a Kubernetes CronJob. |
 | `selectors` | Explicit job selection the pass was given instead of, or with, a window: `ids`, a list of job IDs, and `nodelist`. |
 | `status` | The observed outcome. Allowed values depend on `kind`. |
 | `reason` | Why the record has its status: a documented `code` and optional allowlisted `details`. Never free text. Refer to [Reasons](#reasons). |
@@ -93,7 +93,11 @@ Value formats:
   [IANA time zone database](https://www.iana.org/time-zones). Records are not
   checked against a time zone database, so a producer with newer time zone
   data is never rejected.
-- `evidence_source` and count names are lowercase snake case.
+- `evidence_source` and count names use lowercase letters, digits and `_`,
+  start with a letter, and have at most 64 characters, such as `node_metrics`
+  or `entries_dropped_unknown_node`.
+- `reason.details.error_type` uses letters, digits, `_` and `.`, starts with a
+  letter or `_`, and has at most 128 characters, such as `ServiceException`.
 - Integers are between 0 and 2^53 - 1. `counts` and `stage_ms` have at most 32
   entries.
 - No string is longer than 512 characters.
@@ -153,31 +157,31 @@ The statuses mean:
   (`reason.code` `contexts_failed`). `failed` means the pass raised an error,
   discovery did not complete (`stage` `discover`, `reason.code`
   `discovery_incomplete`), no context was attributed and at least one failed
-  (`reason.code` `contexts_failed`), or a scheduler run was given neither job
-  IDs nor a time window, so it could not discover anything (`stage`
-  `discover`, `reason.code` `not_configured`). A pass in which every
-  attempted context conflicted is also `failed`, with `reason.code`
-  `session_conflict`, because the command exits 1 for it. This last rule is a
-  proposal pending review. `no_work` means discovery completed and found
-  nothing to attribute. For Slurm, `no_work` can also mean that `sacct` exited
-  with a non-zero code, because the Slurm adapter then logs a warning and
-  returns no execution contexts. It can also mean that the adapter skipped
-  every row that `sacct` returned, such as rows without a `SLUID`. A `sacct`
-  query that is still running after 60 seconds, or that cannot be started,
-  makes the pass raise an error instead, so the pass is `failed`. `skipped`
-  means the configuration never ran, because an earlier configuration in the
-  same invocation failed. Only a `failed` pass makes the Blueprint command
-  exit 1, apart from a pass in which every attempted context conflicted,
-  which the proposal above covers. A `partial` pass never does, although
-  health rule 8 proposes treating it as a failure. Neither does a `failed`
-  pass with `reason.code` `not_configured`, because a run given neither job
-  IDs nor a time window is how a configuration is smoke-tested (refer to
-  [Config Checks](CONFIGURATION.md#config-checks)). Nor does a pass
-  interrupted with Ctrl-C, which is `failed` with `reason.code` `interrupted`:
-  the command ends on the interrupt signal instead, which a shell reports as
-  status 130. `--strict` checks the evidence of every verdict after every pass
-  has finished, so with it the command can exit 1 after every pass has
-  `succeeded`.
+  (`reason.code` `contexts_failed`), or a pass of a Slurm, Kueue or KAI
+  configuration was given neither job IDs nor a time window, so it could not
+  discover anything (`stage` `discover`, `reason.code` `not_configured`). A
+  pass in which every attempted context conflicted is also `failed`, with
+  `reason.code` `session_conflict`, because the command exits 1 for it. This
+  last rule is a proposal pending review. `no_work` means discovery completed
+  and found nothing to attribute. For Slurm, `no_work` can also mean that
+  `sacct` exited with a non-zero code, because the Slurm adapter then logs a
+  warning and returns no execution contexts. It can also mean that the
+  adapter skipped every row that `sacct` returned, such as rows without a
+  `SLUID`. A `sacct` query that is still running after 60 seconds, or that
+  cannot be started, makes the pass raise an error instead, so the pass is
+  `failed`. `skipped` means the configuration never ran, because an earlier
+  configuration in the same invocation failed. Only a `failed` pass makes the
+  Blueprint command exit 1, apart from a pass in which every attempted
+  context conflicted, which the proposal above covers. A `partial` pass never
+  does, although health rule 8 proposes treating it as a failure. Neither
+  does a `failed` pass with `reason.code` `not_configured`, because a pass
+  given neither job IDs nor a time window is how a configuration is
+  smoke-tested (refer to [Config Checks](CONFIGURATION.md#config-checks)).
+  Nor does a pass interrupted with Ctrl-C, which is `failed` with
+  `reason.code` `interrupted`: the command ends on the interrupt signal
+  instead, which a shell reports as status 130. `--strict` checks the
+  evidence of every verdict after every pass has finished, so with it the
+  command can exit 1 after every pass has `succeeded`.
 - `evidence`: what became of one connector's evidence for one attempt. An
   observation failed when it could not be validated or sent to the
   Attribution Service, and came back empty when the Service accepted none of
@@ -313,7 +317,7 @@ to [Expectations](#expectations).
 | `healthy` | A recent record shows success. |
 | `failed` | A recent record shows failure, or a required check is not configured, as rule 2 proposes. |
 | `unknown` | No reliable information: the latest record cannot establish health, the Hub could not collect, or the latest record's time is more than five minutes ahead of the Hub's clock (refer to rule 3). |
-| `not_reporting` | The check missed its reporting deadline, including a check that never reported. Also called stale. |
+| `not_reporting` | The check missed its reporting deadline, including a check that never reported. |
 | `not_configured` | An optional feature is disabled. |
 | `not_applicable` | The check does not apply to this installation. |
 
@@ -444,8 +448,8 @@ shows `unknown` when the records cannot support them:
 - Stalled: a pass has no `pass_finished` record and keeps sending heartbeats,
   but its `finished` count has not grown for longer than the stall threshold.
   A heartbeat shows that the process is alive, not that it makes progress.
-- Lost reporting: a pass has no `pass_finished` record and no record of any
-  kind has arrived within the reporting deadline. This is `not_reporting`, not
+- A pass that has no `pass_finished` record, and from which no record of any
+  kind has arrived within the reporting deadline, is `not_reporting`, not
   Stalled. A killed pass looks like this.
 - Catching up or Current: needs checkpoints that the launcher verifies, such as
   the end of the last window it processed completely. Without them, coverage
@@ -531,9 +535,9 @@ records yet.
 | No context succeeded and at least one failed | `pass_finished` `failed`, `reason.code` `contexts_failed` |
 | Every attempted context conflicted | `pass_finished` `failed`, `reason.code` `session_conflict` (a proposal pending review) |
 | Discovery found nothing | `pass_finished` `no_work` |
-| A scheduler run given neither job IDs nor a time window | `pass_finished` `failed`, `stage` `discover`, `reason.code` `not_configured` |
+| A pass of a Slurm, Kueue or KAI configuration given neither job IDs nor a time window | `pass_finished` `failed`, `stage` `discover`, `reason.code` `not_configured` |
 | The pass raised an error | `pass_finished` `failed`, `reason.code` `exception`, or `missing_file` for a missing file |
-| The run was interrupted with Ctrl-C | `pass_finished` `failed`, `reason.code` `interrupted` |
+| The pass was interrupted with Ctrl-C | `pass_finished` `failed`, `reason.code` `interrupted` |
 | A configuration not run after an earlier one failed | `pass_finished` `skipped`, `reason.code` `earlier_config_failed` |
 | A context whose verdict reached at least one output | `context_finished` `attributed` |
 | A verdict that no output accepted | `context_finished` `failed`, `stage` `output`, `reason.code` `no_output_accepted` |
