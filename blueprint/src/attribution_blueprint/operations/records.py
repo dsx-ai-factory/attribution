@@ -29,7 +29,7 @@ import unicodedata
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, TypeGuard, cast
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, TypeGuard, cast, get_args
 from urllib.parse import unquote, urlsplit
 from zoneinfo import available_timezones
 
@@ -45,47 +45,44 @@ MAX_STRING = 512
 MAX_SELECTED_IDS = 100
 REMOVED_MESSAGE = "[message removed: it may contain a credential]"
 
-REASON_CODES: frozenset[str] = frozenset(
-    {
-        # Any kind of record
-        "exception",
-        "timeout",
-        "connection_failed",
-        "http_error",
-        "invalid_response",
-        "not_configured",
-        "interrupted",
-        # Evidence
-        "missing_file",
-        "permission_denied",
-        "backend_unavailable",
-        "truncated",
-        "no_observations",
-        "entries_dropped",
-        "ingest_failed",
-        # Passes and workload attempts
-        "discovery_incomplete",
-        "contexts_failed",
-        "earlier_config_failed",
-        "verdict_failed",
-        "no_output_accepted",
-        "session_conflict",
-        # Delivery
-        "write_failed",
-        "flush_failed",
-        "close_failed",
-        "ack_timeout",
-        "not_found",
-        "mismatch",
-        # Probes
-        "unhealthy",
-        "unreachable",
-    }
-)
-OPERATIONS: frozenset[str] = frozenset(
-    {"discover", "collect", "ingest", "attribute", "write", "flush", "close", "probe", "read_back", "report"}
-)
-
+ReasonCode = Literal[
+    # Any kind of record
+    "exception",
+    "timeout",
+    "connection_failed",
+    "http_error",
+    "invalid_response",
+    "not_configured",
+    "interrupted",
+    # Evidence
+    "missing_file",
+    "permission_denied",
+    "backend_unavailable",
+    "truncated",
+    "no_observations",
+    "entries_dropped",
+    "ingest_failed",
+    # Passes and workload attempts
+    "discovery_incomplete",
+    "contexts_failed",
+    "earlier_config_failed",
+    "verdict_failed",
+    "no_output_accepted",
+    "session_conflict",
+    # Delivery
+    "write_failed",
+    "flush_failed",
+    "close_failed",
+    "ack_timeout",
+    "not_found",
+    "mismatch",
+    # Probes
+    "unhealthy",
+    "unreachable",
+]
+Operation = Literal[
+    "discover", "collect", "ingest", "attribute", "write", "flush", "close", "probe", "read_back", "report"
+]
 Component = Literal["blueprint", "attribution_service", "kubernetes_daemon", "hub"]
 Kind = Literal[
     "pass_started",
@@ -100,8 +97,12 @@ Kind = Literal[
 SignalSource = Literal["report", "probe", "scrape"]
 Stage = Literal["discover", "collect", "attribute", "output"]
 
-COMPONENTS: frozenset[str] = frozenset({"blueprint", "attribution_service", "kubernetes_daemon", "hub"})
-STAGES: tuple[str, ...] = ("discover", "collect", "attribute", "output")
+# Each value set is read from its type, so the two never disagree. The tables keyed by kind give each kind its own
+# values, so they are written out; tests check their kinds against Kind and their sources against SignalSource.
+REASON_CODES: frozenset[ReasonCode] = frozenset(get_args(ReasonCode))
+OPERATIONS: frozenset[Operation] = frozenset(get_args(Operation))
+COMPONENTS: frozenset[Component] = frozenset(get_args(Component))
+STAGES: tuple[Stage, ...] = get_args(Stage)
 
 STATUSES_BY_KIND: Mapping[str, frozenset[str]] = {
     "pass_started": frozenset({"started"}),
@@ -152,7 +153,7 @@ class ReasonDetails(TypedDict, total=False):
     error_type: str
     http_status: int
     errno: int
-    operation: str
+    operation: Operation
     endpoint: str
     attempts: int
 
@@ -160,7 +161,7 @@ class ReasonDetails(TypedDict, total=False):
 class Reason(TypedDict):
     """Why a record has its status: a documented code and allowlisted details. Build it with ``safe_reason``."""
 
-    code: str
+    code: ReasonCode
     details: NotRequired[ReasonDetails]
 
 
@@ -512,10 +513,10 @@ def redact_text(text: str) -> str:
 
 
 def safe_reason(
-    code: str,
+    code: ReasonCode,
     error: BaseException | None = None,
     *,
-    operation: str | None = None,
+    operation: Operation | None = None,
     http_status: int | None = None,
     attempts: int | None = None,
 ) -> Reason:
@@ -554,13 +555,13 @@ def safe_reason(
 
 
 def new_record(
-    kind: str,
+    kind: Kind,
     *,
     installation_id: str,
-    component: str,
+    component: Component,
     status: str,
     path: str | None = None,
-    source: str = "report",
+    source: SignalSource = "report",
     observed_at: str | None = None,
     **fields: object,
 ) -> OperationalRecord:

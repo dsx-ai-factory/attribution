@@ -12,6 +12,7 @@ import time
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from types import MappingProxyType
+from typing import get_args
 
 import pytest
 import requests
@@ -174,6 +175,28 @@ def test_reference_page_reason_details_match_the_validator():
 
     assert set(re.findall(r"^\| `(\w+)` \|", section, flags=re.M)) == records_module._DETAIL_FIELDS
     assert set(re.findall(r"`(\w+)`", operations)) == records_module.OPERATIONS
+
+
+# Value sets and their types. The other value sets are read from their types, so only these tables can disagree.
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        pytest.param(STATUSES_BY_KIND, id="statuses"),
+        pytest.param(records_module.SOURCES_BY_KIND, id="sources"),
+        pytest.param(records_module._OPTIONAL_BY_KIND, id="optional-fields"),
+        pytest.param(records_module._REQUIRED_BY_KIND, id="required-fields"),
+    ],
+)
+def test_each_table_of_kinds_names_exactly_the_kinds_of_the_kind_type(table):
+    assert set(table) == set(get_args(records_module.Kind))
+
+
+def test_the_kinds_allow_exactly_the_signal_sources_of_the_signal_source_type():
+    allowed = set().union(*records_module.SOURCES_BY_KIND.values())
+
+    assert allowed == set(get_args(records_module.SignalSource))
 
 
 # Building records

@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict, get_args
 from zoneinfo import ZoneInfo
 
 from attribution_blueprint.operations.records import (
@@ -44,14 +44,8 @@ from attribution_blueprint.operations.records import (
 )
 
 HealthState = Literal["healthy", "failed", "unknown", "not_reporting", "not_configured", "not_applicable"]
-HEALTH_STATES: tuple[str, ...] = (
-    "healthy",
-    "failed",
-    "unknown",
-    "not_reporting",
-    "not_configured",
-    "not_applicable",
-)
+# Read from the type, so the two never disagree.
+HEALTH_STATES: tuple[HealthState, ...] = get_args(HealthState)
 CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
 _DAY_SECONDS = 24 * 3600
 # The flags of an Expectation, each True or False.
