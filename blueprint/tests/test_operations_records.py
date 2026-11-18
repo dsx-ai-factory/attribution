@@ -706,7 +706,7 @@ LEAKED_TEXT = [
         "GET https://svc:P@" + SYNTHETIC_PASSWORD + "@logs.example.com/api failed", id="url-password-with-an-at"
     ),
     pytest.param("redis://:ab@" + SYNTHETIC_PASSWORD + "@cache.example.com:6379/0", id="redis-password-with-an-at"),
-    pytest.param("Server=db;Uid=sa;Pwd={ab;" + SYNTHETIC_PASSWORD + "};", id="brace-quoted-password"),
+    pytest.param("Driver={ODBC Driver 18};Pwd={ab;" + SYNTHETIC_PASSWORD + "};", id="brace-quoted-password"),
     pytest.param("login failed: password=ab," + SYNTHETIC_PASSWORD, id="unquoted-password-with-a-comma"),
     pytest.param("login failed: password=ab&" + SYNTHETIC_PASSWORD, id="unquoted-password-with-an-ampersand"),
     pytest.param("login failed: password=ab)" + SYNTHETIC_PASSWORD, id="unquoted-password-with-a-parenthesis"),
@@ -778,7 +778,7 @@ ORDINARY_TEXT = [
     "drivers/nvapi-regression-tests-nightly",
     "drivers/nvapi-regression-tests-v2-nightly",
     "nvapi-Regression-Tests-Nightly",
-    "infra/glpat-rotation-job-nightly-runner",
+    "infra/glpat-" + "rotation-job-nightly-runner",
     "platform/xoxb-migration-bot-runner",
     # Masks, from redact_text or another tool.
     "password=*** user=svc",
@@ -833,7 +833,7 @@ def test_credentials_are_rejected_in_selectors():
         ("job_id", "ml-team/sk-learn-hyperparam-search-v2"),
         ("job_id", "team/llama-sk-finetune-experiment-42"),
         ("job_id", "drivers/nvapi-regression-tests-nightly"),
-        ("job_id", "infra/glpat-rotation-job-nightly-runner"),
+        ("job_id", "infra/glpat-" + "rotation-job-nightly-runner"),
         ("job_id", "platform/xoxb-migration-bot-runner"),
         ("cluster", "sk-hynix-icheon-gpu-cluster-a"),
     ],
@@ -984,8 +984,8 @@ def test_redact_text_keeps_ordinary_messages(text):
             id="password-with-a-comma",
         ),
         pytest.param(
-            "Server=db;Uid=sa;Pwd={ab;" + SYNTHETIC_PASSWORD + "};",
-            "Server=db;Uid=sa;Pwd=***;",
+            "Driver={ODBC Driver 18};Pwd={ab;" + SYNTHETIC_PASSWORD + "};",
+            "Driver={ODBC Driver 18};Pwd=***;",
             id="brace-quoted-password",
         ),
         pytest.param(
