@@ -109,7 +109,7 @@ HEALTH_BY_STATUS = [
     ("context_started", "started", "unknown"),
     ("context_finished", "attributed", "healthy"),
     ("context_finished", "failed", "failed"),
-    ("context_finished", "conflict", "unknown"),
+    ("context_finished", "conflicted", "unknown"),
     ("evidence", "ok", "healthy"),
     ("evidence", "partial", "unknown"),
     ("evidence", "empty", "unknown"),

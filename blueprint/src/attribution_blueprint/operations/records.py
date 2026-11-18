@@ -107,7 +107,7 @@ STATUSES_BY_KIND: Mapping[str, frozenset[str]] = {
     "pass_started": frozenset({"started"}),
     "heartbeat": frozenset({"running"}),
     "context_started": frozenset({"started"}),
-    "context_finished": frozenset({"attributed", "failed", "conflict"}),
+    "context_finished": frozenset({"attributed", "failed", "conflicted"}),
     "evidence": frozenset(
         {"ok", "partial", "empty", "collection_failed", "not_sent", "rejected", "unavailable", "truncated"}
     ),

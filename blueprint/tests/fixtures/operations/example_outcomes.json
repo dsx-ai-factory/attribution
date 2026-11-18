@@ -173,7 +173,7 @@
     "component": "blueprint",
     "path": "production",
     "source": "report",
-    "status": "conflict",
+    "status": "conflicted",
     "observed_at": "2026-11-10T12:30:02.640Z",
     "config": "adhoc",
     "pass_id": "pass-20261110T123000Z-4a8c2e60-d1e3f5a7",

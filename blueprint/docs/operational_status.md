@@ -134,7 +134,7 @@ Two kinds have extra rules:
 | `pass_started` | Before discovery starts. | `started` |
 | `heartbeat` | Regularly during a pass. | `running` |
 | `context_started` | Processing of one workload attempt begins. | `started` |
-| `context_finished` | Processing of one workload attempt ends. | `attributed`, `failed`, `conflict` |
+| `context_finished` | Processing of one workload attempt ends. | `attributed`, `failed`, `conflicted` |
 | `evidence` | One evidence connector finished for one attempt, or as a pass summary. | `ok`, `partial`, `empty`, `truncated`, `collection_failed`, `not_sent`, `rejected`, `unavailable` |
 | `delivery` | One output finished for one attempt, as a pass summary, or when the Hub read a result back. | `acknowledged`, `verified`, `failed`, `uncertain` |
 | `pass_finished` | A pass ends, including when it fails, or a configuration never ran. | `succeeded`, `partial`, `failed`, `no_work`, `skipped` |
@@ -146,7 +146,7 @@ The statuses mean:
   which is what Blueprint counts as a success. `failed` means it did not: with
   `stage` `attribute`, the session could not be created or the verdict
   request failed; with `stage` `output`, a verdict was obtained but no output
-  accepted it. `conflict` means another session already holds the attempt.
+  accepted it. `conflicted` means another session already holds the attempt.
 - `pass_finished`: `succeeded` means discovery completed, at least one
   context was attributed, with its verdict accepted by at least one output,
   and none failed. Other contexts may have been held by another session
@@ -542,7 +542,7 @@ records yet.
 | A context whose verdict reached at least one output | `context_finished` `attributed` |
 | A verdict that no output accepted | `context_finished` `failed`, `stage` `output`, `reason.code` `no_output_accepted` |
 | A verdict request that raised, or a session that could not be created for a reason other than a conflict | `context_finished` `failed`, `stage` `attribute`, `reason.code` `verdict_failed` or the transport's code |
-| An existing session for the attempt | `context_finished` `conflict` |
+| An existing session for the attempt | `context_finished` `conflicted` |
 | `ConnectorReport.status` `error` | `evidence` `collection_failed` |
 | `ConnectorReport.status` `partial` (`PartialCollectionError`) | `evidence` `partial`, without a reason code. Of the connectors included with Blueprint, only VictoriaLogs raises it: when paging may have missed entries, and also when some of its queries or pages fail, a query needs a template value that is not configured, or rows cannot be read. The error does not say which. |
 | A collector that returned no observations | `evidence` `empty` |
