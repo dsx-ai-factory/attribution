@@ -36,9 +36,13 @@ EXAMPLES = (FIXTURES / "example_records.json", FIXTURES / "example_outcomes.json
 REFERENCE = Path(__file__).parents[1] / "docs" / "operational_status.md"
 
 
-def _examples() -> list[tuple[Path, dict]]:
-    """Every example record, with the file it is in."""
-    return [(path, record) for path in EXAMPLES for record in json.loads(path.read_text())]
+def _examples() -> list[tuple[str, dict]]:
+    """Every example record, named by its file and its position there, such as ``example_records-01``."""
+    return [
+        (f"{path.stem}-{number:02d}", record)
+        for path in EXAMPLES
+        for number, record in enumerate(json.loads(path.read_text()), start=1)
+    ]
 
 
 def _evidence(**overrides) -> dict:
@@ -83,20 +87,18 @@ def _reason(code: str = "exception", **details) -> dict:
 # Examples and the reference page
 
 
-# Kinds and statuses repeat, and both files number their record IDs from 01, so an id names the file and record too.
+# The example files are read when the tests are collected, so that each record is a case of its own; a file that is
+# not valid JSON therefore stops collection. Kinds and statuses repeat, so an id starts with the record's name.
 @pytest.mark.parametrize(
     "record",
-    [
-        pytest.param(record, id=f"{path.stem}-{record['record_id'][-2:]}-{record['kind']}-{record['status']}")
-        for path, record in _examples()
-    ],
+    [pytest.param(record, id=f"{name}-{record.get('kind')}-{record.get('status')}") for name, record in _examples()],
 )
 def test_example_records_are_valid(record):
     assert validate_record(record) == []
 
 
 def test_examples_cover_every_kind_and_status():
-    examples = [record for _path, record in _examples()]
+    examples = [record for _name, record in _examples()]
 
     assert {(record["kind"], record["status"]) for record in examples} == {
         (kind, status) for kind, statuses in STATUSES_BY_KIND.items() for status in statuses
@@ -108,10 +110,12 @@ def test_examples_cover_every_kind_and_status():
 def test_example_passes_leave_room_for_the_records_of_their_attempts():
     # A pass_started record has seq 0, and each attempt that the pass finished sent a context_started and a
     # context_finished record after it, so the pass's pass_finished record comes after all of them.
-    passes = [record for _path, record in _examples() if record["kind"] == "pass_finished" and "counts" in record]
+    passes = [
+        (name, record) for name, record in _examples() if record["kind"] == "pass_finished" and "counts" in record
+    ]
 
     assert passes
-    assert [record["record_id"] for record in passes if record["seq"] <= 2 * record["counts"]["finished"]] == []
+    assert [name for name, record in passes if record["seq"] <= 2 * record["counts"]["finished"]] == []
 
 
 def test_reference_page_examples_are_valid():
