@@ -193,7 +193,15 @@ def test_new_record_keeps_a_path_label_that_is_given():
     assert record["path"] == "test"
 
 
-@pytest.mark.parametrize(("path", "valid"), [("production", True), ("test-2", True), ("-", False), ("", False)])
+@pytest.mark.parametrize(
+    ("path", "valid"),
+    [
+        ("production", True),
+        ("test-2", True),
+        pytest.param("-", False, id="hyphen-only"),
+        pytest.param("", False, id="empty"),
+    ],
+)
 def test_a_path_label_is_optional_but_must_be_a_label(path, valid):
     unlabeled = _evidence()
     unlabeled.pop("path")
@@ -299,7 +307,15 @@ def test_status_must_belong_to_the_kind():
 
 
 @pytest.mark.parametrize("field", ["kind", "status", "component", "source", "stage", "evidence_source"])
-@pytest.mark.parametrize("value", [["evidence"], {"a": 1}, None, 3])
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(["evidence"], id="list"),
+        pytest.param({"a": 1}, id="object"),
+        pytest.param(None, id="null"),
+        pytest.param(3, id="number"),
+    ],
+)
 def test_non_string_choices_are_reported_not_raised(field, value):
     assert validate_record(json.loads(json.dumps(_evidence(**{field: value})))) != []
 
@@ -390,14 +406,14 @@ def test_window_must_be_ordered_and_may_be_empty():
 @pytest.mark.parametrize(
     ("counts", "valid"),
     [
-        ({"observations": records_module.MAX_INTEGER}, True),
-        ({"observations": records_module.MAX_INTEGER + 1}, False),
-        ({"observations": -1}, False),
-        ({"observations": True}, False),
-        ({"observations": 1.5}, False),
-        ({"Observations": 1}, False),
-        ({f"count_{i}": 1 for i in range(32)}, True),
-        ({f"count_{i}": 1 for i in range(33)}, False),
+        pytest.param({"observations": records_module.MAX_INTEGER}, True, id="largest-integer"),
+        pytest.param({"observations": records_module.MAX_INTEGER + 1}, False, id="integer-too-large"),
+        pytest.param({"observations": -1}, False, id="negative"),
+        pytest.param({"observations": True}, False, id="boolean"),
+        pytest.param({"observations": 1.5}, False, id="fraction"),
+        pytest.param({"Observations": 1}, False, id="name-not-snake-case"),
+        pytest.param({f"count_{i}": 1 for i in range(32)}, True, id="32-entries"),
+        pytest.param({f"count_{i}": 1 for i in range(33)}, False, id="33-entries"),
     ],
 )
 def test_counts_limits(counts, valid):
@@ -460,7 +476,7 @@ def test_every_documented_reason_code_is_accepted(code):
     assert validate_record(_evidence(status="collection_failed", reason=_reason(code))) == []
 
 
-@pytest.mark.parametrize("code", ["connection_refused", "Exception", "", None, 3])
+@pytest.mark.parametrize("code", ["connection_refused", "Exception", pytest.param("", id="empty"), None, 3])
 def test_undocumented_reason_codes_are_rejected(code):
     problems = validate_record(_evidence(status="collection_failed", reason={"code": code}))
 
@@ -512,7 +528,15 @@ def test_reason_detail_formats(detail, value, valid):
     assert (validate_record(record) == []) is valid
 
 
-@pytest.mark.parametrize("reason", [None, "timeout", ["timeout"], {"code": "timeout", "details": "slow"}])
+@pytest.mark.parametrize(
+    "reason",
+    [
+        pytest.param(None, id="null"),
+        pytest.param("timeout", id="bare-code"),
+        pytest.param(["timeout"], id="list"),
+        pytest.param({"code": "timeout", "details": "slow"}, id="text-details"),
+    ],
+)
 def test_malformed_reasons_are_reported_not_raised(reason):
     assert validate_record(_evidence(status="collection_failed", reason=reason)) != []
 
@@ -542,11 +566,11 @@ def test_producer_id_is_an_identifier(producer_id, valid):
         ("America/Los Angeles", False, False),
         ("../etc/passwd", False, False),
         ("/etc/localtime", False, False),
-        ("", False, False),
+        pytest.param("", False, False, id="empty"),
         ("A" * 65, False, False),
         (3, False, False),
         (None, False, False),
-        (["UTC"], False, False),
+        pytest.param(["UTC"], False, False, id="name-in-a-list"),
     ],
 )
 def test_timezone_names(name, known, well_formed):
@@ -566,19 +590,19 @@ def test_scope_fields_belong_to_pass_records():
 @pytest.mark.parametrize(
     ("selectors", "valid"),
     [
-        ({"ids": ["4242", "4250"]}, True),
-        ({"nodelist": "node[001-004]"}, True),
-        ({"ids": ["team-a/train-llm"], "nodelist": "node001"}, True),
-        ({}, False),
-        ({"ids": []}, False),
-        ({"ids": [str(i) for i in range(records_module.MAX_SELECTED_IDS)]}, True),
-        ({"ids": [str(i) for i in range(records_module.MAX_SELECTED_IDS + 1)]}, False),
-        ({"ids": "4242"}, False),
-        ({"ids": ["has space"]}, False),
-        ({"ids": [4242]}, False),
-        ({"nodelist": "node 1"}, False),
-        ({"partition": "batch"}, False),
-        (["4242"], False),
+        pytest.param({"ids": ["4242", "4250"]}, True, id="job-ids"),
+        pytest.param({"nodelist": "node[001-004]"}, True, id="nodelist"),
+        pytest.param({"ids": ["team-a/train-llm"], "nodelist": "node001"}, True, id="kubernetes-job-id-and-nodelist"),
+        pytest.param({}, False, id="empty"),
+        pytest.param({"ids": []}, False, id="no-ids"),
+        pytest.param({"ids": [str(i) for i in range(records_module.MAX_SELECTED_IDS)]}, True, id="most-ids-allowed"),
+        pytest.param({"ids": [str(i) for i in range(records_module.MAX_SELECTED_IDS + 1)]}, False, id="too-many-ids"),
+        pytest.param({"ids": "4242"}, False, id="ids-not-a-list"),
+        pytest.param({"ids": ["has space"]}, False, id="id-with-a-space"),
+        pytest.param({"ids": [4242]}, False, id="id-not-a-string"),
+        pytest.param({"nodelist": "node 1"}, False, id="nodelist-with-a-space"),
+        pytest.param({"partition": "batch"}, False, id="unknown-selector"),
+        pytest.param(["4242"], False, id="not-an-object"),
     ],
 )
 def test_selector_formats(selectors, valid):
@@ -647,14 +671,15 @@ def test_ordinary_text_is_not_mistaken_for_a_credential(text):
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("component_instance", "AKIA" + "ABCDEFGHIJKLMNOP"),
-        ("pass_id", "ghp_" + "a" * 36),
-        ("pass_id", "db?password=*" + "Synthetic123"),
-        ("producer_id", "glpat-" + "a" * 20),
-        ("reason", _reason(error_type="ghp_" + "a" * 36)),
-        (
+        pytest.param("component_instance", "AKIA" + "ABCDEFGHIJKLMNOP", id="component-instance-access-key"),
+        pytest.param("pass_id", "ghp_" + "a" * 36, id="pass-id-token"),
+        pytest.param("pass_id", "db?password=*" + "Synthetic123", id="pass-id-password-starting-with-an-asterisk"),
+        pytest.param("producer_id", "glpat-" + "a" * 20, id="producer-id-token"),
+        pytest.param("reason", _reason(error_type="ghp_" + "a" * 36), id="reason-error-type-token"),
+        pytest.param(
             "execution",
             {"context_id": "4242", "job_id": "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl"},
+            id="execution-job-id-json-web-token",
         ),
     ],
 )
@@ -696,9 +721,15 @@ def test_deeply_nested_input_is_reported_not_raised():
 @pytest.mark.parametrize(
     ("overrides", "problem"),
     [
-        ({"selectors": MappingProxyType({"ids": ["4242"]})}, "selectors is not a JSON value"),
-        ({"selectors": {"ids": ("4242",)}}, "selectors.ids is not a JSON value"),
-        ({"window": {"start": "2026-11-10T07:00:00.000Z", "end": object()}}, "window.end is not a JSON value"),
+        pytest.param(
+            {"selectors": MappingProxyType({"ids": ["4242"]})}, "selectors is not a JSON value", id="read-only-mapping"
+        ),
+        pytest.param({"selectors": {"ids": ("4242",)}}, "selectors.ids is not a JSON value", id="tuple"),
+        pytest.param(
+            {"window": {"start": "2026-11-10T07:00:00.000Z", "end": object()}},
+            "window.end is not a JSON value",
+            id="python-object",
+        ),
     ],
 )
 def test_values_must_be_plain_json(overrides, problem):
@@ -868,16 +899,20 @@ def test_safe_reason_drops_details_it_cannot_trust(status_code, url):
     assert reason == {"code": "http_error", "details": {"error_type": "HTTPError"}}
 
 
-def test_safe_reason_keeps_an_error_number_only_from_operating_system_errors():
-    class LibraryError(Exception):
-        errno = 5  # a library's own code, not an operating-system error number
+class LibraryError(Exception):
+    errno = 5  # a library's own code, not an operating-system error number
 
-    assert safe_reason("exception", LibraryError()) == {"code": "exception", "details": {"error_type": "LibraryError"}}
-    for errno in (0, -2):  # no number, and a resolver code
-        assert safe_reason("exception", OSError(errno, "x")) == {
-            "code": "exception",
-            "details": {"error_type": "OSError"},
-        }
+
+@pytest.mark.parametrize(
+    ("error", "error_type"),
+    [
+        pytest.param(LibraryError(), "LibraryError", id="library-error-code"),
+        pytest.param(OSError(0, "x"), "OSError", id="no-error-number"),
+        pytest.param(OSError(-2, "x"), "OSError", id="resolver-code"),
+    ],
+)
+def test_safe_reason_keeps_an_error_number_only_from_operating_system_errors(error, error_type):
+    assert safe_reason("exception", error) == {"code": "exception", "details": {"error_type": error_type}}
 
 
 @pytest.mark.parametrize(
@@ -936,7 +971,10 @@ def test_safe_reason_without_an_error():
     }
 
 
-@pytest.mark.parametrize("code", ["connection_refused", "", None, 3, ["timeout"]])
+@pytest.mark.parametrize(
+    "code",
+    ["connection_refused", pytest.param("", id="empty"), None, 3, pytest.param(["timeout"], id="list")],
+)
 def test_safe_reason_rejects_an_undocumented_code(code):
     with pytest.raises(InvalidRecordError):
         safe_reason(code)

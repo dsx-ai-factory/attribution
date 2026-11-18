@@ -159,8 +159,8 @@ def test_healthy_and_failed_facts_are_valid_record_statuses():
 @pytest.mark.parametrize(
     ("age", "state"),
     [
-        (timedelta(seconds=7200), "healthy"),
-        (timedelta(seconds=7200, milliseconds=1), "not_reporting"),
+        pytest.param(timedelta(seconds=7200), "healthy", id="at-the-deadline"),
+        pytest.param(timedelta(seconds=7200, milliseconds=1), "not_reporting", id="just-past-the-deadline"),
     ],
 )
 def test_deadline_boundary(age, state):
@@ -170,8 +170,8 @@ def test_deadline_boundary(age, state):
 @pytest.mark.parametrize(
     ("ahead", "state"),
     [
-        (timedelta(minutes=5), "healthy"),
-        (timedelta(minutes=5, milliseconds=1), "unknown"),
+        pytest.param(timedelta(minutes=5), "healthy", id="five-minutes-ahead"),
+        pytest.param(timedelta(minutes=5, milliseconds=1), "unknown", id="more-than-five-minutes-ahead"),
     ],
 )
 def test_clock_skew_boundary(ahead, state):
@@ -320,9 +320,9 @@ def test_now_must_be_timezone_aware():
 @pytest.mark.parametrize(
     ("since", "state"),
     [
-        (timedelta(hours=-1), "unknown"),
-        (timedelta(hours=-2), "unknown"),
-        (timedelta(hours=-2, milliseconds=-1), "not_reporting"),
+        pytest.param(timedelta(hours=-1), "unknown", id="expected-for-an-hour"),
+        pytest.param(timedelta(hours=-2), "unknown", id="expected-for-the-whole-deadline"),
+        pytest.param(timedelta(hours=-2, milliseconds=-1), "not_reporting", id="expected-for-longer-than-the-deadline"),
     ],
 )
 def test_a_check_without_records_waits_one_deadline_after_expected_since(since, state):
