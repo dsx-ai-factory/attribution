@@ -1,0 +1,430 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Derive the health of one monitored check from operational records.
+
+A check is one thing an operator expects to work, such as "passes of the
+hourly configuration on the production path" or "delivery to the results
+output". Producers only report facts (``operations.records``). A Hub
+evaluates each check with ``derive_health`` from the latest conclusive record
+for the check and the check's ``Expectation``, which the caller supplies.
+Health is never reported by producers, so changing an expectation never needs
+a producer release.
+
+Feed each check the right records. Pass checks use ``pass_finished`` records
+of one configuration. Output and connector checks use pass summaries
+(``delivery`` or ``evidence`` records without ``execution``), never single
+attempts, so a later success cannot hide an earlier failure in the same pass.
+Component checks use ``probe`` records; when the latest probe could not reach
+the component, pass the latest conclusive probe as ``latest`` and the reason as
+``collection_error``.
+
+Rule reference: the Health section of ``blueprint/docs/operational_status.md``.
+``derive_health`` applies its numbered rules in order, in helpers that name
+the rule they apply, and the first rule that decides gives the assessment.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal, NotRequired, TypedDict
+from zoneinfo import ZoneInfo
+
+from attribution_blueprint.operations.records import (
+    InvalidTimestampError,
+    OperationsError,
+    Window,
+    is_timezone,
+    parse_timestamp,
+    utc_timestamp,
+)
+
+HealthState = Literal["healthy", "failed", "unknown", "not_reporting", "not_configured", "not_applicable"]
+HEALTH_STATES: tuple[str, ...] = (
+    "healthy",
+    "failed",
+    "unknown",
+    "not_reporting",
+    "not_configured",
+    "not_applicable",
+)
+CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
+_DAY_SECONDS = 24 * 3600
+
+# (kind, status) facts that establish health. Every other fact is indeterminate.
+HEALTHY_FACTS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("pass_finished", "succeeded"),
+        ("pass_finished", "no_work"),
+        ("context_finished", "attributed"),
+        ("evidence", "ok"),
+        ("delivery", "acknowledged"),
+        ("delivery", "verified"),
+        ("probe", "ok"),
+    }
+)
+FAILED_FACTS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("pass_finished", "failed"),
+        ("pass_finished", "partial"),
+        ("context_finished", "failed"),
+        ("evidence", "collection_failed"),
+        ("evidence", "not_sent"),
+        ("evidence", "unavailable"),
+        ("delivery", "failed"),
+        ("probe", "failed"),
+    }
+)
+
+
+class Expectation(TypedDict):
+    """What the installation owner expects from one check."""
+
+    applicable: bool
+    enabled: bool
+    required: bool
+    # Maximum time without a record before the check is not reporting.
+    # None means on-demand: no deadline, so silence is not a failure.
+    deadline_seconds: int | None
+    # IANA time zone of a launcher that starts passes at the same local time
+    # every day or every few days. The deadline's whole days are calendar days on
+    # its clocks; see rule 4. Without it, or for a zone that this system's time
+    # zone database does not know, the deadline is elapsed time.
+    timezone: NotRequired[str]
+    # When the deadline clock starts: when the check became expected, as a
+    # record timestamp. A record older than this counts from this time instead.
+    expected_since: NotRequired[str]
+    # Maintenance windows that have started, with record timestamps, each
+    # ending after it starts. They pause the deadline of a check that is not
+    # already late; see rule 4.
+    maintenance: NotRequired[list[Window]]
+    # Context added to the explanation, such as a retirement or a maintenance window.
+    note: NotRequired[str]
+
+
+class Assessment(TypedDict):
+    """One check's health: its state, why, and the status and time of its latest record, which are None without one."""
+
+    state: HealthState
+    explanation: str
+    last_status: str | None
+    last_observed_at: str | None
+
+
+class InvalidExpectationError(OperationsError):
+    """Raised by ``derive_health`` when the expectation's ``expected_since`` or a maintenance window is malformed."""
+
+
+def derive_health(
+    latest: Mapping[str, Any] | None,
+    now: datetime,
+    expectation: Expectation,
+    *,
+    collection_error: str | None = None,
+    idle_at: str | None = None,
+) -> Assessment:
+    """Assess one check from its latest conclusive record.
+
+    ``now`` must be timezone-aware. ``collection_error`` is a short, already
+    safe description of why the Hub could not collect this check's records.
+    ``idle_at`` is the time of the newest pass that found no work, for a
+    connector or output check that such a pass keeps fresh; a value that is
+    not a record timestamp is ignored.
+
+    Raises InvalidExpectationError when ``expected_since`` or a maintenance
+    window is malformed, before any rule applies, so that mistake is reported
+    rather than skipped. An unknown ``timezone`` is not an error: whole days
+    then count as elapsed time.
+    """
+    if now.tzinfo is None:
+        raise InvalidTimestampError("now must be timezone-aware")
+    since, windows = _expected_since(expectation), _windows(expectation.get("maintenance"))
+    if (assessment := _assess_applicability(latest, expectation)) is not None:
+        return assessment
+    observed = None if latest is None else _optional_time(latest.get("observed_at"))
+    idle = _optional_time(idle_at)
+    if (assessment := _assess_clock(latest, now=now, observed=observed, idle=idle)) is not None:
+        return assessment
+    reference = _reference_time(observed=observed, since=since, idle=idle)
+    due = _due_time(latest, expectation, windows, observed=observed, reference=reference)
+    late = expectation["deadline_seconds"] is not None and (due is None or now > due)
+    if latest is None:
+        return _assess_without_record(expectation, collection_error, late=late, due=due, idle=idle, reference=reference)
+    if (assessment := _assess_late(latest, expectation, collection_error, late=late)) is not None:
+        return assessment
+    if (assessment := _assess_collection_error(latest, expectation, collection_error)) is not None:
+        return assessment
+    return _assess_latest_fact(latest, expectation)
+
+
+def _assess_applicability(latest: Mapping[str, Any] | None, expectation: Expectation) -> Assessment | None:
+    """Rules 1 and 2: a check that does not apply, or is disabled, is assessed from its expectation alone."""
+    note = expectation.get("note")
+    if not expectation["applicable"]:
+        return _assess("not_applicable", note or "the check does not apply to this installation", latest)
+    if expectation["enabled"]:
+        return None
+    if expectation["required"]:
+        return _assess("failed", _noted("a required check is not configured", note), latest)
+    return _assess("not_configured", _noted("the optional feature is disabled", note), latest)
+
+
+def _assess_clock(
+    latest: Mapping[str, Any] | None, *, now: datetime, observed: datetime | None, idle: datetime | None
+) -> Assessment | None:
+    """Rule 3: a record time that is invalid or in the future, or an idle pass in the future, gives unknown.
+
+    ``observed`` is the record's parsed time, None when it is not a valid
+    timestamp. The future starts ``CLOCK_SKEW_TOLERANCE`` after ``now``.
+    """
+    if latest is not None and observed is None:
+        return _assess("unknown", "the record time is not a valid timestamp", latest)
+    if observed is not None and observed - now > CLOCK_SKEW_TOLERANCE:
+        return _assess("unknown", "the record time is in the future; check the producer clock", latest)
+    if idle is not None and idle - now > CLOCK_SKEW_TOLERANCE:
+        return _assess(
+            "unknown", "the latest pass that found no work is in the future; check the producer clock", latest
+        )
+    return None
+
+
+def _reference_time(*, observed: datetime | None, since: datetime | None, idle: datetime | None) -> datetime | None:
+    """Rule 4: the time the deadline counts from, the latest of the record, ``expected_since`` and the idle pass."""
+    return max((moment for moment in (observed, since, idle) if moment is not None), default=None)
+
+
+def _due_time(
+    latest: Mapping[str, Any] | None,
+    expectation: Expectation,
+    windows: Sequence[tuple[datetime, datetime]],
+    *,
+    observed: datetime | None,
+    reference: datetime | None,
+) -> datetime | None:
+    """Rule 4: when the check becomes late, or None without a deadline or a time to count it from."""
+    deadline = expectation["deadline_seconds"]
+    if deadline is None or reference is None:
+        return None
+    started = _pass_start(latest, reference, deadline) if reference == observed else None
+    return _due(reference, deadline, windows, _calendar_zone(expectation), started)
+
+
+def _assess_without_record(
+    expectation: Expectation,
+    collection_error: str | None,
+    *,
+    late: bool,
+    due: datetime | None,
+    idle: datetime | None,
+    reference: datetime | None,
+) -> Assessment:
+    """Rule 5: a check with no record yet is unknown, or not_reporting once it is late and the Hub could collect."""
+    note = expectation.get("note")
+    if collection_error:
+        return _assess("unknown", _noted(_collection_note(collection_error), note), None)
+    if expectation["deadline_seconds"] is None:
+        return _assess("unknown", _noted("no record yet, and the check has no reporting deadline", note), None)
+    if late:
+        return _assess("not_reporting", _noted("no record has been received", note), None)
+    if idle is not None and idle == reference:
+        explanation = f"no record yet; the latest pass, at {utc_timestamp(idle)}, found no work"
+        return _assess("unknown", _noted(explanation, note), None)
+    return _assess("unknown", _noted(f"waiting for the first record, due by {utc_timestamp(due)}", note), None)
+
+
+def _assess_late(
+    latest: Mapping[str, Any], expectation: Expectation, collection_error: str | None, *, late: bool
+) -> Assessment | None:
+    """Rule 6: a late check with a record is not_reporting. It keeps the last status and names a collection error."""
+    if not late:
+        return None
+    deadline = expectation["deadline_seconds"]
+    stale = f"no record within the {deadline} s reporting deadline"
+    zone = _calendar_zone(expectation)
+    if zone is not None and deadline >= _DAY_SECONDS:
+        stale += f" on {zone.key} clocks"
+    if collection_error:
+        stale += f"; {_collection_note(collection_error)}"
+    return _assess("not_reporting", _noted(stale, expectation.get("note")), latest)
+
+
+def _assess_collection_error(
+    latest: Mapping[str, Any], expectation: Expectation, collection_error: str | None
+) -> Assessment | None:
+    """Rule 7: when the Hub could not collect, a fresh record gives unknown."""
+    if not collection_error:
+        return None
+    return _assess("unknown", _noted(_collection_note(collection_error), expectation.get("note")), latest)
+
+
+def _assess_latest_fact(latest: Mapping[str, Any], expectation: Expectation) -> Assessment:
+    """Rule 8: the latest record's kind and status decide. A failure or an unreachable probe names its reason code."""
+    note = expectation.get("note")
+    fact = (latest.get("kind"), latest.get("status"))
+    code = (latest.get("reason") or {}).get("code") if isinstance(latest.get("reason"), Mapping) else None
+    detail = f" ({code})" if code else ""
+    if fact in HEALTHY_FACTS:
+        return _assess("healthy", _noted(f"latest {fact[0]} is {fact[1]}", note), latest)
+    if fact in FAILED_FACTS:
+        return _assess("failed", _noted(f"latest {fact[0]} is {fact[1]}{detail}", note), latest)
+    if fact == ("probe", "unreachable"):
+        return _assess("unknown", _noted(f"the Hub could not reach the component{detail}", note), latest)
+    return _assess("unknown", _noted(f"latest {fact[0]} status {fact[1]} does not establish health", note), latest)
+
+
+def _due(
+    reference: datetime,
+    deadline: int,
+    windows: Sequence[tuple[datetime, datetime]],
+    zone: ZoneInfo | None,
+    started: datetime | None = None,
+) -> datetime:
+    """When a check whose reference time is ``reference`` becomes late, given the windows that have started.
+
+    ``started`` is when the pass that ended at ``reference`` began; see
+    ``_after_pass``.
+
+    A window that starts before the check is due pauses it and restarts the
+    clock at the window's end. A window that starts after the check was
+    already due changes nothing, so a missed deadline is never erased.
+    """
+    due = _after(reference, deadline, zone) if started is None else _after_pass(started, reference, deadline, zone)
+    for start, end in windows:
+        if end <= reference:
+            continue
+        if start > due:
+            break
+        due = _after(end, deadline, zone)
+    return due
+
+
+def _after_pass(started: datetime, finished: datetime, deadline: int, zone: ZoneInfo | None) -> datetime:
+    """When a check is due after a pass that ran from ``started`` to ``finished``.
+
+    Calendar days count from the start, as the launcher schedules passes, and
+    the pass's duration is added back as elapsed time, so a pass that runs
+    while the clocks change is not judged by its shifted finish time. As in
+    ``_after``, a due time past the last representable time never comes.
+    """
+    try:
+        return _after(started, deadline, zone) + (finished - started)
+    except OverflowError:
+        return datetime.max.replace(tzinfo=UTC)
+
+
+def _after(moment: datetime, seconds: int, zone: ZoneInfo | None) -> datetime:
+    """``moment`` plus ``seconds``. With ``zone``, whole days are calendar days on its clocks.
+
+    One calendar day after 03:30 is 03:30 the next day: 23 or 25 hours later
+    across a daylight-saving change. A clock time that does not exist that day
+    counts with the offset before the change, and an ambiguous one is its first
+    occurrence. The remaining seconds are elapsed time, so a deadline shorter
+    than a day never moves with the clocks and never falls before ``moment``. A
+    time that the calendar cannot represent falls back to elapsed time, and a
+    deadline past the last representable time never comes.
+    """
+    days, rest = divmod(seconds, _DAY_SECONDS)
+    if zone is not None and days:
+        try:
+            moment = (moment.astimezone(zone) + timedelta(days=days)).astimezone(UTC)
+            seconds = rest
+        except OverflowError:
+            pass
+    try:
+        return moment + timedelta(seconds=seconds)
+    except OverflowError:
+        return datetime.max.replace(tzinfo=UTC)
+
+
+def _pass_start(latest: Mapping[str, Any] | None, finished: datetime, deadline: int) -> datetime | None:
+    """When the pass that ``latest`` reports finished began, from its ``duration_ms``, or None.
+
+    A start before the first time the calendar can represent is also None, so
+    the deadline counts from the finish.
+    """
+    if latest is None or latest.get("kind") != "pass_finished":
+        return None
+    duration = latest.get("duration_ms")
+    if isinstance(duration, bool) or not isinstance(duration, int) or not 0 <= duration <= deadline * 1000:
+        return None
+    try:
+        return finished - timedelta(milliseconds=duration)
+    except OverflowError:
+        return None
+
+
+def _calendar_zone(expectation: Expectation) -> ZoneInfo | None:
+    """The zone on whose clocks the deadline's whole days count, or None when the deadline is elapsed time."""
+    name = expectation.get("timezone")
+    return ZoneInfo(name) if is_timezone(name) else None
+
+
+def _expected_since(expectation: Expectation) -> datetime | None:
+    """When the check became expected, or None. Raises InvalidExpectationError unless it is a record timestamp."""
+    value = expectation.get("expected_since")
+    if value is None:
+        return None
+    try:
+        return parse_timestamp(value)
+    except InvalidTimestampError as error:
+        raise InvalidExpectationError("expected_since must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp") from error
+
+
+def _windows(raw: object) -> list[tuple[datetime, datetime]]:
+    """The maintenance windows as (start, end) pairs in time order, merged where they overlap or touch.
+
+    Raises InvalidExpectationError unless ``raw`` is None or a list of valid windows.
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise InvalidExpectationError("maintenance must be a list of windows")
+    merged: list[tuple[datetime, datetime]] = []
+    for start, end in sorted(_window(window) for window in raw):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _window(window: object) -> tuple[datetime, datetime]:
+    """One maintenance window as (start, end). Raises InvalidExpectationError if it is malformed."""
+    if not isinstance(window, Mapping):
+        raise InvalidExpectationError("each maintenance window must be an object with start and end")
+    try:
+        start, end = parse_timestamp(window.get("start")), parse_timestamp(window.get("end"))
+    except InvalidTimestampError as error:
+        raise InvalidExpectationError(
+            "maintenance window start and end must be YYYY-MM-DDTHH:MM:SS.mmmZ timestamps"
+        ) from error
+    if end <= start:
+        raise InvalidExpectationError("a maintenance window must end after it starts")
+    return start, end
+
+
+def _collection_note(collection_error: str) -> str:
+    return f"collection error: {collection_error}"
+
+
+def _noted(explanation: str, note: str | None) -> str:
+    return f"{explanation}; {note}" if note else explanation
+
+
+def _optional_time(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        return parse_timestamp(value)
+    except InvalidTimestampError:
+        return None
+
+
+def _assess(state: HealthState, explanation: str, latest: Mapping[str, Any] | None) -> Assessment:
+    return {
+        "state": state,
+        "explanation": explanation,
+        "last_status": None if latest is None else latest.get("status"),
+        "last_observed_at": None if latest is None else latest.get("observed_at"),
+    }

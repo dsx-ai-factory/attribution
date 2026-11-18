@@ -1,0 +1,580 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from attribution_blueprint.operations import (
+    HEALTH_STATES,
+    STATUSES_BY_KIND,
+    Expectation,
+    InvalidExpectationError,
+    InvalidTimestampError,
+    derive_health,
+    utc_timestamp,
+)
+from attribution_blueprint.operations.health import FAILED_FACTS, HEALTHY_FACTS
+
+NOW = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
+HOURLY = {"applicable": True, "enabled": True, "required": True, "deadline_seconds": 7200}
+ON_DEMAND = {**HOURLY, "deadline_seconds": None}
+REFERENCE = Path(__file__).parents[1] / "docs" / "operational_status.md"
+
+
+def _record(kind, status, observed_at="2026-11-10T11:30:00.000Z", **extra):
+    return {"kind": kind, "status": status, "observed_at": observed_at, **extra}
+
+
+def _at(offset: timedelta) -> str:
+    return utc_timestamp(NOW + offset)
+
+
+def _at_time(text: str) -> datetime:
+    return datetime.fromisoformat(text).replace(tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("latest", "expectation", "options", "state"),
+    [
+        pytest.param(None, HOURLY, {}, "not_reporting", id="never-reported-with-deadline"),
+        pytest.param(None, ON_DEMAND, {}, "unknown", id="never-reported-on-demand"),
+        pytest.param(_record("pass_finished", "succeeded"), HOURLY, {}, "healthy", id="recent-success"),
+        pytest.param(_record("pass_finished", "no_work"), HOURLY, {}, "healthy", id="idle-pass"),
+        pytest.param(
+            _record("pass_finished", "succeeded", "2026-11-10T09:00:00.000Z"),
+            HOURLY,
+            {},
+            "not_reporting",
+            id="missed-deadline",
+        ),
+        pytest.param(
+            _record("pass_finished", "succeeded", "2026-11-03T09:00:00.000Z"),
+            ON_DEMAND,
+            {},
+            "healthy",
+            id="on-demand-silence-is-not-a-failure",
+        ),
+        pytest.param(_record("pass_finished", "failed"), HOURLY, {}, "failed", id="failed-pass"),
+        pytest.param(_record("pass_finished", "partial"), HOURLY, {}, "failed", id="partial-pass"),
+        pytest.param(_record("pass_finished", "skipped"), HOURLY, {}, "unknown", id="skipped-pass"),
+        pytest.param(_record("delivery", "acknowledged"), HOURLY, {}, "healthy", id="acknowledged-delivery"),
+        pytest.param(_record("delivery", "verified"), HOURLY, {}, "healthy", id="verified-delivery"),
+        pytest.param(_record("delivery", "uncertain"), HOURLY, {}, "unknown", id="uncertain-delivery"),
+        pytest.param(_record("delivery", "failed"), HOURLY, {}, "failed", id="failed-delivery"),
+        pytest.param(_record("evidence", "partial"), HOURLY, {}, "unknown", id="partial-evidence"),
+        pytest.param(_record("evidence", "empty"), HOURLY, {}, "unknown", id="empty-evidence"),
+        pytest.param(_record("evidence", "rejected"), HOURLY, {}, "unknown", id="all-entries-dropped"),
+        pytest.param(_record("evidence", "not_sent"), HOURLY, {}, "failed", id="evidence-not-sent"),
+        pytest.param(_record("evidence", "unavailable"), HOURLY, {}, "failed", id="unavailable-evidence"),
+        pytest.param(_record("probe", "failed"), HOURLY, {}, "failed", id="component-reports-unhealthy"),
+        pytest.param(_record("probe", "unreachable"), HOURLY, {}, "unknown", id="component-unreachable"),
+        pytest.param(
+            _record("probe", "ok"),
+            HOURLY,
+            {"collection_error": "metrics endpoint timed out"},
+            "unknown",
+            id="collection-error-with-fresh-record",
+        ),
+        pytest.param(
+            None,
+            HOURLY,
+            {"collection_error": "metrics endpoint timed out"},
+            "unknown",
+            id="collection-error-without-record",
+        ),
+        pytest.param(_record("probe", "ok", "2026-11-10T12:10:00.000Z"), HOURLY, {}, "unknown", id="future-time"),
+        pytest.param(_record("probe", "ok", "10 Nov 2026 08:00"), HOURLY, {}, "unknown", id="invalid-time"),
+        pytest.param(None, {**HOURLY, "enabled": False, "required": False}, {}, "not_configured", id="optional-off"),
+        pytest.param(None, {**HOURLY, "enabled": False}, {}, "failed", id="required-not-configured"),
+        pytest.param(
+            _record("probe", "ok"), {**HOURLY, "applicable": False}, {}, "not_applicable", id="not-applicable"
+        ),
+    ],
+)
+def test_health_decisions(latest, expectation, options, state):
+    assert derive_health(latest, NOW, expectation, **options)["state"] == state
+
+
+# The health that a fresh record of each kind and status gives under rule 8.
+HEALTH_BY_STATUS = [
+    ("pass_started", "started", "unknown"),
+    ("heartbeat", "running", "unknown"),
+    ("context_started", "started", "unknown"),
+    ("context_finished", "attributed", "healthy"),
+    ("context_finished", "failed", "failed"),
+    ("context_finished", "conflict", "unknown"),
+    ("evidence", "ok", "healthy"),
+    ("evidence", "partial", "unknown"),
+    ("evidence", "empty", "unknown"),
+    ("evidence", "truncated", "unknown"),
+    ("evidence", "collection_failed", "failed"),
+    ("evidence", "not_sent", "failed"),
+    ("evidence", "rejected", "unknown"),
+    ("evidence", "unavailable", "failed"),
+    ("delivery", "acknowledged", "healthy"),
+    ("delivery", "verified", "healthy"),
+    ("delivery", "failed", "failed"),
+    ("delivery", "uncertain", "unknown"),
+    ("pass_finished", "succeeded", "healthy"),
+    ("pass_finished", "partial", "failed"),
+    ("pass_finished", "failed", "failed"),
+    ("pass_finished", "no_work", "healthy"),
+    ("pass_finished", "skipped", "unknown"),
+    ("probe", "ok", "healthy"),
+    ("probe", "failed", "failed"),
+    ("probe", "unreachable", "unknown"),
+]
+
+
+@pytest.mark.parametrize(("kind", "status", "state"), HEALTH_BY_STATUS)
+def test_every_record_status_gives_its_health(kind, status, state):
+    assert derive_health(_record(kind, status), NOW, HOURLY)["state"] == state
+
+
+def test_the_health_by_status_table_covers_every_kind_and_status():
+    covered = {(kind, status) for kind, status, _state in HEALTH_BY_STATUS}
+
+    assert covered == {(kind, status) for kind, statuses in STATUSES_BY_KIND.items() for status in statuses}
+
+
+def test_healthy_and_failed_facts_are_valid_record_statuses():
+    statuses = {(kind, status) for kind, kind_statuses in STATUSES_BY_KIND.items() for status in kind_statuses}
+
+    assert HEALTHY_FACTS.isdisjoint(FAILED_FACTS)
+    assert HEALTHY_FACTS | FAILED_FACTS <= statuses
+
+
+@pytest.mark.parametrize(
+    ("age", "state"),
+    [
+        (timedelta(seconds=7200), "healthy"),
+        (timedelta(seconds=7200, milliseconds=1), "not_reporting"),
+    ],
+)
+def test_deadline_boundary(age, state):
+    assert derive_health(_record("probe", "ok", _at(-age)), NOW, HOURLY)["state"] == state
+
+
+@pytest.mark.parametrize(
+    ("ahead", "state"),
+    [
+        (timedelta(minutes=5), "healthy"),
+        (timedelta(minutes=5, milliseconds=1), "unknown"),
+    ],
+)
+def test_clock_skew_boundary(ahead, state):
+    assert derive_health(_record("probe", "ok", _at(ahead)), NOW, HOURLY)["state"] == state
+
+
+def test_every_state_is_reachable():
+    reached = {
+        derive_health(None, NOW, HOURLY)["state"],
+        derive_health(None, NOW, ON_DEMAND)["state"],
+        derive_health(_record("probe", "ok"), NOW, HOURLY)["state"],
+        derive_health(_record("probe", "failed"), NOW, HOURLY)["state"],
+        derive_health(None, NOW, {**HOURLY, "enabled": False, "required": False})["state"],
+        derive_health(None, NOW, {**HOURLY, "applicable": False})["state"],
+    }
+    assert reached == set(HEALTH_STATES)
+
+
+def test_reference_page_expectation_fields_match_the_code():
+    section = REFERENCE.read_text().split("### Expectations", 1)[1].split("\n#", 1)[0]
+
+    documented = set(re.findall(r"^\| `(\w+)` \|", section, flags=re.M))
+
+    assert documented == Expectation.__required_keys__ | Expectation.__optional_keys__
+
+
+def test_not_reporting_keeps_the_last_known_status():
+    assessment = derive_health(_record("pass_finished", "failed", "2026-11-10T08:00:00.000Z"), NOW, HOURLY)
+
+    assert assessment == {
+        "state": "not_reporting",
+        "explanation": "no record within the 7200 s reporting deadline",
+        "last_status": "failed",
+        "last_observed_at": "2026-11-10T08:00:00.000Z",
+    }
+
+
+def test_a_stale_record_keeps_the_collection_error_in_the_explanation():
+    latest = _record("probe", "ok", "2026-11-10T08:00:00.000Z")
+
+    assessment = derive_health(latest, NOW, HOURLY, collection_error="collector timed out")
+
+    assert assessment["state"] == "not_reporting"
+    assert assessment["explanation"].endswith("collection error: collector timed out")
+
+
+def test_failed_explanation_includes_the_reason_code():
+    latest = _record("delivery", "failed", reason={"code": "timeout"})
+
+    assert derive_health(latest, NOW, HOURLY)["explanation"] == "latest delivery is failed (timeout)"
+
+
+def test_transitions_as_records_arrive_and_stop():
+    """Pass health for an hourly configuration across one morning."""
+    timeline = [
+        ("2026-11-10T00:00:00+00:00", None),
+        ("2026-11-10T01:00:00+00:00", _record("pass_finished", "succeeded", "2026-11-10T00:55:00.000Z")),
+        ("2026-11-10T04:00:00+00:00", _record("pass_finished", "succeeded", "2026-11-10T00:55:00.000Z")),
+        ("2026-11-10T05:00:00+00:00", _record("pass_finished", "failed", "2026-11-10T04:58:00.000Z")),
+        ("2026-11-10T06:00:00+00:00", _record("pass_finished", "succeeded", "2026-11-10T05:58:00.000Z")),
+    ]
+
+    states = [derive_health(latest, datetime.fromisoformat(now), HOURLY)["state"] for now, latest in timeline]
+
+    assert states == ["not_reporting", "healthy", "not_reporting", "failed", "healthy"]
+
+
+def test_now_must_be_timezone_aware():
+    with pytest.raises(InvalidTimestampError):
+        derive_health(None, datetime(2026, 11, 10, 12, 0), HOURLY)
+
+
+@pytest.mark.parametrize(
+    ("since", "state"),
+    [
+        (timedelta(hours=-1), "unknown"),
+        (timedelta(hours=-2), "unknown"),
+        (timedelta(hours=-2, milliseconds=-1), "not_reporting"),
+    ],
+)
+def test_a_check_without_records_waits_one_deadline_after_expected_since(since, state):
+    expectation = {**HOURLY, "expected_since": _at(since)}
+
+    assert derive_health(None, NOW, expectation)["state"] == state
+
+
+def test_waiting_for_the_first_record_names_the_due_time():
+    expectation = {**HOURLY, "expected_since": "2026-11-10T11:00:00.000Z"}
+
+    assert derive_health(None, NOW, expectation)["explanation"] == (
+        "waiting for the first record, due by 2026-11-10T13:00:00.000Z"
+    )
+
+
+def test_expected_since_restarts_the_clock_for_an_old_record():
+    old = _record("pass_finished", "succeeded", "2026-11-09T12:00:00.000Z")
+
+    assert derive_health(old, NOW, HOURLY)["state"] == "not_reporting"
+    assert derive_health(old, NOW, {**HOURLY, "expected_since": _at(timedelta(hours=-1))})["state"] == "healthy"
+    assert derive_health(old, NOW, {**HOURLY, "expected_since": _at(timedelta(hours=-3))})["state"] == "not_reporting"
+
+
+def test_a_note_explains_inapplicable_checks_and_annotates_others():
+    note = "maintenance until 2026-11-10T14:00:00.000Z: cluster upgrade"
+
+    assert derive_health(None, NOW, {**HOURLY, "applicable": False, "note": "retired"})["explanation"] == "retired"
+    assert derive_health(_record("probe", "ok"), NOW, {**HOURLY, "note": note})["explanation"] == (
+        f"latest probe is ok; {note}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("expectation", "problem"),
+    [
+        pytest.param(
+            {**HOURLY, "expected_since": "yesterday"},
+            "expected_since must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp",
+            id="expected-since-not-a-timestamp",
+        ),
+        pytest.param(
+            {**HOURLY, "expected_since": "2026-11-10T10:30:00Z"},
+            "expected_since must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp",
+            id="expected-since-without-milliseconds",
+        ),
+        pytest.param(
+            {**HOURLY, "maintenance": {"start": "2026-11-10T08:00:00.000Z", "end": "2026-11-10T10:00:00.000Z"}},
+            "maintenance must be a list of windows",
+            id="maintenance-not-a-list",
+        ),
+        pytest.param(
+            {**HOURLY, "maintenance": ["x"]},
+            "each maintenance window must be an object with start and end",
+            id="window-not-an-object",
+        ),
+        pytest.param(
+            {**HOURLY, "maintenance": [{"start": "x"}, "x"]},
+            "maintenance window start and end must be YYYY-MM-DDTHH:MM:SS.mmmZ timestamps",
+            id="window-without-an-end",
+        ),
+        pytest.param(
+            {**HOURLY, "maintenance": [{"start": "2026-11-10T08:00:00Z", "end": "2026-11-10T10:00:00Z"}]},
+            "maintenance window start and end must be YYYY-MM-DDTHH:MM:SS.mmmZ timestamps",
+            id="window-without-milliseconds",
+        ),
+        pytest.param(
+            {**HOURLY, "maintenance": [{"start": "2026-11-10T10:00:00.000Z", "end": "2026-11-10T08:00:00.000Z"}]},
+            "a maintenance window must end after it starts",
+            id="window-ends-before-it-starts",
+        ),
+        pytest.param(
+            {**HOURLY, "maintenance": [{"start": "2026-11-10T08:00:00.000Z", "end": "2026-11-10T08:00:00.000Z"}]},
+            "a maintenance window must end after it starts",
+            id="empty-window",
+        ),
+        pytest.param(
+            {**HOURLY, "applicable": False, "expected_since": "yesterday"},
+            "expected_since must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp",
+            id="check-that-does-not-apply",
+        ),
+    ],
+)
+def test_a_malformed_expectation_is_rejected_before_any_rule_applies(expectation, problem):
+    with pytest.raises(InvalidExpectationError) as raised:
+        derive_health(_record("probe", "ok"), NOW, expectation)
+
+    assert str(raised.value) == problem
+
+
+def test_an_idle_pass_time_that_is_not_a_timestamp_is_ignored():
+    old = _record("delivery", "acknowledged", "2026-11-10T02:00:00.000Z")
+
+    assert derive_health(old, NOW, HOURLY, idle_at="yesterday")["state"] == "not_reporting"
+
+
+# Maintenance windows: the check below is due two hours after its last record.
+
+WINDOW = [{"start": "2026-11-10T08:00:00.000Z", "end": "2026-11-10T10:00:00.000Z"}]
+
+
+@pytest.mark.parametrize(
+    ("observed_at", "now", "state"),
+    [
+        # Current when the window starts: not late during it, and due two hours after it ends.
+        ("2026-11-10T07:00:00.000Z", "2026-11-10T09:30:00+00:00", "healthy"),
+        ("2026-11-10T07:00:00.000Z", "2026-11-10T12:00:00+00:00", "healthy"),
+        ("2026-11-10T07:00:00.000Z", "2026-11-10T12:00:00.001000+00:00", "not_reporting"),
+        # Already late when the window starts: stays late during and after it.
+        ("2026-11-10T05:00:00.000Z", "2026-11-10T09:00:00+00:00", "not_reporting"),
+        ("2026-11-10T05:00:00.000Z", "2026-11-10T10:30:00+00:00", "not_reporting"),
+        # Reported during the window: due two hours after it ends.
+        ("2026-11-10T09:00:00.000Z", "2026-11-10T11:59:00+00:00", "healthy"),
+        # The window ended before the record: it changes nothing.
+        ("2026-11-10T10:30:00.000Z", "2026-11-10T12:15:00+00:00", "healthy"),
+        ("2026-11-10T10:30:00.000Z", "2026-11-10T12:31:00+00:00", "not_reporting"),
+    ],
+)
+def test_maintenance_pauses_only_a_check_that_is_not_yet_late(observed_at, now, state):
+    expectation = {**HOURLY, "maintenance": WINDOW}
+
+    assert (
+        derive_health(_record("probe", "ok", observed_at), datetime.fromisoformat(now), expectation)["state"] == state
+    )
+
+
+def test_overlapping_windows_are_merged():
+    windows = [
+        {"start": "2026-11-10T08:00:00.000Z", "end": "2026-11-10T09:00:00.000Z"},
+        {"start": "2026-11-10T08:30:00.000Z", "end": "2026-11-10T10:00:00.000Z"},
+    ]
+    latest = _record("probe", "ok", "2026-11-10T07:00:00.000Z")
+
+    assessment = derive_health(
+        latest, datetime.fromisoformat("2026-11-10T11:59:00+00:00"), {**HOURLY, "maintenance": windows}
+    )
+
+    assert assessment["state"] == "healthy"
+
+
+def test_a_short_window_inside_a_long_one_does_not_shorten_the_pause():
+    windows = [
+        {"start": "2026-11-10T08:00:00.000Z", "end": "2026-11-10T10:00:00.000Z"},
+        {"start": "2026-11-10T08:30:00.000Z", "end": "2026-11-10T09:00:00.000Z"},
+    ]
+    latest = _record("probe", "ok", "2026-11-10T07:00:00.000Z")
+
+    assessment = derive_health(
+        latest, datetime.fromisoformat("2026-11-10T11:30:00+00:00"), {**HOURLY, "maintenance": windows}
+    )
+
+    assert assessment["state"] == "healthy"
+
+
+def test_a_never_reported_check_waits_through_a_window_that_starts_before_it_is_due():
+    expectation = {**HOURLY, "expected_since": "2026-11-10T07:00:00.000Z", "maintenance": WINDOW}
+
+    assessment = derive_health(None, datetime.fromisoformat("2026-11-10T11:00:00+00:00"), expectation)
+
+    assert assessment == {
+        "state": "unknown",
+        "explanation": "waiting for the first record, due by 2026-11-10T12:00:00.000Z",
+        "last_status": None,
+        "last_observed_at": None,
+    }
+
+
+def test_an_idle_pass_keeps_a_check_fresh():
+    old = _record("delivery", "acknowledged", "2026-11-10T02:00:00.000Z")
+
+    assert derive_health(old, NOW, HOURLY)["state"] == "not_reporting"
+    assert derive_health(old, NOW, HOURLY, idle_at="2026-11-10T11:00:00.000Z")["state"] == "healthy"
+    assert derive_health(None, NOW, HOURLY, idle_at="2026-11-10T11:00:00.000Z")["explanation"] == (
+        "no record yet; the latest pass, at 2026-11-10T11:00:00.000Z, found no work"
+    )
+
+
+def test_notes_are_added_to_disabled_and_collection_error_explanations():
+    note = "maintenance until 2026-11-10T14:00:00.000Z: upgrade"
+
+    disabled = derive_health(None, NOW, {**HOURLY, "enabled": False, "required": False, "note": note})
+    collection = derive_health(_record("probe", "ok"), NOW, {**HOURLY, "note": note}, collection_error="timed out")
+
+    assert disabled["explanation"] == f"the optional feature is disabled; {note}"
+    assert collection["explanation"] == f"collection error: timed out; {note}"
+
+
+def test_a_deadline_with_a_time_zone_is_counted_on_its_clocks():
+    # Clocks go back on 2026-11-01 in Los Angeles, so 24 clock hours after 02:30 PDT are 25 elapsed hours.
+    latest = _record("pass_finished", "succeeded", "2026-10-31T09:30:00.000Z")
+    daily = {**HOURLY, "deadline_seconds": 86400}
+    now = datetime(2026, 11, 1, 10, 0, tzinfo=UTC)
+
+    assert derive_health(latest, now, {**daily, "timezone": "America/Los_Angeles"})["state"] == "healthy"
+    assert derive_health(latest, now, daily)["state"] == "not_reporting"
+
+
+def test_a_deadline_shorter_than_a_day_is_elapsed_time_even_in_the_repeated_hour():
+    # 2026-11-01T09:10Z is 01:10 PST, the second 01:10 of that night in Los Angeles.
+    latest = _record("pass_finished", "succeeded", "2026-11-01T09:10:00.000Z")
+    expectation = {**HOURLY, "deadline_seconds": 1800, "timezone": "America/Los_Angeles"}
+
+    assert derive_health(latest, datetime(2026, 11, 1, 9, 12, tzinfo=UTC), expectation)["state"] == "healthy"
+    late = derive_health(latest, datetime(2026, 11, 1, 9, 41, tzinfo=UTC), expectation)
+    assert (late["state"], late["explanation"]) == ("not_reporting", "no record within the 1800 s reporting deadline")
+
+
+def test_a_check_never_becomes_late_inside_a_maintenance_window_that_ends_in_the_repeated_hour():
+    latest = _record("pass_finished", "succeeded", "2026-11-01T08:20:00.000Z")  # 01:20 PDT
+    expectation = {
+        **HOURLY,
+        "deadline_seconds": 1200,
+        "timezone": "America/Los_Angeles",
+        "maintenance": [{"start": "2026-11-01T08:30:00.000Z", "end": "2026-11-01T09:10:00.000Z"}],
+    }
+
+    assert derive_health(latest, datetime(2026, 11, 1, 9, 0, tzinfo=UTC), expectation)["state"] == "healthy"
+    assert derive_health(latest, datetime(2026, 11, 1, 9, 31, tzinfo=UTC), expectation)["state"] == "not_reporting"
+
+
+DAILY_PACIFIC = {**HOURLY, "deadline_seconds": 86400, "timezone": "America/Los_Angeles"}
+FIRST_MOMENT = "0001-01-01T00:00:00.000Z"
+
+
+@pytest.mark.parametrize(
+    ("latest", "expectation", "state"),
+    [
+        pytest.param(
+            _record("pass_finished", "succeeded", FIRST_MOMENT),
+            DAILY_PACIFIC,
+            "not_reporting",
+            id="record-at-the-first-moment-on-pacific-clocks",
+        ),
+        pytest.param(
+            _record("pass_finished", "succeeded", FIRST_MOMENT, duration_ms=1000),
+            HOURLY,
+            "not_reporting",
+            id="pass-started-before-the-first-moment",
+        ),
+        pytest.param(
+            _record("pass_finished", "succeeded", FIRST_MOMENT, duration_ms=1000),
+            DAILY_PACIFIC,
+            "not_reporting",
+            id="pass-started-before-the-first-moment-on-pacific-clocks",
+        ),
+        pytest.param(
+            None, {**HOURLY, "expected_since": "9999-12-31T23:00:00.000Z"}, "unknown", id="due-after-the-last-moment"
+        ),
+        pytest.param(
+            # Adding the pass's duration back must not push a due time that never comes past the calendar.
+            _record("pass_finished", "succeeded", "2026-11-10T11:30:00.000Z", duration_ms=1000),
+            {**HOURLY, "deadline_seconds": 3 * 10**11},
+            "healthy",
+            id="pass-due-after-the-last-moment",
+        ),
+        pytest.param(
+            # A Tokyo day after the window ends cannot be represented, so the check is never due.
+            _record("probe", "ok"),
+            {
+                **HOURLY,
+                "deadline_seconds": 86400,
+                "timezone": "Asia/Tokyo",
+                "maintenance": [{"start": "2026-11-10T11:45:00.000Z", "end": "9999-12-31T23:59:59.999Z"}],
+            },
+            "healthy",
+            id="maintenance-until-the-last-moment",
+        ),
+    ],
+)
+def test_times_beyond_the_calendar_do_not_raise(latest, expectation, state):
+    assert derive_health(latest, NOW, expectation)["state"] == state
+
+
+@pytest.mark.parametrize(
+    ("duration_ms", "state"),
+    [
+        (7_200_000, "healthy"),  # the pass started at 01:30 PST, before the clocks went forward
+        (87_000_000, "healthy"),  # as long as the deadline: still a usable start
+        (None, "not_reporting"),  # no duration: counted from the finish at 03:30 PST
+        (87_000_001, "not_reporting"),
+        (-1, "not_reporting"),
+        (True, "not_reporting"),
+        ("7200000", "not_reporting"),
+    ],
+)
+def test_calendar_days_count_from_the_start_of_the_latest_pass(duration_ms, state):
+    extra = {} if duration_ms is None else {"duration_ms": duration_ms}
+    latest = _record("pass_finished", "succeeded", "2026-03-07T11:30:00.000Z", **extra)
+    daily = {**HOURLY, "deadline_seconds": 87000, "timezone": "America/Los_Angeles"}
+
+    assert derive_health(latest, datetime(2026, 3, 8, 11, 29, tzinfo=UTC), daily)["state"] == state
+
+
+def test_only_a_pass_duration_moves_the_start():
+    # A pass summary's duration is how long its writes took, not when the pass started.
+    summary = _record("delivery", "acknowledged", "2026-03-07T11:30:00.000Z", duration_ms=7_200_000)
+    daily = {**HOURLY, "deadline_seconds": 87000, "timezone": "America/Los_Angeles"}
+
+    assert derive_health(summary, datetime(2026, 3, 8, 11, 29, tzinfo=UTC), daily)["state"] == "not_reporting"
+
+
+def test_a_pass_duration_changes_nothing_in_elapsed_time():
+    latest = _record("pass_finished", "succeeded", "2026-11-10T09:30:00.000Z", duration_ms=1_800_000)
+
+    assert derive_health(latest, _at_time("2026-11-10T11:30:00"), HOURLY)["state"] == "healthy"
+    assert derive_health(latest, _at_time("2026-11-10T11:30:01"), HOURLY)["state"] == "not_reporting"
+
+
+def test_an_idle_pass_from_the_future_is_not_trusted():
+    old = _record("delivery", "acknowledged", "2026-11-05T00:00:00.000Z")
+
+    ahead = derive_health(old, NOW, HOURLY, idle_at=_at(timedelta(days=1)))
+    near = derive_health(old, NOW, HOURLY, idle_at=_at(timedelta(minutes=4)))
+
+    assert (ahead["state"], ahead["explanation"]) == (
+        "unknown",
+        "the latest pass that found no work is in the future; check the producer clock",
+    )
+    assert near["state"] == "healthy"
+
+
+@pytest.mark.parametrize(
+    ("zone", "state"),
+    [
+        pytest.param("America/Los_Angeles", "healthy", id="known-zone-counts-a-calendar-day"),
+        pytest.param("Mars/Olympus_Mons", "not_reporting", id="unknown-zone"),
+        pytest.param("", "not_reporting", id="empty-name"),
+        pytest.param(3, "not_reporting", id="not-a-name"),
+        pytest.param(None, "not_reporting", id="none"),
+    ],
+)
+def test_an_unknown_time_zone_counts_elapsed_time(zone, state):
+    # Clocks go back on 2026-11-01 in Los Angeles, so one calendar day after 02:30 PDT is 25 elapsed hours.
+    latest = _record("pass_finished", "succeeded", "2026-10-31T09:30:00.000Z")
+    daily = {**HOURLY, "deadline_seconds": 86400, "timezone": zone}
+
+    assert derive_health(latest, _at_time("2026-11-01T10:00:00"), daily)["state"] == state

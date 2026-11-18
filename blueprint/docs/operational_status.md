@@ -1,0 +1,590 @@
+# Operational Status Records
+
+Blueprint and an Operations Hub use one record format for operational status:
+whether attribution runs, where processing fails, and whether results reach
+their outputs. Blueprint reports records, and a Hub records what it observes
+when it probes the Attribution Service and the Kubernetes daemon. This page
+defines the record fields, the statuses each record can carry, and how a Hub
+turns records into health.
+
+Records describe operation, not workloads. They never carry attribution
+verdicts, and they do not measure attribution accuracy.
+
+This page defines the format and its rules. The code validates records and
+derives health. Blueprint does not report records yet, and nothing in this
+repository receives them. Where this page says what a producer or a Hub does,
+it states what they must do once they exist.
+
+The code is in `attribution_blueprint.operations`:
+
+- `new_record` builds and validates a record.
+- `validate_record` lists every way a record breaks the format.
+- `safe_reason` builds a reason from a code and an exception, without the
+  exception's message.
+- `redact_text` masks credentials in text for a producer's own logs.
+- `derive_health` assesses one check from its latest record.
+
+## Facts and health
+
+Producers report facts: a pass started, an evidence connector failed for one
+workload attempt, an output acknowledged a write. A Hub derives health from
+those facts and the installation owner's expectations. Producers never report
+health. Deadlines are part of each check's expectation. Stall detection is not
+built yet, and its threshold will be a setting, not a code constant, so
+changing a deadline, the stall threshold or whether an output is required
+needs no Blueprint release.
+
+## Record fields
+
+Every record has `schema_version`, `record_id`, `kind`, `installation_id`,
+`component`, `source`, `status` and `observed_at`. Any record can also have
+`path`, `producer_id`, `collected_at`, `component_instance` and
+`component_version`. Which other fields a record needs depends on its kind;
+refer to [Fields by kind](#fields-by-kind).
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | Format version. Currently `"1"`. Refer to [Versioning and compatibility](#versioning-and-compatibility). |
+| `record_id` | Unique record ID, set once when the record is built. A resend keeps it, so consumers drop duplicates. |
+| `kind` | What was observed. Refer to [Record kinds](#record-kinds). |
+| `installation_id` | Stable ID of one independently operated Attribution deployment, such as `example-slurm`. |
+| `component` | The component the record describes: `blueprint`, `attribution_service`, `kubernetes_daemon` (the Pod placement recorder used with Kueue and KAI) or `hub`. |
+| `component_instance` | Operator-chosen name for one instance of the component, such as `service-a`. Never a URL. |
+| `component_version` | Version the component reports. |
+| `path` | Optional processing-path label from the deployment's configuration, such as `production` or `test`. It is metadata: Blueprint has no processing modes behind it. Records without a label are assessed together as unlabeled. There is no default, so an unlabeled run is never reported as production. |
+| `producer_id` | Optional ID of the producer instance that built the record, such as an ID the reporting process generates when it starts. A restart gets a new one. |
+| `source` | How the observation was made: `report` (Blueprint reported it), `probe` (the Hub checked something itself) or `scrape` (the Hub read metrics). Blueprint's records are `report`. A `delivery` can also be a Hub read-back (`probe`), and a `probe` record is `probe` or `scrape`. |
+| `config` | Name of the Blueprint configuration, normally the configuration file name without `.toml`. |
+| `pass_id` | The run ID: one Blueprint pass over one configuration. It is named `pass_id` because a stored attribution result is already called a run. Every record of a pass carries the same `path` and `config`. |
+| `seq` | Order of the record within its pass, starting at 0. A gap means records were lost. |
+| `stage` | `discover`, `collect`, `attribute` or `output`: the current stage, or the stage that failed. |
+| `execution` | The existing workload-attempt identity: `context_id`, and when known `scheduler`, `job_id`, `attempt_id` and `cluster`. No other execution-context field is allowed. |
+| `connector` | The evidence connector, named by its configuration section: `log.<source>` or `metrics.<source>`, such as `log.applog`. |
+| `evidence_source` | Evidence source the connector reads, such as `applog`, `syslog` or `node_metrics`. |
+| `destination` | Name of the configured output: the `<name>` in `[output.<name>]`. |
+| `window` | Discovery window the pass was asked to cover: `start` and `end`. |
+| `timezone` | Time zone in which the launcher chose the window, as an Internet Assigned Numbers Authority (IANA) time zone name, such as `America/Los_Angeles`. |
+| `selectors` | Explicit job selection the pass was given instead of, or with, a window: `ids`, a list of job IDs, and `nodelist`. |
+| `status` | The observed outcome. Allowed values depend on `kind`. |
+| `reason` | Why the record has its status: a documented `code` and optional allowlisted `details`. Never free text. Refer to [Reasons](#reasons). |
+| `counts` | Named non-negative integers. Refer to [Counts](#counts). |
+| `stage_ms` | Time spent in each stage, in milliseconds. |
+| `duration_ms` | Time the observed operation took, in milliseconds. On `pass_finished`, it also tells a Hub when the pass started. |
+| `observed_at` | When the fact happened, set by the producer. |
+| `collected_at` | Set by the Hub: when it received the record, or, for a record the Hub made itself, when it collected the observation. A value that a producer sends is replaced. |
+
+Value formats:
+
+- Labels (`installation_id`, `path`, `config`, `connector`, `destination`,
+  `component_instance`) use letters, digits, `.`, `_` and `-`, start with a
+  letter or digit, and have at most 64 characters.
+- Identifiers copied from schedulers and producers (`record_id`,
+  `producer_id`, `pass_id`, every `execution` field, each of `selectors.ids`
+  and `selectors.nodelist`) are printable ASCII without spaces, at most 512
+  characters. `selectors.ids` has 1 to 100 entries.
+- Timestamps are UTC with exactly millisecond precision, such as
+  `2026-11-10T08:00:00.000Z`, so they sort correctly as text.
+- `timezone` has the form of an IANA time zone name, such as `UTC` or
+  `America/Argentina/Buenos_Aires`, as listed in the
+  [IANA time zone database](https://www.iana.org/time-zones). Records are not
+  checked against a time zone database, so a producer with newer time zone
+  data is never rejected.
+- `evidence_source` and count names are lowercase snake case.
+- Integers are between 0 and 2^53 - 1. `counts` and `stage_ms` have at most 32
+  entries.
+- No string is longer than 512 characters.
+- A record is a plain JSON object that holds only objects, arrays, strings,
+  numbers, booleans and null. Objects and arrays nest at most four deep,
+  counting the record itself.
+
+## Fields by kind
+
+| Kind | Required | Optional |
+| --- | --- | --- |
+| `pass_started` | `pass_id`, `seq` | `config`, `window`, `timezone`, `selectors` |
+| `heartbeat` | `pass_id`, `seq` | `config`, `stage`, `execution`, `counts` |
+| `context_started` | `pass_id`, `seq`, `execution` | `config`, `stage` |
+| `context_finished` | `pass_id`, `seq`, `execution` | `config`, `stage`, `stage_ms`, `duration_ms`, `reason` |
+| `evidence` | `pass_id`, `seq`, `connector` | `config`, `execution`, `evidence_source`, `counts`, `duration_ms`, `reason` |
+| `delivery` | `destination` | `config`, `pass_id`, `seq`, `execution`, `counts`, `duration_ms`, `reason` |
+| `pass_finished` | `pass_id`, `seq` | `config`, `window`, `timezone`, `selectors`, `counts`, `stage`, `stage_ms`, `duration_ms`, `reason` |
+| `probe` | None | `counts`, `duration_ms`, `reason` |
+
+Two kinds have extra rules:
+
+- A `delivery` that Blueprint reports (`source` `report`) also needs `pass_id`
+  and `seq`. A Hub read-back (`source` `probe`) needs `execution`.
+- An `evidence` or reported `delivery` record without `execution` is a
+  [pass summary](#pass-summaries) and needs `counts`.
+
+## Record kinds
+
+| Kind | Emitted when | Statuses |
+| --- | --- | --- |
+| `pass_started` | Before discovery starts. | `started` |
+| `heartbeat` | Regularly during a pass. | `running` |
+| `context_started` | Processing of one workload attempt begins. | `started` |
+| `context_finished` | Processing of one workload attempt ends. | `attributed`, `failed`, `conflict` |
+| `evidence` | One evidence connector finished for one attempt, or as a pass summary. | `ok`, `partial`, `empty`, `truncated`, `collection_failed`, `not_sent`, `rejected`, `unavailable` |
+| `delivery` | One output finished for one attempt, as a pass summary, or when the Hub read a result back. | `acknowledged`, `verified`, `failed`, `uncertain` |
+| `pass_finished` | A pass ends, including when it fails, or a configuration never ran. | `succeeded`, `partial`, `failed`, `no_work`, `skipped` |
+| `probe` | The Hub checked a component. | `ok`, `failed`, `unreachable` |
+
+The statuses mean:
+
+- `context_finished`: `attributed` means a verdict reached at least one output,
+  which is what Blueprint counts as a success. `failed` means it did not: with
+  `stage` `attribute`, the verdict request failed; with `stage` `output`, a
+  verdict was obtained but no output accepted it. `conflict` means another
+  session already holds the attempt.
+- `pass_finished`: `succeeded` means discovery completed, at least one
+  context was attributed, with its verdict accepted by at least one output,
+  and none failed. Other contexts may have been held by another session
+  already (a conflict); a pass in which every context conflicted is covered
+  by the proposal below. A failure of one output shows in that output's
+  delivery records, not in the pass status. `partial` means discovery
+  completed and at least one context was attributed, but others failed
+  (`reason.code` `contexts_failed`). `failed` means the pass raised an error,
+  discovery did not complete (`stage` `discover`, `reason.code`
+  `discovery_incomplete`), no context was attributed and at least one failed
+  (`reason.code` `contexts_failed`), or a scheduler run was given neither job
+  IDs nor a time window, so it could not discover anything (`stage`
+  `discover`, `reason.code` `not_configured`). A pass in which every
+  attempted context conflicted is also `failed`, with `reason.code`
+  `session_conflict`, because the command exits 1 for it. This last rule is a
+  proposal pending review. `no_work` means discovery completed and found
+  nothing to attribute. `skipped` means the configuration never ran, because
+  an earlier configuration in the same invocation failed. A pass is never
+  `succeeded` or `no_work` when the Blueprint command exits with an error for
+  that pass.
+- `evidence`: `ok` means everything collected was sent and accepted. Entries
+  dropped as expected, such as those outside the job's time window, do not
+  change this; their numbers are in `counts`. `partial` means some
+  observations were not sent or had no entry accepted, but some entries were
+  accepted. `empty` means the connector returned no observations. `truncated`
+  means the source returned only part of the data, such as a response cut at
+  a size limit. `collection_failed` means the connector raised an error.
+  `not_sent` means observations were collected but none could be sent to the
+  Attribution Service. `rejected` means they were sent, but the Service
+  accepted none of their entries; `counts` give the drop reasons.
+  `unavailable` means a configured source was missing or unreadable;
+  `reason.code` says which, such as `missing_file` or `permission_denied`. A
+  connector reports these cases separately only where it can tell them apart.
+  The connectors included with Blueprint cannot yet: a missing file returns no
+  observations, which shows as `empty`.
+- `delivery`: `acknowledged` means the output accepted the write, such as a
+  Kafka broker acknowledgement. `verified` means the stored result was read
+  back. `uncertain` means the outcome is unknown, such as after a timeout.
+- `probe`: `ok` and `failed` mean the component answered and reported itself
+  healthy or unhealthy. `unreachable` means the Hub could not reach it, which
+  is a collection error rather than a component failure.
+
+A killed pass leaves a `pass_started` record without a `pass_finished` record,
+and a killed attempt leaves a `context_started` record without a
+`context_finished` record. That is how a Hub lists unfinished work. A pass
+cannot report its own end after it is killed, so a Hub never waits for one.
+
+## Reasons
+
+A reason is a documented code and, optionally, details from a fixed list. No
+part of a reason is free text, so it can never carry an exception message, a
+log excerpt or a file path.
+
+### Reason codes
+
+| Code | Meaning |
+| --- | --- |
+| `exception` | An unexpected error. `details.error_type` names it. |
+| `timeout` | An operation did not finish in time. |
+| `connection_failed` | A connection could not be made or was lost. |
+| `http_error` | A server answered with an HTTP error. `details.http_status` gives the status. |
+| `invalid_response` | A response could not be read or did not have the expected form. |
+| `not_configured` | A setting the operation needs is missing. |
+| `interrupted` | The operation was stopped, such as by a signal or a shutdown. |
+| `missing_file` | A configured file or directory does not exist. |
+| `permission_denied` | The producer may not read a configured source. |
+| `backend_unavailable` | An evidence backend, such as a log store or a metrics server, is not available. |
+| `truncated` | A source returned only part of the data. |
+| `no_observations` | A connector returned no observations. |
+| `entries_dropped` | The Attribution Service accepted none of the entries. `counts` give the drop reasons. |
+| `ingest_failed` | Observations could not be sent to the Attribution Service. |
+| `discovery_incomplete` | Discovery did not complete, so the pass's set of jobs is unknown. |
+| `contexts_failed` | At least one workload attempt failed. `counts` give the numbers. |
+| `earlier_config_failed` | The configuration never ran because an earlier configuration in the same invocation failed. |
+| `verdict_failed` | The Attribution Service did not return a verdict. |
+| `no_output_accepted` | A verdict was obtained, but no output accepted it. |
+| `session_conflict` | Another session already holds the workload attempt. |
+| `write_failed` | An output rejected or failed a write. |
+| `flush_failed` | Buffered writes could not be flushed. |
+| `close_failed` | An output could not be closed cleanly, so buffered writes may be lost. |
+| `ack_timeout` | No acknowledgement arrived in time, so the outcome is uncertain. |
+| `not_found` | A read-back did not find the result. |
+| `mismatch` | A read-back found a different result. |
+| `unhealthy` | A component answered and reported itself unhealthy. |
+| `unreachable` | The Hub could not reach a component. |
+
+### Reason details
+
+| Detail | Meaning |
+| --- | --- |
+| `error_type` | Exception class name, such as `HTTPError`. |
+| `http_status` | HTTP status, from 100 to 599. |
+| `errno` | Operating-system error number, from 1 to 65535, such as 2 for a missing file. |
+| `operation` | What was being done: `discover`, `collect`, `ingest`, `attribute`, `write`, `flush`, `close`, `probe`, `read_back` or `report`. |
+| `endpoint` | The remote endpoint as `scheme://host[:port]`, with no user information, path or query. |
+| `attempts` | How many attempts were made. |
+
+## Counts
+
+Counts in `heartbeat` and `pass_finished` records are cumulative for the pass,
+so a duplicate or late record never inflates them. Use these names:
+
+| Records | Count names |
+| --- | --- |
+| `heartbeat`, `pass_finished` | `discovered`, `attempted`, `succeeded` (attempts that ended `attributed`), `failed`, `conflicts`, `finished` (all attempts that ended so far) |
+| `evidence` for one attempt | `observations`, `observations_failed`, `observations_empty`, `entries_accepted`, `entries_dropped_<reason>` |
+| `evidence` pass summary | `contexts_<status>`, such as `contexts_ok` and `contexts_collection_failed` |
+| `delivery` pass summary | `acknowledged`, `failed`, `uncertain`: the number of attempts with each status |
+| `delivery` Hub read-back | `checked`: how many results were read back |
+
+## Pass summaries
+
+At the end of a pass, Blueprint reports one `evidence` record per connector and
+one `delivery` record per output without `execution`. Each carries the most
+severe status among the pass's attempts and the counts behind it:
+
+- For an output: `failed`, then `uncertain`, then `acknowledged`.
+- For a connector: `collection_failed`, `not_sent`, `unavailable`, `rejected`,
+  `truncated`, `partial`, `empty`, then `ok`.
+
+A Hub assesses an output or connector from its pass summaries, not from single
+attempts, so a later success never hides an earlier failure in the same pass.
+
+## Health
+
+A Hub assesses each check, such as "passes of the hourly configuration on the
+`production` path" or "delivery to `db`", as one of six states. The check's
+expectation says what the installation owner expects from it: whether it
+applies, whether it is enabled and required, and its reporting deadline. Refer
+to [Expectations](#expectations).
+
+| State | Meaning |
+| --- | --- |
+| `healthy` | A recent record shows success. |
+| `failed` | A recent record shows failure, or a required check is not configured. |
+| `unknown` | No reliable information: the latest record cannot establish health, the Hub could not collect, or the producer clock is wrong. |
+| `not_reporting` | The check missed its reporting deadline, including a check that never reported. Also called stale. |
+| `not_configured` | An optional feature is disabled. |
+| `not_applicable` | The check does not apply to this installation. |
+
+Each check uses its own records, and only some of them decide its health:
+
+- Pass checks use `pass_finished` records of one configuration, keyed by
+  `installation_id`, `path` and `config`. A configuration's `skipped` record
+  never replaces another configuration's failure, and the next pass's
+  `pass_started` or `heartbeat` record never replaces a failed pass.
+- Output and connector checks use pass summaries of one processing path. A
+  Hub read-back is a separate verification check.
+- Component checks use `probe` records. When the latest probe is
+  `unreachable`, the Hub assesses the latest `ok` or `failed` probe with the
+  reason as a collection error.
+
+The caller of `derive_health` picks these records and passes the latest one
+that may decide the check, with the check's expectation.
+
+`derive_health` applies these rules in order:
+
+1. A check that does not apply is `not_applicable`.
+2. A disabled optional check is `not_configured`. A disabled required check is
+   `failed`, because a required check without evidence can never appear healthy.
+3. A record with an invalid time, or a time more than five minutes in the
+   future, is `unknown`. So is a check whose latest pass that found no work
+   has a time more than five minutes in the future.
+4. A check is late when its deadline has passed since the latest of its
+   record, the time it became expected (`expected_since`), and the latest pass
+   that found no work (`idle_at`, for connector and output checks). With the
+   expectation's `timezone`, the whole days of the deadline are calendar days
+   on that zone's clocks, so a daylight-saving change moves the deadline with
+   a launcher that starts passes at the same local time every day, or every
+   few days. When the deadline counts from a `pass_finished` record whose
+   `duration_ms` is at most the deadline, those days count from when the pass
+   started, and `derive_health` then adds the pass's duration back as elapsed
+   time, so a pass that runs while the clocks change keeps its schedule. The
+   rest of the deadline, and every deadline shorter than a day, is elapsed
+   time. So is the whole deadline without a `timezone`, or with a zone name
+   that this system's time zone database does not know. A record's own
+   `timezone` field never affects deadlines. A maintenance window pauses a
+   check that is not yet late and restarts its deadline when the window ends;
+   a check that was already late stays late.
+5. With no record yet, a check is `unknown` if the Hub could not collect, if it
+   has no reporting deadline (such as an on-demand installation), or while it
+   is not late: it is waiting for the first record. Once late, it is
+   `not_reporting`. A check with a deadline but no `expected_since` and no
+   pass that found no work has no time to count from, so it is late at once.
+6. A late check with a record is `not_reporting`. The assessment keeps the last
+   status and its time, and names any collection error, but never shows them
+   as healthy.
+7. If the Hub could not collect, a fresh record gives `unknown`.
+8. Otherwise the latest record decides. Success statuses (`succeeded`,
+   `no_work`, `attributed`, `ok`, `acknowledged`, `verified`) are `healthy`.
+   Failure statuses (`failed`, `partial` for a pass, `collection_failed`,
+   `not_sent`, `unavailable`) are `failed`. Every other status, such as
+   `uncertain` delivery, `partial`, `truncated`, `empty` or `rejected`
+   evidence, a `skipped` pass or an `unreachable` probe, is `unknown`.
+   `rejected` evidence is `unknown` whatever its drop reasons.
+
+A pass that finds no work is `healthy`, however often it happens: an
+installation with no new jobs is not broken.
+
+### Expectations
+
+`derive_health(latest, now, expectation)` assesses one check at the time
+`now`, which must be timezone-aware. `latest` is the latest record that may
+decide the check, or `None` before the first one. The caller supplies the
+check's expectation as an `Expectation`:
+
+| Field | Meaning |
+| --- | --- |
+| `applicable` | Whether the check applies to this installation. |
+| `enabled` | Whether the feature that the check covers is enabled. |
+| `required` | Whether the installation owner requires the check. |
+| `deadline_seconds` | The longest time, in seconds, without a record before the check is late, or `None` for no deadline, such as for an on-demand installation. |
+| `timezone` | Optional IANA time zone name of a launcher that starts passes at the same local time every day or every few days. Refer to rule 4. |
+| `expected_since` | Optional time at which the check became expected, as a record timestamp. The deadline counts from it until a newer record arrives. |
+| `maintenance` | Optional maintenance windows that have started, each with `start` and `end` record timestamps, ending after it starts. Refer to rule 4. |
+| `note` | Optional text added to the explanation, such as a maintenance window or a retirement. For a check that does not apply, it is the whole explanation. |
+
+`derive_health` also takes two optional keyword arguments:
+`collection_error`, a short, safe description of why the caller could not
+collect the check's records, and `idle_at`, the time of the latest pass that
+found no work, for a connector or output check that such a pass keeps fresh.
+
+`derive_health` raises `InvalidExpectationError` when `expected_since` is not a
+record timestamp, or a maintenance window is not an object with `start` and
+`end` record timestamps that ends after it starts, whichever rule would
+decide, so those mistakes are reported rather than skipped. An unknown
+`timezone` is not an error: whole days then count as elapsed time, as rule 4
+says. An `idle_at` that is not a record timestamp is ignored.
+
+### Progress
+
+Idle, Stalled, Catching up and Current describe progress, not health. The code
+does not derive them yet. A Hub that does derives them from the same records,
+and shows `unknown` when the records cannot support them:
+
+- Idle: the latest pass is `no_work`.
+- Stalled: a pass has no `pass_finished` record and keeps sending heartbeats,
+  but its `finished` count has not grown for longer than the stall threshold.
+  A heartbeat shows that the process is alive, not that it makes progress.
+- Lost reporting: a pass has no `pass_finished` record and no record of any
+  kind has arrived within the reporting deadline. This is `not_reporting`, not
+  Stalled. A killed pass looks like this.
+- Catching up or Current: needs checkpoints that the launcher verifies, such as
+  the end of the last window it processed completely. Without them, coverage
+  is `unknown`. The windows that passes report are what they were asked to
+  cover: a gap between two windows is not proof that jobs were missed, and
+  windows that meet are not proof that every eligible job was attributed.
+
+### Transitions
+
+These examples assume a configuration that runs every hour, with a two-hour
+reporting deadline, unless they say otherwise.
+
+| Situation | Latest record | Health |
+| --- | --- | --- |
+| The installation became active an hour ago and has not reported yet. | None | `unknown`: waiting for the first record |
+| The installation has never reported, more than two hours after it became active. | None | `not_reporting` |
+| The first pass finishes. | `pass_finished` `succeeded` | `healthy` |
+| No pass finishes for more than two hours. | The same record, now too old | `not_reporting`, last status `succeeded` |
+| The next pass fails. | `pass_finished` `failed` | `failed`, with the reason code |
+| The following pass succeeds. | `pass_finished` `succeeded` | `healthy`; the failed pass stays in history |
+| An on-demand installation is idle for a week. | `pass_finished` `succeeded`, no deadline | `healthy` |
+| The Hub cannot reach the Service. | The latest `ok` probe, with a collection error | `unknown`, last status kept |
+| A Kafka write times out. | `delivery` pass summary `uncertain` | `unknown` |
+| One write to `db` fails and a later write in the same pass succeeds. | `delivery` pass summary `failed` | `failed` |
+| Kafka acknowledges every write but `db` fails one. | One pass summary per output | `healthy` for Kafka, `failed` for `db` |
+| An optional output is disabled. | None | `not_configured` |
+| A required output is not configured. | None | `failed` |
+| A Kubernetes check on a Slurm-only installation. | Any | `not_applicable` |
+| A producer clock runs ten minutes ahead. | A record from the future | `unknown` |
+| Two Blueprint configurations in one installation label their passes `production` and `test`. The `test` pass succeeds while the `production` pass fails. | One `pass_finished` per path | `healthy` for `test`, `failed` for `production` |
+| A planned maintenance window starts while the check is current. | The last pass, from before the window | Not late during the window; a full deadline after it ends |
+| The installation is idle and its passes find no work. | `pass_finished` `no_work` | `healthy`; output and connector checks stay fresh |
+| A daily pass at 03:30 Pacific time has the expectation `timezone` `America/Los_Angeles` and a deadline of one day plus a 10-minute grace period. Clocks go back overnight, so the next pass arrives 25 hours after the previous one. | The previous day's `pass_finished` | `healthy`: the deadline is one calendar day on Pacific clocks plus the grace period. In elapsed time, the check would be `not_reporting` for 50 minutes. |
+
+## Identity and ordering
+
+- `record_id` identifies a record. A producer sets it once, when the record is
+  built, and keeps it when it resends the record, so consumers keep each
+  record once however often it arrives.
+- `producer_id` identifies the producer instance. A restarted producer gets a
+  new one, which shows the restart.
+- `pass_id` belongs to one producer instance. A restarted producer starts a new
+  pass, so `seq` never goes backwards within a pass.
+- `observed_at` comes from the producer's clock, so keep producer clocks
+  synchronized.
+
+The ordering rule below is a proposal pending review, because it relies on
+producer clocks.
+
+A Hub orders the records of one check by their observation time, capped at
+five minutes after the Hub received them, then by `seq`, then by `record_id`.
+While a producer's clock is at most five minutes ahead of the Hub's, a record
+from it that arrives late or is resent never replaces a newer record from the
+same clock. A clock further ahead cannot pin a check's state, because its
+records are ranked by when the Hub received them, and health shows `unknown`
+while the latest record's time is more than five minutes in the future.
+
+Ordering is only as good as producer clocks:
+
+- Records from a clock more than five minutes ahead are ranked by arrival, so
+  a late or resent older record from it can replace a newer one.
+- A record from a clock that runs ahead by less than five minutes can replace
+  a newer record from a correct clock.
+- A producer whose clock runs behind ranks its newer records lower until its
+  clock passes the older ones, for example after a restart on a host whose
+  clock is wrong.
+
+`producer_id` does not change the order.
+
+## Mapping existing Blueprint results
+
+Blueprint's existing results already hold most of these facts. The table below
+is the planned mapping from those results to records; Blueprint does not emit
+records yet.
+
+| Existing Blueprint result | Record |
+| --- | --- |
+| A pass starts, before discovery | `pass_started`, with the requested window, selectors and time zone |
+| At least one context succeeded and none failed; others may have conflicted | `pass_finished` `succeeded` |
+| Some contexts succeeded and others failed | `pass_finished` `partial`, `reason.code` `contexts_failed` |
+| No context succeeded and at least one failed | `pass_finished` `failed`, `reason.code` `contexts_failed` |
+| Every attempted context conflicted | `pass_finished` `failed`, `reason.code` `session_conflict` (a proposal pending review) |
+| Discovery found nothing | `pass_finished` `no_work` |
+| A scheduler run given neither job IDs nor a time window | `pass_finished` `failed`, `stage` `discover`, `reason.code` `not_configured` |
+| The pass raised an error | `pass_finished` `failed`, `reason.code` `exception`, or `missing_file` for a missing file |
+| The run was interrupted with Ctrl-C | `pass_finished` `failed`, `reason.code` `interrupted` |
+| A configuration not run after an earlier one failed | `pass_finished` `skipped`, `reason.code` `earlier_config_failed` |
+| A context whose verdict reached at least one output | `context_finished` `attributed` |
+| A verdict that no output accepted | `context_finished` `failed`, `stage` `output`, `reason.code` `no_output_accepted` |
+| A verdict request that raised | `context_finished` `failed`, `stage` `attribute`, `reason.code` `verdict_failed` or the transport's code |
+| An existing session for the attempt | `context_finished` `conflict` |
+| `ConnectorReport.status` `error` | `evidence` `collection_failed` |
+| `ConnectorReport.status` `partial` (`PartialCollectionError`) | `evidence` `truncated`, `reason.code` `truncated` |
+| A collector that returned no observations | `evidence` `empty` |
+| `IngestionReport.status` `ok`, `partial` | `evidence` `ok`, `partial` |
+| `IngestionReport.status` `error`: no entry was accepted and at least one observation POST failed | `evidence` `not_sent` when every POST failed (`failed` equals `attempted`), otherwise `rejected` |
+| `IngestionReport.status` `empty` with observations sent | `evidence` `rejected` |
+| `IngestionReport` `attempted`, `failed`, `empty`, `accepted`, `dropped` | `counts` `observations`, `observations_failed`, `observations_empty`, `entries_accepted`, `entries_dropped_<reason>` |
+| A write that returned or raised, per output | `delivery` `acknowledged` or `failed`; a Kafka timeout is `uncertain` |
+| Kafka discovery that did not complete | `pass_finished` `failed`, `stage` `discover` |
+| The command's exit code | Consistent with `pass_finished`: a pass that makes the command exit 1 is `failed`. The reverse does not hold: for a scheduler run given neither job IDs nor a time window, the pass is `failed` but the command exits 0, because that is how a configuration is smoke-tested (refer to [Config Checks](CONFIGURATION.md#config-checks)). `--strict` checks evidence after every pass has finished, so it can exit 1 without changing any pass's status. |
+
+## What records contain
+
+`validate_record` enforces the format:
+
+- Only the fields on this page are allowed, for the kinds listed in
+  [Fields by kind](#fields-by-kind). There is no field for log lines,
+  observation entries, verdicts, symptoms, job names, user names or file paths,
+  and `execution` accepts only the identity fields.
+- A reason is a documented code with details from a fixed list, each with a
+  fixed format. No field holds an exception message, so a length limit is never
+  what keeps log text out.
+- No value or field name may contain credential-like text: URLs with user
+  information, `Authorization` headers, bearer and basic tokens,
+  `password=`-style pairs (including names such as `DB_PASSWORD` and JSON
+  keys), common token formats and private keys.
+
+A producer must build each record with `new_record`, which validates it, before
+it buffers, logs or sends the record. `safe_reason` builds a reason from an
+exception without its message: it keeps the exception's class name and an
+operating-system error number. For an error raised by the `requests` library,
+it also keeps the HTTP status and the endpoint reduced to scheme, host and
+port. A producer that uses another HTTP client passes the status itself. It
+leaves out any detail that does not fit its format. `redact_text` is for a
+producer's own logs: it masks credentials and query strings and flattens text
+to one printable line of at most 200 characters. Records never carry its
+output.
+
+Some identifying information can still appear. `reason.details.endpoint` names
+a host and a port. `execution.job_id` is the scheduler's own job ID: a number
+for Slurm, but `namespace/name` for Kueue and KAI, where the name is chosen by
+the user. `selectors.ids` lists job IDs, and `selectors.nodelist` names nodes.
+
+## Example
+
+An evidence connector fails for one workload attempt:
+
+```json
+{
+  "schema_version": "1",
+  "record_id": "0b4f1c3e9a6d4e0f8c2b5a7d1e3f9a04",
+  "kind": "evidence",
+  "installation_id": "example-slurm",
+  "component": "blueprint",
+  "path": "production",
+  "source": "report",
+  "status": "collection_failed",
+  "observed_at": "2026-11-10T08:01:10.250Z",
+  "config": "hourly",
+  "pass_id": "pass-20261110T080000Z-7d1e0c52-3a9f5c21",
+  "seq": 42,
+  "execution": {
+    "context_id": "sluid-aaaa-4242",
+    "scheduler": "slurm",
+    "job_id": "4242",
+    "attempt_id": "sluid-aaaa-4242",
+    "cluster": "cluster-a"
+  },
+  "connector": "log.applog",
+  "evidence_source": "applog",
+  "duration_ms": 1240,
+  "counts": {"observations": 0},
+  "reason": {
+    "code": "http_error",
+    "details": {
+      "error_type": "HTTPError",
+      "http_status": 503,
+      "operation": "collect",
+      "endpoint": "https://logs.example.com"
+    }
+  }
+}
+```
+
+More examples, one or more for every kind, are in
+`blueprint/tests/fixtures/operations/example_records.json`.
+
+## Versioning and compatibility
+
+The format is version `"1"`. A Hub rejects a record whose `schema_version` it
+does not know, rather than guess at its meaning. The rules marked as proposed
+need a maintainer's agreement, because
+[SUPPORT.md](../../SUPPORT.md#interface-compatibility) says that Blueprint
+offers no stable external interfaces.
+
+- Proposed: within a version, fields and values are only added, never removed
+  or redefined. Validators reject unknown fields and values, because that is
+  what keeps free text and secrets out. So upgrade the Hub before Blueprint
+  whenever a field, kind, status, stage, reason code or detail is added.
+- Proposed: a change that removes or redefines a field or value needs a new
+  `schema_version`. A Hub then accepts both versions for as long as a
+  supported Blueprint release sends the old one.
+- `evidence_source` is an open label, so a new evidence source needs no
+  consumer change.
+- No Blueprint release reports records yet, and a release without reporting
+  sends nothing, so the pass, connector and output checks of an installation
+  that runs one are never `healthy`: checks with a reporting deadline become
+  `not_reporting` once it passes, and checks without one, such as on-demand
+  configurations, stay `unknown`.
+- Reporting must stay optional when it is added: Blueprint must never need a
+  Hub to run, and a Blueprint deployment without reporting settings must work
+  as it did before.
+
+Records are plain JSON and do not depend on a transport. A transport that uses
+the [CloudEvents specification](https://github.com/cloudevents/spec) maps them
+as follows: `id` is `record_id`, `source` is
+`/installations/<installation_id>/<component>`, `type` is
+`attribution.operations.<kind>.v1`, `time` is `observed_at`, and `data` is the
+record.
