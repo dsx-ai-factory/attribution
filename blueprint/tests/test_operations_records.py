@@ -375,15 +375,22 @@ def test_a_pass_summary_needs_counts():
     assert validate_record({**summary, "counts": {"acknowledged": 117}}) == []
 
 
-def test_a_reported_delivery_needs_its_pass_and_a_hub_read_back_needs_an_attempt():
+def test_a_reported_delivery_without_its_pass_is_rejected():
     reported = _delivery()
     for key in ("pass_id", "seq"):
         reported.pop(key)
+
+    assert validate_record(reported) == [
+        "field 'pass_id' is required for delivery records",
+        "field 'seq' is required for delivery records",
+    ]
+
+
+def test_a_hub_read_back_without_an_attempt_is_rejected():
     read_back = _delivery(source="probe", status="verified", counts={"checked": 1})
     for key in ("pass_id", "seq", "execution"):
         read_back.pop(key)
 
-    assert "field 'pass_id' is required for delivery records" in validate_record(reported)
     assert validate_record(read_back) == ["field 'execution' is required for delivery records"]
 
 
@@ -441,7 +448,7 @@ def test_a_choice_that_is_not_a_string_is_rejected_with_its_problem(field, probl
     assert validate_record(json.loads(json.dumps(_evidence(**{field: value})))) == problems
 
 
-def test_non_object_records_are_reported():
+def test_a_record_that_is_not_an_object_is_rejected():
     assert validate_record(["not", "a", "record"]) == ["record must be a JSON object"]
 
 
@@ -633,7 +640,7 @@ def test_undocumented_reason_codes_are_rejected(code):
 
 
 @pytest.mark.parametrize("field", ["message", "text", "traceback", "url", "path"])
-def test_a_reason_has_no_free_text_field(field):
+def test_free_text_fields_in_a_reason_and_its_details_are_rejected(field):
     at_top = validate_record(_evidence(status="collection_failed", reason={"code": "exception", field: "boom"}))
     in_details = validate_record(_evidence(status="collection_failed", reason=_reason(**{field: "boom"})))
 
@@ -1113,11 +1120,11 @@ def test_deeply_nested_input_is_reported_not_raised():
         ),
     ],
 )
-def test_values_must_be_plain_json(overrides, problem):
+def test_values_that_are_not_plain_json_are_rejected(overrides, problem):
     assert problem in validate_record(_pass_started(**overrides))
 
 
-def test_a_record_must_be_a_plain_json_object():
+def test_a_mapping_that_is_not_a_dict_is_rejected_as_a_record():
     assert validate_record(MappingProxyType(_evidence())) == ["record must be a JSON object"]
 
 
@@ -1292,7 +1299,7 @@ def test_redact_text_masks_each_credential_form_and_keeps_the_message(raw, redac
         ),
     ],
 )
-def test_redact_text_covers_query_strings_passphrases_and_disguised_names(raw, secret):
+def test_redact_text_removes_secrets_from_query_strings_passphrases_and_disguised_names(raw, secret):
     assert secret not in redact_text(raw)
 
 
@@ -1321,7 +1328,7 @@ def test_redact_text_masks_the_whole_input_that_validation_errors_quote(raw, red
     assert redact_text(raw) == redacted
 
 
-def test_redact_text_bounds_huge_input():
+def test_redact_text_cuts_a_huge_input_to_200_characters_quickly():
     started = time.perf_counter()
     redacted = redact_text("response body: " + "x" * 1_000_000 + " password=" + "hunter2")
 
@@ -1517,13 +1524,17 @@ def test_safe_reason_keeps_the_number_of_a_failed_system_call():
     assert reason["details"] == {"error_type": "ConnectionResetError", "errno": 54}
 
 
-def test_safe_reason_leaves_out_credential_like_details():
+def test_safe_reason_leaves_out_an_endpoint_that_looks_like_a_credential():
     # A Kubernetes Service named "authorization" looks like an Authorization header.
     reason = safe_reason("http_error", _http_error("x", url="http://authorization:8080/v1/check"))
-    token_class = type("ghp_" + "a" * 36, (Exception,), {})
 
     assert reason == {"code": "http_error", "details": {"error_type": "HTTPError", "http_status": 503}}
     assert validate_record(_evidence(status="collection_failed", reason=reason)) == []
+
+
+def test_safe_reason_leaves_out_an_error_type_that_looks_like_a_token():
+    token_class = type("ghp_" + "a" * 36, (Exception,), {})
+
     assert safe_reason("exception", token_class()) == {"code": "exception"}
 
 
@@ -1553,8 +1564,11 @@ def test_safe_reason_builds_the_example_verdict_failure_from_the_service_client_
     assert safe_reason("http_error", error, operation="attribute", http_status=error.status) == example["reason"]
 
 
-def test_safe_reason_without_an_error():
+def test_safe_reason_with_only_a_code_gives_only_the_code():
     assert safe_reason("no_observations") == {"code": "no_observations"}
+
+
+def test_safe_reason_without_an_error_keeps_the_details_it_is_given():
     assert safe_reason("ack_timeout", operation="flush", attempts=2) == {
         "code": "ack_timeout",
         "details": {"operation": "flush", "attempts": 2},
@@ -1572,12 +1586,14 @@ def test_safe_reason_rejects_an_undocumented_code(code):
 
 def test_safe_reason_leaves_out_explicit_details_that_do_not_fit():
     assert safe_reason("http_error", http_status=0, operation="upload", attempts=-1) == {"code": "http_error"}
-    # An explicit status that does not fit does not hide a valid one from the exception.
+    assert safe_reason("timeout", attempts=True) == {"code": "timeout"}
+
+
+def test_an_explicit_status_that_does_not_fit_does_not_hide_the_status_of_the_error():
     assert safe_reason("http_error", _http_error("x", url=None), http_status=700) == {
         "code": "http_error",
         "details": {"error_type": "HTTPError", "http_status": 503},
     }
-    assert validate_record(_evidence(status="collection_failed", reason=safe_reason("timeout", attempts=True))) == []
 
 
 def test_safe_reason_reads_the_endpoint_of_a_request_without_a_response():
@@ -1605,15 +1621,6 @@ def test_importing_the_record_format_does_not_import_requests():
 # Timestamps
 
 
-def test_utc_timestamp_converts_to_utc_and_rejects_naive_times():
-    india = timezone(timedelta(hours=5, minutes=30))
-
-    assert utc_timestamp(datetime(2026, 11, 10, 13, 30, tzinfo=india)) == "2026-11-10T08:00:00.000Z"
-    assert utc_timestamp(datetime(2026, 11, 10, 8, 0, 0, 123456, tzinfo=UTC)) == "2026-11-10T08:00:00.123Z"
-    with pytest.raises(InvalidTimestampError):
-        utc_timestamp(datetime(2026, 11, 10, 8, 0))
-
-
 class NoOffset(tzinfo):
     """A time zone that gives no UTC offset, which leaves a datetime naive."""
 
@@ -1627,6 +1634,30 @@ class NoOffset(tzinfo):
         return "none"
 
 
-def test_utc_timestamp_rejects_a_time_zone_without_a_utc_offset():
+@pytest.mark.parametrize(
+    ("moment", "stamp"),
+    [
+        pytest.param(
+            datetime(2026, 11, 10, 13, 30, tzinfo=timezone(timedelta(hours=5, minutes=30))),
+            "2026-11-10T08:00:00.000Z",
+            id="india-standard-time",
+        ),
+        pytest.param(
+            datetime(2026, 11, 10, 8, 0, 0, 123456, tzinfo=UTC), "2026-11-10T08:00:00.123Z", id="microseconds"
+        ),
+    ],
+)
+def test_utc_timestamp_converts_to_utc_with_millisecond_precision(moment, stamp):
+    assert utc_timestamp(moment) == stamp
+
+
+@pytest.mark.parametrize(
+    "moment",
+    [
+        pytest.param(datetime(2026, 11, 10, 8, 0), id="naive"),
+        pytest.param(datetime(2026, 11, 10, 8, 0, tzinfo=NoOffset()), id="time-zone-without-a-utc-offset"),
+    ],
+)
+def test_utc_timestamp_rejects_a_time_without_a_utc_offset(moment):
     with pytest.raises(InvalidTimestampError):
-        utc_timestamp(datetime(2026, 11, 10, 8, 0, tzinfo=NoOffset()))
+        utc_timestamp(moment)

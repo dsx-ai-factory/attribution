@@ -98,7 +98,7 @@ def _at_time(text: str) -> datetime:
         ),
     ],
 )
-def test_health_decisions(latest, expectation, options, state):
+def test_each_situation_gives_its_documented_health_state(latest, expectation, options, state):
     assert derive_health(latest, NOW, expectation, **options)["state"] == state
 
 
@@ -144,11 +144,14 @@ def test_the_health_by_status_table_covers_every_kind_and_status():
     assert covered == {(kind, status) for kind, statuses in STATUSES_BY_KIND.items() for status in statuses}
 
 
+def test_no_fact_is_both_healthy_and_failed():
+    assert HEALTHY_FACTS & FAILED_FACTS == set()
+
+
 def test_healthy_and_failed_facts_are_valid_record_statuses():
     statuses = {(kind, status) for kind, kind_statuses in STATUSES_BY_KIND.items() for status in kind_statuses}
 
-    assert HEALTHY_FACTS.isdisjoint(FAILED_FACTS)
-    assert HEALTHY_FACTS | FAILED_FACTS <= statuses
+    assert (HEALTHY_FACTS | FAILED_FACTS) - statuses == set()
 
 
 @pytest.mark.parametrize(
@@ -158,7 +161,7 @@ def test_healthy_and_failed_facts_are_valid_record_statuses():
         pytest.param(timedelta(seconds=7200, milliseconds=1), "not_reporting", id="just-past-the-deadline"),
     ],
 )
-def test_deadline_boundary(age, state):
+def test_a_record_is_healthy_up_to_the_deadline_and_not_reporting_just_after_it(age, state):
     assert derive_health(_record("probe", "ok", _at(-age)), NOW, HOURLY)["state"] == state
 
 
@@ -169,7 +172,7 @@ def test_deadline_boundary(age, state):
         pytest.param(timedelta(minutes=5, milliseconds=1), "unknown", id="more-than-five-minutes-ahead"),
     ],
 )
-def test_clock_skew_boundary(ahead, state):
+def test_a_record_up_to_five_minutes_ahead_is_healthy_and_any_further_ahead_is_unknown(ahead, state):
     assert derive_health(_record("probe", "ok", _at(ahead)), NOW, HOURLY)["state"] == state
 
 
@@ -344,7 +347,7 @@ def test_a_record_with_an_invalid_time_is_unknown_and_shows_neither_its_status_n
     }
 
 
-def test_transitions_as_records_arrive_and_stop():
+def test_pass_health_follows_each_new_record_until_its_deadline_passes():
     """Pass health for an hourly configuration across one morning."""
     timeline = [
         ("2026-11-10T00:00:00+00:00", None),
@@ -449,7 +452,7 @@ class _NoOffset(tzinfo):
         pytest.param(datetime(2026, 11, 10, 12, 0, tzinfo=_NoOffset()), id="time-zone-without-an-offset"),
     ],
 )
-def test_now_must_be_timezone_aware(now):
+def test_a_now_without_a_utc_offset_is_rejected(now):
     with pytest.raises(InvalidTimestampError) as raised:
         derive_health(_record("probe", "ok"), now, HOURLY)
 
@@ -478,20 +481,31 @@ def test_waiting_for_the_first_record_names_the_due_time():
     )
 
 
-def test_expected_since_restarts_the_clock_for_an_old_record():
+@pytest.mark.parametrize(
+    ("expectation", "state"),
+    [
+        pytest.param(HOURLY, "not_reporting", id="no-expected-since"),
+        pytest.param({**HOURLY, "expected_since": "2026-11-10T11:00:00.000Z"}, "healthy", id="expected-an-hour-ago"),
+        pytest.param(
+            {**HOURLY, "expected_since": "2026-11-10T09:00:00.000Z"}, "not_reporting", id="expected-three-hours-ago"
+        ),
+    ],
+)
+def test_expected_since_restarts_the_clock_for_an_old_record(expectation, state):
     old = _record("pass_finished", "succeeded", "2026-11-09T12:00:00.000Z")
 
-    assert derive_health(old, NOW, HOURLY)["state"] == "not_reporting"
-    assert derive_health(old, NOW, {**HOURLY, "expected_since": _at(timedelta(hours=-1))})["state"] == "healthy"
-    assert derive_health(old, NOW, {**HOURLY, "expected_since": _at(timedelta(hours=-3))})["state"] == "not_reporting"
+    assert derive_health(old, NOW, expectation)["state"] == state
 
 
-def test_a_note_explains_inapplicable_checks_and_annotates_others():
+def test_a_note_is_the_whole_explanation_of_a_check_that_does_not_apply():
+    assert derive_health(None, NOW, {**HOURLY, "applicable": False, "note": "retired"})["explanation"] == "retired"
+
+
+def test_a_note_is_added_to_the_explanation_of_a_check_that_applies():
     note = "maintenance until 2026-11-10T14:00:00.000Z: cluster upgrade"
 
-    assert derive_health(None, NOW, {**HOURLY, "applicable": False, "note": "retired"})["explanation"] == "retired"
     assert derive_health(_record("probe", "ok"), NOW, {**HOURLY, "note": note})["explanation"] == (
-        f"latest probe is ok; {note}"
+        "latest probe is ok; maintenance until 2026-11-10T14:00:00.000Z: cluster upgrade"
     )
 
 
@@ -603,7 +617,7 @@ def test_a_malformed_expectation_is_rejected_before_any_rule_applies(expectation
     assert str(raised.value) == problem
 
 
-def test_the_shortest_deadline_is_one_second():
+def test_a_record_one_second_old_is_healthy_under_a_one_second_deadline():
     latest = _record("probe", "ok", _at(timedelta(seconds=-1)))
 
     assert derive_health(latest, NOW, {**HOURLY, "deadline_seconds": 1})["state"] == "healthy"
@@ -686,24 +700,46 @@ def test_a_never_reported_check_waits_through_a_window_that_starts_before_it_is_
     }
 
 
-def test_an_idle_pass_keeps_a_check_fresh():
+@pytest.mark.parametrize(
+    ("idle_at", "state"),
+    [
+        pytest.param(None, "not_reporting", id="no-idle-pass"),
+        pytest.param("2026-11-10T11:00:00.000Z", "healthy", id="idle-pass-an-hour-ago"),
+    ],
+)
+def test_an_idle_pass_keeps_a_check_with_an_old_record_fresh(idle_at, state):
     old = _record("delivery", "acknowledged", "2026-11-10T02:00:00.000Z")
 
-    assert derive_health(old, NOW, HOURLY)["state"] == "not_reporting"
-    assert derive_health(old, NOW, HOURLY, idle_at="2026-11-10T11:00:00.000Z")["state"] == "healthy"
+    assert derive_health(old, NOW, HOURLY, idle_at=idle_at)["state"] == state
+
+
+def test_a_check_without_records_names_the_latest_idle_pass():
     assert derive_health(None, NOW, HOURLY, idle_at="2026-11-10T11:00:00.000Z")["explanation"] == (
         "no record yet; the latest pass, at 2026-11-10T11:00:00.000Z, found no work"
     )
 
 
-def test_notes_are_added_to_disabled_and_collection_error_explanations():
-    note = "maintenance until 2026-11-10T14:00:00.000Z: upgrade"
-
-    disabled = derive_health(None, NOW, {**HOURLY, "enabled": False, "required": False, "note": note})
-    collection = derive_health(_record("probe", "ok"), NOW, {**HOURLY, "note": note}, collection_error="timed out")
-
-    assert disabled["explanation"] == f"the optional feature is disabled; {note}"
-    assert collection["explanation"] == f"collection error: timed out; {note}"
+@pytest.mark.parametrize(
+    ("latest", "expectation", "options", "explanation"),
+    [
+        pytest.param(
+            None,
+            {**HOURLY, "enabled": False, "required": False, "note": "upgrade"},
+            {},
+            "the optional feature is disabled; upgrade",
+            id="disabled",
+        ),
+        pytest.param(
+            _record("probe", "ok"),
+            {**HOURLY, "note": "upgrade"},
+            {"collection_error": "timed out"},
+            "collection error: timed out; upgrade",
+            id="collection-error",
+        ),
+    ],
+)
+def test_notes_are_added_to_disabled_and_collection_error_explanations(latest, expectation, options, explanation):
+    assert derive_health(latest, NOW, expectation, **options)["explanation"] == explanation
 
 
 @pytest.mark.parametrize(
