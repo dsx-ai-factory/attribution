@@ -78,6 +78,9 @@ Value formats:
 - Labels (`installation_id`, `path`, `config`, `connector`, `destination`,
   `component_instance`) use letters, digits, `.`, `_` and `-`, start with a
   letter or digit, and have at most 64 characters.
+- `component_version` uses letters, digits, `.`, `+`, `_` and `-`, starts with
+  a letter or digit, and has at most 64 characters, such as `1.2.3` or
+  `1.2.3+build.7`.
 - Identifiers copied from schedulers and producers (`record_id`,
   `producer_id`, `pass_id`, every `execution` field, each of `selectors.ids`
   and `selectors.nodelist`) are printable ASCII without spaces, at most 512
@@ -96,6 +99,8 @@ Value formats:
 - A record is a plain JSON object that holds only objects, arrays, strings,
   numbers, booleans and null. Objects and arrays nest at most four deep,
   counting the record itself.
+
+Every limit in this list is a proposal pending review.
 
 ## Fields by kind
 
