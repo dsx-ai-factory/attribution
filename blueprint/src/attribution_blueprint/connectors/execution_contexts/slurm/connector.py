@@ -593,7 +593,9 @@ class SlurmExecutionContextAdapter:
             self.discovery_incomplete = True
             reasons = ", ".join(f"{count} with {reason}" for reason, count in unreadable.items())
             logger.warning(f"sacct: skipped {unreadable.total()} row(s) that could not be read: {reasons}")
-        return _resolve_nonzero_cancellers(_resolve_cancellers(_assign_attempt_ordinals(_apply_head_row_context(contexts))))
+        return _resolve_nonzero_cancellers(
+            _resolve_cancellers(_assign_attempt_ordinals(_apply_head_row_context(contexts)))
+        )
 
     def _format_sacct_time(self, dt: datetime) -> str:
         """sacct accepts `YYYY-MM-DD[THH:MM[:SS]]` only — no timezone offset.
