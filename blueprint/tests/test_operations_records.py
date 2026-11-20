@@ -22,8 +22,14 @@ from nvidia_attribution_client.exceptions import ServiceException
 from attribution_blueprint.operations import (
     REASON_CODES,
     STATUSES_BY_KIND,
+    Component,
     InvalidRecordError,
     InvalidTimestampError,
+    Kind,
+    Operation,
+    ReasonCode,
+    SignalSource,
+    Stage,
     contains_credential,
     is_timezone,
     new_record,
@@ -226,12 +232,12 @@ def _documented_values(heading: str, field: str | None) -> list[str]:
 @pytest.mark.parametrize(
     ("enum", "heading", "field"),
     [
-        pytest.param(records_module.ReasonCode, "### Reason codes", None, id="reason-codes"),
-        pytest.param(records_module.Operation, "### Reason details", "operation", id="operations"),
-        pytest.param(records_module.Component, "## Record fields", "component", id="components"),
-        pytest.param(records_module.Kind, "## Record kinds", None, id="kinds"),
-        pytest.param(records_module.SignalSource, "## Record fields", "source", id="signal-sources"),
-        pytest.param(records_module.Stage, "## Record fields", "stage", id="stages"),
+        pytest.param(ReasonCode, "### Reason codes", None, id="reason-codes"),
+        pytest.param(Operation, "### Reason details", "operation", id="operations"),
+        pytest.param(Component, "## Record fields", "component", id="components"),
+        pytest.param(Kind, "## Record kinds", None, id="kinds"),
+        pytest.param(SignalSource, "## Record fields", "source", id="signal-sources"),
+        pytest.param(Stage, "## Record fields", "stage", id="stages"),
     ],
 )
 def test_reference_page_documents_exactly_the_values_of_each_enum_in_order(enum, heading, field):
@@ -251,26 +257,26 @@ def test_reference_page_documents_exactly_the_values_of_each_enum_in_order(enum,
     ],
 )
 def test_each_table_of_kinds_names_exactly_the_kinds_of_the_kind_type(table):
-    assert set(table) == set(records_module.Kind)
+    assert set(table) == set(Kind)
 
 
 def test_the_kinds_allow_exactly_the_signal_sources_of_the_signal_source_type():
     allowed = set().union(*records_module.SOURCES_BY_KIND.values())
 
-    assert allowed == set(records_module.SignalSource)
+    assert allowed == set(SignalSource)
 
 
 def test_a_record_built_from_enum_members_dumps_their_values():
     record = new_record(
-        records_module.Kind.PASS_FINISHED,
+        Kind.PASS_FINISHED,
         installation_id="example-slurm",
-        component=records_module.Component.BLUEPRINT,
+        component=Component.BLUEPRINT,
         status="failed",
         observed_at="2026-11-10T09:00:00.000Z",
         pass_id="pass-1",
         seq=5,
-        stage=records_module.Stage.ATTRIBUTE,
-        reason=safe_reason(records_module.ReasonCode.CONTEXTS_FAILED, operation=records_module.Operation.ATTRIBUTE),
+        stage=Stage.ATTRIBUTE,
+        reason=safe_reason(ReasonCode.CONTEXTS_FAILED, operation=Operation.ATTRIBUTE),
     )
     del record["record_id"]  # new for every record
 
@@ -284,11 +290,11 @@ def test_a_record_built_from_enum_members_dumps_their_values():
 def test_a_problem_names_an_enum_member_by_its_value():
     with pytest.raises(InvalidRecordError) as raised:
         new_record(
-            records_module.Kind.EVIDENCE,
+            Kind.EVIDENCE,
             installation_id="example-slurm",
-            component=records_module.Component.BLUEPRINT,
+            component=Component.BLUEPRINT,
             status="ok",
-            source=records_module.SignalSource.PROBE,
+            source=SignalSource.PROBE,
             pass_id="p",
             seq=1,
             connector="log.applog",

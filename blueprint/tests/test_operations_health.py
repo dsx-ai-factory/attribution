@@ -17,12 +17,13 @@ from attribution_blueprint.operations import (
     HealthState,
     InvalidExpectationError,
     InvalidTimestampError,
+    Kind,
+    ReasonCode,
     Window,
     derive_health,
     utc_timestamp,
 )
 from attribution_blueprint.operations.health import FAILED_FACTS, HEALTHY_FACTS
-from attribution_blueprint.operations.records import Kind, ReasonCode
 
 from .test_operations_records import CaseInsensitive, OwnEquality, PlainEquality
 
