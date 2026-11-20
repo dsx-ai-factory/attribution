@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Literal, NotRequired, TypedDict, get_args
+from typing import Literal, NotRequired, TypedDict, cast, get_args
 from zoneinfo import ZoneInfo
 
 from attribution_blueprint.operations.records import (
@@ -512,13 +512,11 @@ def _assess(state: HealthState, explanation: str, latest: Mapping[str, object] |
     """An assessment that shows the status and time of ``latest``.
 
     ``latest`` is None, or a record that rule 3 can read and whose time is
-    valid, so the values it shows are documented.
+    valid, so its status and time are documented strings.
     """
-    status = None if latest is None else latest.get("status")
-    observed_at = None if latest is None else latest.get("observed_at")
     return {
         "state": state,
         "explanation": explanation,
-        "last_status": status if isinstance(status, str) else None,
-        "last_observed_at": observed_at if isinstance(observed_at, str) else None,
+        "last_status": None if latest is None else cast(str, latest["status"]),
+        "last_observed_at": None if latest is None else cast(str, latest["observed_at"]),
     }
