@@ -220,13 +220,14 @@ class _HealthRules:
         reference = self._reference_time(idle)
         due = self._due_time(reference)
         late = self._expectation["deadline_seconds"] is not None and (due is None or self._now > due)
-        if self._latest is None:
+        latest = self._latest
+        if latest is None:
             return self._assess_without_record(late=late, due=due, idle=idle, reference=reference)
         if (assessment := self._assess_late(late=late)) is not None:
             return assessment
         if (assessment := self._assess_collection_error()) is not None:
             return assessment
-        return self._assess_latest_fact()
+        return self._assess_latest_fact(latest)
 
     def _assess_applicability(self) -> Assessment | None:
         """Apply rules 1 and 2: assess a check that does not apply, or is disabled, from its expectation alone."""
@@ -324,13 +325,12 @@ class _HealthRules:
             return None
         return _assess(HealthState.UNKNOWN, self._noted(_collection_note(self._collection_error)), self._latest)
 
-    def _assess_latest_fact(self) -> Assessment:
-        """Apply rule 8: decide from the kind and status of the latest record.
+    def _assess_latest_fact(self, latest: Mapping[str, object]) -> Assessment:
+        """Apply rule 8: decide from the kind and status of ``latest``, the latest record.
 
         A failure or an unreachable probe names its reason code. Rule 3 has read
         the record, so its kind, status and reason code are documented values.
         """
-        latest = self._latest
         fact = (latest.get("kind"), latest.get("status"))
         code = _reason_code(latest)
         detail = "" if code is None else f" ({code})"
