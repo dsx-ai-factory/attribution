@@ -924,6 +924,23 @@ def test_selectors_outside_their_format_are_rejected(selectors, problems):
 SYNTHETIC_PASSWORD = "Hunter2" + "Zq9"
 # The body of a synthetic API key: mixed case with digits, as real keys are.
 SYNTHETIC_KEY = "AbCdEf" + "123456" + "GhIjKl" + "789012"
+# URL passwords that hold an unencoded /, ? or #, which ends the authority. Masking stops there, so only detection,
+# which reads on to the @, finds the rest of the password.
+PASSWORDS_PAST_THE_AUTHORITY = [
+    pytest.param(
+        "GET https://svc:ab/" + SYNTHETIC_PASSWORD + "@logs.example.com/api failed", id="url-password-with-a-slash"
+    ),
+    pytest.param(
+        "GET https://svc:ab?" + SYNTHETIC_PASSWORD + "@logs.example.com/api failed",
+        id="url-password-with-a-question-mark",
+    ),
+    pytest.param(
+        "GET https://svc:ab#" + SYNTHETIC_PASSWORD + "@logs.example.com/api failed", id="url-password-with-a-hash"
+    ),
+    pytest.param(
+        "postgres://svc:p/" + SYNTHETIC_PASSWORD + "@db.example.com:5432/x", id="database-url-password-with-a-slash"
+    ),
+]
 LEAKED_TEXT = [
     pytest.param("login failed: password=" + "hunter2xyz", id="password-pair"),
     # Values that start with asterisks but are not *** masks.
@@ -988,6 +1005,7 @@ LEAKED_TEXT = [
         "GET https://svc:P@" + SYNTHETIC_PASSWORD + "@logs.example.com/api failed", id="url-password-with-an-at"
     ),
     pytest.param("redis://:ab@" + SYNTHETIC_PASSWORD + "@cache.example.com:6379/0", id="redis-password-with-an-at"),
+    *PASSWORDS_PAST_THE_AUTHORITY,
     pytest.param("Driver={ODBC Driver 18};Pwd={ab;" + SYNTHETIC_PASSWORD + "};", id="brace-quoted-password"),
     pytest.param("login failed: password=ab," + SYNTHETIC_PASSWORD, id="unquoted-password-with-a-comma"),
     pytest.param("login failed: password=ab&" + SYNTHETIC_PASSWORD, id="unquoted-password-with-an-ampersand"),
@@ -1374,6 +1392,11 @@ def test_redact_text_masks_each_credential_form_and_keeps_the_message(raw, redac
     assert redact_text(raw) == redacted
 
 
+@pytest.mark.parametrize("text", PASSWORDS_PAST_THE_AUTHORITY)
+def test_redact_text_removes_a_message_whose_url_password_runs_past_the_authority(text):
+    assert redact_text(text) == "[message removed: it may contain a credential]"
+
+
 @pytest.mark.parametrize(
     ("raw", "secret"),
     [
@@ -1512,8 +1535,9 @@ def test_a_mask_cut_by_truncation_does_not_remove_the_message(prefix):
     [
         ("login failed: password='" + "Synthetic123" + "'. retrying", "login failed: password=***. retrying"),
         ('auth failed: token="' + "Synthetic123" + '": expired', "auth failed: token=***: expired"),
+        ("login failed: password='" + "Synthetic123" + "'& retrying", "login failed: password=***& retrying"),
     ],
-    ids=["period", "colon"],
+    ids=["period", "colon", "ampersand"],
 )
 def test_a_quoted_secret_before_punctuation_is_masked_without_removing_the_message(raw, redacted):
     assert redact_text(raw) == redacted
