@@ -699,7 +699,7 @@ def validate_record(record: object) -> list[str]:
     kind = record.get("kind")
     if not isinstance(kind, str) or kind not in STATUSES_BY_KIND:
         return [_KIND_PROBLEM]
-    return _RecordValidator(record, kind).problems()
+    return _RecordValidator(record, kind).check()
 
 
 class _RecordValidator:
@@ -711,8 +711,12 @@ class _RecordValidator:
         self._kind = kind
         self._problems: list[str] = []
 
-    def problems(self) -> list[str]:
-        """Run every check in order, and return the problems that they found."""
+    def check(self) -> list[str]:
+        """Run every check in order, and return the problems that they found.
+
+        Each check adds its problems to the validator's list, so a validator
+        is for one call of ``check``, as ``validate_record`` makes it.
+        """
         self._check_fields()
         self._check_formats()
         self._check_objects()
@@ -801,7 +805,7 @@ class _RecordValidator:
         if key in record and (not isinstance(record[key], str) or pattern.fullmatch(record[key]) is None):
             self._problems.append(f"{key} must match {pattern.pattern}")
 
-    def _check_execution(self, execution: Any) -> None:
+    def _check_execution(self, execution: object) -> None:
         if not isinstance(execution, Mapping):
             self._problems.append("execution must be an object")
             return
@@ -817,7 +821,7 @@ class _RecordValidator:
                     f"execution.{key} must be printable ASCII without spaces, at most {MAX_STRING} characters"
                 )
 
-    def _check_window(self, window: Any) -> None:
+    def _check_window(self, window: object) -> None:
         if not isinstance(window, Mapping) or set(window) != _WINDOW_FIELDS:
             self._problems.append("window must be an object with exactly start and end")
             return
@@ -826,7 +830,7 @@ class _RecordValidator:
         elif window["start"] > window["end"]:
             self._problems.append("window.start must not be after window.end")
 
-    def _check_counts(self, counts: Any, where: str, key_pattern: re.Pattern[str] | None) -> None:
+    def _check_counts(self, counts: object, where: str, key_pattern: re.Pattern[str] | None) -> None:
         if not isinstance(counts, Mapping) or len(counts) > _MAX_COUNTS:
             self._problems.append(f"{where} must be an object with at most {_MAX_COUNTS} entries")
             return
@@ -841,7 +845,7 @@ class _RecordValidator:
             elif not _is_count(value):
                 self._problems.append(f"{where}.{_location_name(key)} must be an integer from 0 to {MAX_INTEGER}")
 
-    def _check_reason(self, reason: Any) -> None:
+    def _check_reason(self, reason: object) -> None:
         if not isinstance(reason, Mapping):
             self._problems.append("reason must be an object")
             return
@@ -862,7 +866,7 @@ class _RecordValidator:
             if key in details and not valid(details[key]):
                 self._problems.append(f"reason.details.{key} must be {expected}")
 
-    def _check_selectors(self, selectors: Any) -> None:
+    def _check_selectors(self, selectors: object) -> None:
         if not isinstance(selectors, Mapping) or not selectors:
             self._problems.append("selectors must be an object with ids, nodelist or both")
             return
@@ -928,16 +932,16 @@ def _shown(key: object) -> str:
     return _REDACTED_NAME
 
 
-def _location_name(key: Any) -> str:
+def _location_name(key: object) -> str:
     """Return ``key`` for the location that a problem names, or a placeholder if it is not safe to quote."""
     return key if isinstance(key, str) and _shown(key) != _REDACTED_NAME else _REDACTED_NAME_IN_LOCATION
 
 
-def _is_count(value: Any) -> bool:
+def _is_count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_INTEGER
 
 
-def _is_timestamp(value: Any) -> bool:
+def _is_timestamp(value: object) -> bool:
     try:
         parse_timestamp(value)
     except InvalidTimestampError:
@@ -973,7 +977,7 @@ def _endpoint_of(error: requests.RequestException) -> str | None:
     return None
 
 
-def _is_zone_name(value: Any) -> bool:
+def _is_zone_name(value: object) -> bool:
     return isinstance(value, str) and len(value) <= _MAX_ZONE_NAME and _TIMEZONE.fullmatch(value) is not None
 
 
