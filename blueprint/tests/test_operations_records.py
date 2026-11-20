@@ -1432,6 +1432,13 @@ class UnhashableName(str):
     __hash__ = None
 
 
+class OwnHash(str):
+    """A name that keeps the equality of str but hashes the name its own way."""
+
+    def __hash__(self):
+        return 1
+
+
 class PairMapping(Mapping):
     """A mapping that is not a dict. It keeps its items as pairs, so its names need no hash."""
 
@@ -1451,11 +1458,21 @@ class PairMapping(Mapping):
         return len(self._items)
 
 
-def test_a_stage_ms_mapping_with_a_name_that_cannot_be_hashed_is_reported_not_raised():
-    stage_ms = PairMapping((UnhashableName("collect"), 5))
+@pytest.mark.parametrize(
+    ("stage_ms", "problems"),
+    [
+        pytest.param(
+            PairMapping((UnhashableName("collect"), 5)),
+            ["stage_ms is not a JSON value"],
+            id="mapping-with-a-name-that-cannot-be-hashed",
+        ),
+        pytest.param({OwnHash("collect"): 5}, [], id="name-with-a-hash-of-its-own"),
+    ],
+)
+def test_a_stage_ms_name_is_compared_with_each_stage_rather_than_hashed(stage_ms, problems):
     finished = _pass_started(kind="pass_finished", status="succeeded", stage_ms=stage_ms)
 
-    assert validate_record(finished) == ["stage_ms is not a JSON value"]
+    assert validate_record(finished) == problems
 
 
 def test_a_credential_in_a_field_name_is_not_repeated_in_problems():
