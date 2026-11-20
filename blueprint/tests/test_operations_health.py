@@ -15,6 +15,7 @@ from attribution_blueprint.operations import (
     Expectation,
     InvalidExpectationError,
     InvalidTimestampError,
+    Window,
     derive_health,
     utc_timestamp,
 )
@@ -631,7 +632,7 @@ def test_an_idle_pass_time_that_is_not_a_timestamp_is_ignored():
 
 # Maintenance windows: the check below is due two hours after its last record.
 
-WINDOW = [{"start": "2026-11-10T08:00:00.000Z", "end": "2026-11-10T10:00:00.000Z"}]
+WINDOW: list[Window] = [{"start": "2026-11-10T08:00:00.000Z", "end": "2026-11-10T10:00:00.000Z"}]
 
 
 @pytest.mark.parametrize(

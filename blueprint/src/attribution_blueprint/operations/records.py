@@ -27,7 +27,7 @@ import ssl
 import sys
 import unicodedata
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, TypeGuard, cast, get_args
 from urllib.parse import unquote, urlsplit
@@ -134,7 +134,7 @@ class ExecutionIdentity(TypedDict):
 
 
 class Window(TypedDict):
-    """Discovery time window a pass covered."""
+    """A span of time between two record timestamps: the discovery window of a pass, or a maintenance window."""
 
     start: str
     end: str
@@ -210,9 +210,10 @@ class OperationsError(BlueprintComponentError):
 class InvalidRecordError(OperationsError):
     """Raised by ``new_record`` when the record breaks the format, and by ``safe_reason`` for an undocumented code."""
 
-    def __init__(self, problems: list[str]):
-        super().__init__("; ".join(problems))
-        self.problems = problems
+    def __init__(self, problems: Sequence[str]) -> None:
+        """Keep each problem as ``problems``, and join them into the message."""
+        self.problems = list(problems)
+        super().__init__("; ".join(self.problems))
 
     def __reduce__(self):
         """Rebuild from the problems rather than the joined message."""

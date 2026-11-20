@@ -48,6 +48,7 @@ HealthState = Literal["healthy", "failed", "unknown", "not_reporting", "not_conf
 HEALTH_STATES: tuple[HealthState, ...] = get_args(HealthState)
 CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
 _DAY_SECONDS = 24 * 3600
+_MS_PER_SECOND = 10**3
 # The flags of an Expectation, each True or False.
 _FLAGS = ("applicable", "enabled", "required")
 
@@ -394,7 +395,7 @@ def _pass_start(latest: Mapping[str, object] | None, finished: datetime, deadlin
     if latest is None or latest.get("kind") != "pass_finished":
         return None
     duration = latest.get("duration_ms")
-    if isinstance(duration, bool) or not isinstance(duration, int) or not 0 <= duration <= deadline * 1000:
+    if isinstance(duration, bool) or not isinstance(duration, int) or not 0 <= duration <= deadline * _MS_PER_SECOND:
         return None
     try:
         return finished - timedelta(milliseconds=duration)
