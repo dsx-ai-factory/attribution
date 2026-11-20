@@ -1079,6 +1079,8 @@ ORDINARY_TEXT = [
     "--password-file /run/secrets/db",
     "--max-tokens 4096",
     "GET /files/a%2Fb%20c.txt",
+    # A query string without = is not masked.
+    "see /docs/faq?print#setup",
     # Kubernetes and cluster names, which are lowercase, that start like a key, and a name with no digit.
     "ml-team/sk-learn-hyperparam-search-v2",
     # 32 hexadecimal digits that do not end the name.
@@ -1308,6 +1310,11 @@ def test_redact_text_keeps_ordinary_messages(text):
             "GET /select/logsql/query?query=x&sig=" + SYNTHETIC_PASSWORD + " failed",
             "GET /select/logsql/query?*** failed",
             id="query-string",
+        ),
+        pytest.param(
+            "GET https://dl.example.com/get?" + SYNTHETIC_PASSWORD + "?x=1 failed",
+            "GET https://dl.example.com/get?*** failed",
+            id="query-string-whose-first-part-has-no-equals-sign",
         ),
         pytest.param(
             "redirect to https://app.example.com/cb#state=" + SYNTHETIC_PASSWORD + " done",

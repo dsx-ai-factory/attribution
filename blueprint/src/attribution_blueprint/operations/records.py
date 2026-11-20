@@ -450,8 +450,9 @@ _REDACTIONS = (
     (re.compile("(" + _SCHEME + ")" + _URL_USERINFO), r"\1" + _MASK + "@"),
     (re.compile(_SCHEMELESS_USERINFO), r"\1" + _MASK + "@"),
     (re.compile(_SCHEMELESS_USERINFO_ANY_USER), _MASK + "@"),
-    # A query string. Its scan for = stops at the next ?, where the next scan starts.
-    (re.compile(r"\?[^\s#?]*=[^\s#]*"), "?" + _MASK),
+    # A query string, from the first ? of a word to the word's end or a #, when it holds an =. The pattern starts only
+    # at the beginning of a word, so each word is read once.
+    (re.compile(r"(?<!\S)([^\s?#]*+\?)(?=[^\s#=]*+=)[^\s#]*+"), r"\1" + _MASK),
     (re.compile(r"#[^\s#]*=[^\s#]*"), "#" + _MASK),
     (re.compile(r"(?i)(" + _AUTH_HEADER + r")" + _SEPARATOR + r"[^\r\n]*"), r"\1: " + _MASK),
     (re.compile(r"(?i)\b(bearer|basic)\s+" + _AUTH_TOKEN), r"\1 " + _MASK),
@@ -520,7 +521,9 @@ def redact_text(text: str) -> str:
     recognized before a dotted host name, an IPv4 address, ``localhost`` or a
     ``host:port``, not before a bare single-label host or an IPv6 address. A
     password that holds : or @ is recognized only after a user name that
-    starts with a letter.
+    starts with a letter. A query string is masked from the first ? of a word
+    to the word's end or a #, if it holds an =. A JSON web token is recognized
+    only where no letter, digit, - or _ comes right before it.
     """
     text = " ".join(_mask(_normalize(_cut(text))).split())
     if len(text) > MAX_REDACTED_TEXT:
