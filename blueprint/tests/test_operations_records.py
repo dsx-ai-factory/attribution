@@ -298,6 +298,125 @@ def test_a_problem_names_an_enum_member_by_its_value():
     assert raised.value.problems == ["source must be one of ['report'] for evidence records"]
 
 
+# A str subclass may define its own equality. Validation compares a record's values only with plain strings, so it
+# gives such a value the result of that equality against the documented values, as before the value sets were enums.
+
+
+class OwnEquality(str):
+    """A value that equals only itself, so it is no documented value, whatever its text."""
+
+    __hash__ = str.__hash__
+
+    def __eq__(self, other):
+        return self is other
+
+    def __ne__(self, other):
+        return self is not other
+
+
+class PlainEquality(str):
+    """A value that equals a plain str with the same text, but not an enum member."""
+
+    __hash__ = str.__hash__
+
+    def __eq__(self, other):
+        return type(other) is str and str.__eq__(self, other)
+
+    def __ne__(self, other):
+        return not self == other
+
+
+class CaseInsensitive(str):
+    """A value that equals a str with the same text in any case."""
+
+    def __hash__(self):
+        return hash(self.lower())
+
+    def __eq__(self, other):
+        return isinstance(other, str) and self.lower() == other.lower()
+
+    def __ne__(self, other):
+        return not self == other
+
+
+@pytest.mark.parametrize(
+    ("record", "problems"),
+    [
+        pytest.param(_evidence(kind=OwnEquality("evidence")), [UNKNOWN_KIND_PROBLEM], id="kind"),
+        pytest.param(
+            _evidence(component=OwnEquality("blueprint")),
+            ["component must be one of ['attribution_service', 'blueprint', 'hub', 'kubernetes_daemon']"],
+            id="component",
+        ),
+        pytest.param(
+            _evidence(source=OwnEquality("report")),
+            ["source must be one of ['report'] for evidence records"],
+            id="source",
+        ),
+        pytest.param(
+            _pass_started(kind="pass_finished", status="succeeded", stage=OwnEquality("collect")),
+            ["stage must be one of ['attribute', 'collect', 'discover', 'output']"],
+            id="stage",
+        ),
+        pytest.param(
+            _pass_started(kind="pass_finished", status="succeeded", stage_ms={OwnEquality("collect"): 5}),
+            ["stage_ms has an invalid name 'collect'"],
+            id="stage-ms-name",
+        ),
+        pytest.param(
+            _evidence(status="collection_failed", reason=_reason(OwnEquality("timeout"))),
+            ["reason.code must be one of the documented reason codes"],
+            id="reason-code",
+        ),
+        pytest.param(
+            _evidence(status="collection_failed", reason=_reason(operation=OwnEquality("collect"))),
+            [
+                "reason.details.operation must be one of ['attribute', 'close', 'collect', 'discover', 'flush', "
+                "'ingest', 'probe', 'read_back', 'report', 'write']"
+            ],
+            id="operation",
+        ),
+    ],
+)
+def test_a_value_that_equals_only_itself_is_not_a_documented_value(record, problems):
+    assert validate_record(record) == problems
+
+
+def test_a_delivery_whose_kind_equals_only_a_plain_string_still_belongs_to_a_pass():
+    delivery = _delivery(kind=PlainEquality("delivery"))
+    del delivery["pass_id"], delivery["seq"]
+
+    assert validate_record(delivery) == [
+        "field 'pass_id' is required for delivery records",
+        "field 'seq' is required for delivery records",
+    ]
+
+
+def test_a_read_back_whose_source_equals_only_a_plain_string_still_names_its_attempt():
+    read_back = _delivery(source=PlainEquality("probe"))
+    del read_back["execution"]
+
+    assert validate_record(read_back) == ["field 'execution' is required for delivery records"]
+
+
+def test_a_kind_that_equals_evidence_in_any_case_is_checked_as_a_pass_summary():
+    summary = _evidence(kind=CaseInsensitive("EVIDENCE"))
+    del summary["execution"]
+
+    assert validate_record(summary) == ["field 'counts' is required for EVIDENCE records"]
+
+
+def test_safe_reason_rejects_a_code_that_equals_only_itself():
+    with pytest.raises(InvalidRecordError) as raised:
+        safe_reason(OwnEquality("timeout"))
+
+    assert raised.value.problems == ["reason.code must be one of the documented reason codes"]
+
+
+def test_safe_reason_leaves_out_an_operation_that_equals_only_itself():
+    assert safe_reason("timeout", operation=OwnEquality("collect")) == {"code": "timeout"}
+
+
 # Building records
 
 

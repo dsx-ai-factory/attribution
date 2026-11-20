@@ -24,6 +24,8 @@ from attribution_blueprint.operations import (
 from attribution_blueprint.operations.health import FAILED_FACTS, HEALTHY_FACTS
 from attribution_blueprint.operations.records import Kind, ReasonCode
 
+from .test_operations_records import CaseInsensitive, OwnEquality, PlainEquality
+
 NOW = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
 HOURLY = {"applicable": True, "enabled": True, "required": True, "deadline_seconds": 7200}
 ON_DEMAND = {**HOURLY, "deadline_seconds": None}
@@ -220,6 +222,40 @@ def test_a_record_built_from_enum_members_is_assessed_by_their_values():
     }
 
 
+# A str subclass may define its own equality. The rules compare a record's values only with plain strings, so such a
+# value gets the result of that equality against the documented values, as before the value sets were enums. The
+# subclasses are those of the record tests.
+
+
+def test_a_probe_whose_kind_equals_only_a_plain_string_could_not_reach_the_component():
+    latest = _record(PlainEquality("probe"), "unreachable")
+
+    assert derive_health(latest, NOW, HOURLY) == {
+        "state": "unknown",
+        "explanation": "the Hub could not reach the component",
+        "last_status": "unreachable",
+        "last_observed_at": "2026-11-10T11:30:00.000Z",
+    }
+
+
+def test_a_pass_whose_kind_equals_only_a_plain_string_counts_calendar_days_from_its_start():
+    latest = _record(PlainEquality("pass_finished"), "succeeded", "2026-03-07T11:30:00.000Z", duration_ms=3_600_000)
+    daily = {**HOURLY, "deadline_seconds": 87000, "timezone": "America/Los_Angeles"}
+
+    assert derive_health(latest, datetime(2026, 3, 8, 11, 29, tzinfo=UTC), daily)["state"] == "healthy"
+
+
+def test_a_kind_that_equals_pass_finished_in_any_case_is_assessed_as_a_pass():
+    latest = _record(CaseInsensitive("PASS_FINISHED"), "succeeded")
+
+    assert derive_health(latest, NOW, HOURLY) == {
+        "state": "healthy",
+        "explanation": "latest PASS_FINISHED is succeeded",
+        "last_status": "succeeded",
+        "last_observed_at": "2026-11-10T11:30:00.000Z",
+    }
+
+
 def test_reference_page_expectation_fields_match_the_code():
     section = REFERENCE.read_text().split("### Expectations", 1)[1].split("\n#", 1)[0]
 
@@ -342,6 +378,16 @@ CREDENTIAL_LIKE = "password=" + "hunter2xyz"
             _record("pass_finished", "failed", reason={"code": ["contexts_failed"]}),
             "the record's reason code is not a documented reason code",
             id="reason-code-as-a-list",
+        ),
+        pytest.param(
+            _record(OwnEquality("pass_finished"), "succeeded"),
+            "the record's kind is not a documented kind",
+            id="kind-that-equals-only-itself",
+        ),
+        pytest.param(
+            _record("pass_finished", "failed", reason={"code": OwnEquality("contexts_failed")}),
+            "the record's reason code is not a documented reason code",
+            id="reason-code-that-equals-only-itself",
         ),
     ],
 )

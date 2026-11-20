@@ -34,7 +34,7 @@ from typing import NotRequired, TypedDict, cast
 from zoneinfo import ZoneInfo
 
 from attribution_blueprint.operations.records import (
-    REASON_CODES,
+    _REASON_CODE_VALUES,
     SCHEMA_VERSION,
     STATUSES_BY_KIND,
     InvalidTimestampError,
@@ -66,30 +66,35 @@ _MS_PER_SECOND = 10**3
 # The flags of an Expectation, each True or False.
 _FLAGS = ("applicable", "enabled", "required")
 
-# (kind, status) facts that establish health. Every other fact is indeterminate.
-HEALTHY_FACTS: frozenset[tuple[Kind, str]] = frozenset(
+# (kind, status) facts that establish health. Every other fact is indeterminate. Like the tables of the record format,
+# the facts and the values below hold plain strings, so the rules compare a record's values only with plain strings;
+# see records.STATUSES_BY_KIND.
+HEALTHY_FACTS: frozenset[tuple[str, str]] = frozenset(
     {
-        (Kind.PASS_FINISHED, "succeeded"),
-        (Kind.PASS_FINISHED, "no_work"),
-        (Kind.CONTEXT_FINISHED, "attributed"),
-        (Kind.EVIDENCE, "ok"),
-        (Kind.DELIVERY, "acknowledged"),
-        (Kind.DELIVERY, "verified"),
-        (Kind.PROBE, "ok"),
+        (Kind.PASS_FINISHED.value, "succeeded"),
+        (Kind.PASS_FINISHED.value, "no_work"),
+        (Kind.CONTEXT_FINISHED.value, "attributed"),
+        (Kind.EVIDENCE.value, "ok"),
+        (Kind.DELIVERY.value, "acknowledged"),
+        (Kind.DELIVERY.value, "verified"),
+        (Kind.PROBE.value, "ok"),
     }
 )
-FAILED_FACTS: frozenset[tuple[Kind, str]] = frozenset(
+FAILED_FACTS: frozenset[tuple[str, str]] = frozenset(
     {
-        (Kind.PASS_FINISHED, "failed"),
-        (Kind.PASS_FINISHED, "partial"),
-        (Kind.CONTEXT_FINISHED, "failed"),
-        (Kind.EVIDENCE, "collection_failed"),
-        (Kind.EVIDENCE, "not_sent"),
-        (Kind.EVIDENCE, "unavailable"),
-        (Kind.DELIVERY, "failed"),
-        (Kind.PROBE, "failed"),
+        (Kind.PASS_FINISHED.value, "failed"),
+        (Kind.PASS_FINISHED.value, "partial"),
+        (Kind.CONTEXT_FINISHED.value, "failed"),
+        (Kind.EVIDENCE.value, "collection_failed"),
+        (Kind.EVIDENCE.value, "not_sent"),
+        (Kind.EVIDENCE.value, "unavailable"),
+        (Kind.DELIVERY.value, "failed"),
+        (Kind.PROBE.value, "failed"),
     }
 )
+# The fact of a probe that could not reach the component, and the kind of record that gives a pass's duration.
+_UNREACHABLE_PROBE = (Kind.PROBE.value, "unreachable")
+_PASS_FINISHED_KIND = Kind.PASS_FINISHED.value
 
 
 class Expectation(TypedDict):
@@ -338,7 +343,7 @@ class _HealthRules:
             return _assess(HealthState.HEALTHY, self._noted(f"latest {fact[0]} is {fact[1]}"), latest)
         if fact in FAILED_FACTS:
             return _assess(HealthState.FAILED, self._noted(f"latest {fact[0]} is {fact[1]}{detail}"), latest)
-        if fact == (Kind.PROBE, "unreachable"):
+        if fact == _UNREACHABLE_PROBE:
             return _assess(HealthState.UNKNOWN, self._noted(f"the Hub could not reach the component{detail}"), latest)
         explanation = f"latest {fact[0]} status {fact[1]} does not establish health"
         return _assess(HealthState.UNKNOWN, self._noted(explanation), latest)
@@ -420,7 +425,7 @@ def _pass_start(latest: Mapping[str, object] | None, finished: datetime, deadlin
     A start before the first time the calendar can represent is also None, so
     the deadline counts from the finish.
     """
-    if latest is None or latest.get("kind") != Kind.PASS_FINISHED:
+    if latest is None or latest.get("kind") != _PASS_FINISHED_KIND:
         return None
     duration = latest.get("duration_ms")
     if isinstance(duration, bool) or not isinstance(duration, int) or not 0 <= duration <= deadline * _MS_PER_SECOND:
@@ -445,7 +450,7 @@ def _format_problem(latest: Mapping[str, object]) -> str | None:
     if not isinstance(status, str) or status not in STATUSES_BY_KIND[kind]:
         return "the record's status is not a documented status of its kind"
     code = _reason_code(latest)
-    if code is not None and (not isinstance(code, str) or code not in REASON_CODES):
+    if code is not None and (not isinstance(code, str) or code not in _REASON_CODE_VALUES):
         return "the record's reason code is not a documented reason code"
     return None
 

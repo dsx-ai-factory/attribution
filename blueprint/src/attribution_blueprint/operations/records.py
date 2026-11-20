@@ -27,7 +27,7 @@ import ssl
 import sys
 import unicodedata
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, TypeGuard, cast
@@ -140,30 +140,34 @@ class Stage(StrEnum):
 
 
 # Each value set is built from its enum, so the two never disagree. The tables keyed by kind give each kind its own
-# values, so they are written out; tests check their kinds against Kind and their sources against SignalSource. Their
-# keys are typed as str, because a record's kind is any string until it is found among them. Statuses stay plain
-# strings: each kind has its own set, and the sets share names such as failed, partial and ok.
+# values, so they are written out; tests check their kinds against Kind and their sources against SignalSource.
+#
+# The tables, and the private sets that validation and the health rules look values up in, hold the members' plain
+# values. A record's values are then compared only with plain strings, as before the value sets were enums. That is
+# faster, and a str subclass with its own equality gets the same result as before, because Python runs a subclass's
+# comparison first against its base class, str, but not against an enum member. Statuses stay plain strings: each
+# kind has its own set, and the sets share names such as failed, partial and ok.
 REASON_CODES: frozenset[ReasonCode] = frozenset(ReasonCode)
 OPERATIONS: frozenset[Operation] = frozenset(Operation)
 COMPONENTS: frozenset[Component] = frozenset(Component)
 STAGES: tuple[Stage, ...] = tuple(Stage)
 
 STATUSES_BY_KIND: Mapping[str, frozenset[str]] = {
-    Kind.PASS_STARTED: frozenset({"started"}),
-    Kind.HEARTBEAT: frozenset({"running"}),
-    Kind.CONTEXT_STARTED: frozenset({"started"}),
-    Kind.CONTEXT_FINISHED: frozenset({"attributed", "failed", "conflicted"}),
-    Kind.EVIDENCE: frozenset(
+    Kind.PASS_STARTED.value: frozenset({"started"}),
+    Kind.HEARTBEAT.value: frozenset({"running"}),
+    Kind.CONTEXT_STARTED.value: frozenset({"started"}),
+    Kind.CONTEXT_FINISHED.value: frozenset({"attributed", "failed", "conflicted"}),
+    Kind.EVIDENCE.value: frozenset(
         {"ok", "partial", "empty", "collection_failed", "not_sent", "rejected", "unavailable", "truncated"}
     ),
-    Kind.DELIVERY: frozenset({"acknowledged", "verified", "failed", "uncertain"}),
-    Kind.PASS_FINISHED: frozenset({"succeeded", "partial", "failed", "no_work", "skipped"}),
-    Kind.PROBE: frozenset({"ok", "failed", "unreachable"}),
+    Kind.DELIVERY.value: frozenset({"acknowledged", "verified", "failed", "uncertain"}),
+    Kind.PASS_FINISHED.value: frozenset({"succeeded", "partial", "failed", "no_work", "skipped"}),
+    Kind.PROBE.value: frozenset({"ok", "failed", "unreachable"}),
 }
-SOURCES_BY_KIND: Mapping[str, frozenset[SignalSource]] = {
-    **{kind: frozenset({SignalSource.REPORT}) for kind in STATUSES_BY_KIND},
-    Kind.DELIVERY: frozenset({SignalSource.REPORT, SignalSource.PROBE}),
-    Kind.PROBE: frozenset({SignalSource.PROBE, SignalSource.SCRAPE}),
+SOURCES_BY_KIND: Mapping[str, frozenset[str]] = {
+    **{kind: frozenset({SignalSource.REPORT.value}) for kind in STATUSES_BY_KIND},
+    Kind.DELIVERY.value: frozenset({SignalSource.REPORT.value, SignalSource.PROBE.value}),
+    Kind.PROBE.value: frozenset({SignalSource.PROBE.value, SignalSource.SCRAPE.value}),
 }
 
 
@@ -282,24 +286,26 @@ _COMMON_OPTIONAL = frozenset({"path", "producer_id", "collected_at", "component_
 _PASS_FIELDS = frozenset({"config", "pass_id", "seq"})
 _SCOPE_FIELDS = frozenset({"window", "timezone", "selectors"})
 _OPTIONAL_BY_KIND: Mapping[str, frozenset[str]] = {
-    Kind.PASS_STARTED: _PASS_FIELDS | _SCOPE_FIELDS,
-    Kind.HEARTBEAT: _PASS_FIELDS | {"stage", "execution", "counts"},
-    Kind.CONTEXT_STARTED: _PASS_FIELDS | {"execution", "stage"},
-    Kind.CONTEXT_FINISHED: _PASS_FIELDS | {"execution", "stage", "stage_ms", "duration_ms", "reason"},
-    Kind.EVIDENCE: _PASS_FIELDS | {"execution", "connector", "evidence_source", "counts", "duration_ms", "reason"},
-    Kind.DELIVERY: _PASS_FIELDS | {"execution", "destination", "counts", "duration_ms", "reason"},
-    Kind.PASS_FINISHED: _PASS_FIELDS | _SCOPE_FIELDS | {"counts", "stage", "stage_ms", "duration_ms", "reason"},
-    Kind.PROBE: frozenset({"counts", "duration_ms", "reason"}),
+    Kind.PASS_STARTED.value: _PASS_FIELDS | _SCOPE_FIELDS,
+    Kind.HEARTBEAT.value: _PASS_FIELDS | {"stage", "execution", "counts"},
+    Kind.CONTEXT_STARTED.value: _PASS_FIELDS | {"execution", "stage"},
+    Kind.CONTEXT_FINISHED.value: _PASS_FIELDS | {"execution", "stage", "stage_ms", "duration_ms", "reason"},
+    Kind.EVIDENCE.value: (
+        _PASS_FIELDS | {"execution", "connector", "evidence_source", "counts", "duration_ms", "reason"}
+    ),
+    Kind.DELIVERY.value: _PASS_FIELDS | {"execution", "destination", "counts", "duration_ms", "reason"},
+    Kind.PASS_FINISHED.value: _PASS_FIELDS | _SCOPE_FIELDS | {"counts", "stage", "stage_ms", "duration_ms", "reason"},
+    Kind.PROBE.value: frozenset({"counts", "duration_ms", "reason"}),
 }
 _REQUIRED_BY_KIND: Mapping[str, tuple[str, ...]] = {
-    Kind.PASS_STARTED: ("pass_id", "seq"),
-    Kind.HEARTBEAT: ("pass_id", "seq"),
-    Kind.CONTEXT_STARTED: ("pass_id", "seq", "execution"),
-    Kind.CONTEXT_FINISHED: ("pass_id", "seq", "execution"),
-    Kind.EVIDENCE: ("pass_id", "seq", "connector"),
-    Kind.DELIVERY: ("destination",),
-    Kind.PASS_FINISHED: ("pass_id", "seq"),
-    Kind.PROBE: (),
+    Kind.PASS_STARTED.value: ("pass_id", "seq"),
+    Kind.HEARTBEAT.value: ("pass_id", "seq"),
+    Kind.CONTEXT_STARTED.value: ("pass_id", "seq", "execution"),
+    Kind.CONTEXT_FINISHED.value: ("pass_id", "seq", "execution"),
+    Kind.EVIDENCE.value: ("pass_id", "seq", "connector"),
+    Kind.DELIVERY.value: ("destination",),
+    Kind.PASS_FINISHED.value: ("pass_id", "seq"),
+    Kind.PROBE.value: (),
 }
 _ALLOWED_BY_KIND: Mapping[str, frozenset[str]] = {
     kind: frozenset(_REQUIRED) | _COMMON_OPTIONAL | fields for kind, fields in _OPTIONAL_BY_KIND.items()
@@ -312,18 +318,21 @@ _MAX_HTTP_STATUS = 599
 _MAX_ERRNO = 65_535
 
 
-def _one_of(values: Iterable[str]) -> list[str]:
-    """Return ``values`` as sorted plain strings, for a problem that lists them.
-
-    A problem shows a list with the repr of each value, and the repr of an
-    enum member also names its enum, such as ``<Stage.COLLECT: 'collect'>``.
-    """
-    return sorted(str(value) for value in values)
-
-
+# The value sets as plain strings, which validation and the health rules look a record's values up in; see
+# STATUSES_BY_KIND. The stage field is looked up in _STAGE_SET, and a stage_ms name is compared with each stage in
+# _STAGE_VALUES instead (see _check_counts).
+_COMPONENT_VALUES = frozenset(component.value for component in Component)
+_STAGE_VALUES = tuple(stage.value for stage in Stage)
+_STAGE_SET = frozenset(_STAGE_VALUES)
+_REASON_CODE_VALUES = frozenset(code.value for code in ReasonCode)
+_OPERATION_VALUES = frozenset(operation.value for operation in Operation)
+# The kinds and the source that decide which fields a record must have, as plain strings.
+_DELIVERY_KIND = Kind.DELIVERY.value
+_PASS_SUMMARY_KINDS = (Kind.EVIDENCE.value, Kind.DELIVERY.value)
+_PROBE_SOURCE = SignalSource.PROBE.value
 # The problem with a record that has no documented kind, which validate_record reports alone. It is built once, so
 # rejecting such a record does not list the kinds again.
-_KIND_PROBLEM = f"kind must be one of {_one_of(STATUSES_BY_KIND)}"
+_KIND_PROBLEM = f"kind must be one of {sorted(STATUSES_BY_KIND)}"
 # Allowlisted reason details: how to tell a valid value, and how to describe one.
 _DETAIL_CHECKS: Mapping[str, tuple[Callable[[Any], bool], str]] = {
     "error_type": (lambda v: isinstance(v, str) and _ERROR_TYPE.fullmatch(v) is not None, "an exception class name"),
@@ -332,17 +341,15 @@ _DETAIL_CHECKS: Mapping[str, tuple[Callable[[Any], bool], str]] = {
         f"an integer from {_MIN_HTTP_STATUS} to {_MAX_HTTP_STATUS}",
     ),
     "errno": (lambda v: _is_count(v) and 0 < v <= _MAX_ERRNO, f"an integer from 1 to {_MAX_ERRNO}"),
-    "operation": (lambda v: isinstance(v, str) and v in OPERATIONS, f"one of {_one_of(OPERATIONS)}"),
+    "operation": (lambda v: isinstance(v, str) and v in _OPERATION_VALUES, f"one of {sorted(_OPERATION_VALUES)}"),
     "endpoint": (lambda v: isinstance(v, str) and _ENDPOINT.fullmatch(v) is not None, "scheme://host[:port]"),
     "attempts": (lambda v: _is_count(v), f"an integer from 0 to {MAX_INTEGER}"),
 }
 _DETAIL_FIELDS = frozenset(_DETAIL_CHECKS)
 _SELECTOR_FIELDS = frozenset({"ids", "nodelist"})
 _WINDOW_FIELDS = frozenset({"start", "end"})
-_STAGE_SET = frozenset(STAGES)
 # Every field name and fixed value that the format defines. None is credential-like, so validation does not scan
-# them, which skips most of the strings in a typical record. They are plain strings, which a lookup compares faster
-# than enum members.
+# them, which skips most of the strings in a typical record.
 _FORMAT_WORDS = frozenset(
     {
         *_REQUIRED,
@@ -354,13 +361,13 @@ _FORMAT_WORDS = frozenset(
         *_SELECTOR_FIELDS,
         *_WINDOW_FIELDS,
         SCHEMA_VERSION,
-        *map(str, STATUSES_BY_KIND),
+        *STATUSES_BY_KIND,
         *(status for statuses in STATUSES_BY_KIND.values() for status in statuses),
-        *(str(source) for sources in SOURCES_BY_KIND.values() for source in sources),
-        *map(str, COMPONENTS),
-        *map(str, STAGES),
-        *map(str, REASON_CODES),
-        *map(str, OPERATIONS),
+        *(source for sources in SOURCES_BY_KIND.values() for source in sources),
+        *_COMPONENT_VALUES,
+        *_STAGE_VALUES,
+        *_REASON_CODE_VALUES,
+        *_OPERATION_VALUES,
     }
 )
 # scheme://host[:port] only: no user information, path, query or fragment.
@@ -617,7 +624,7 @@ def safe_reason(
     A detail that does not fit its format is left out, so the reason always
     passes validation. Raises InvalidRecordError for an undocumented code.
     """
-    if not isinstance(code, str) or code not in REASON_CODES:
+    if not isinstance(code, str) or code not in _REASON_CODE_VALUES:
         raise InvalidRecordError(["reason.code must be one of the documented reason codes"])
     found: dict[str, Any] = {}
     if isinstance(error, BaseException):
@@ -727,7 +734,7 @@ class _RecordValidator:
             self._problems.append(f"schema_version must be {SCHEMA_VERSION!r}")
         self._check_choice("status", STATUSES_BY_KIND[kind], f" for {kind} records")
         self._check_choice("source", SOURCES_BY_KIND[kind], f" for {kind} records")
-        self._check_choice("component", COMPONENTS, "")
+        self._check_choice("component", _COMPONENT_VALUES, "")
         self._check_choice("stage", _STAGE_SET, "")
 
     def _check_formats(self) -> None:
@@ -777,21 +784,17 @@ class _RecordValidator:
     def _required_fields(self) -> list[str]:
         record, kind = self._record, self._kind
         required = [*_REQUIRED, *_REQUIRED_BY_KIND[kind]]
-        if kind == Kind.DELIVERY:
+        if kind == _DELIVERY_KIND:
             # A Blueprint delivery belongs to a pass; a Hub read-back names the attempt it checked.
-            required += ["pass_id", "seq"] if record.get("source") != SignalSource.PROBE else ["execution"]
-        if (
-            kind in (Kind.EVIDENCE, Kind.DELIVERY)
-            and "execution" not in record
-            and record.get("source") != SignalSource.PROBE
-        ):
+            required += ["pass_id", "seq"] if record.get("source") != _PROBE_SOURCE else ["execution"]
+        if kind in _PASS_SUMMARY_KINDS and "execution" not in record and record.get("source") != _PROBE_SOURCE:
             required.append("counts")  # a pass summary for one connector or output
         return required
 
     def _check_choice(self, key: str, choices: frozenset[str], suffix: str) -> None:
         record = self._record
         if key in record and (not isinstance(record[key], str) or record[key] not in choices):
-            self._problems.append(f"{key} must be one of {_one_of(choices)}{suffix}")
+            self._problems.append(f"{key} must be one of {sorted(choices)}{suffix}")
 
     def _check_pattern(self, key: str, pattern: re.Pattern[str]) -> None:
         record = self._record
@@ -830,7 +833,9 @@ class _RecordValidator:
         for key, value in counts.items():
             # A name is compared with each stage rather than hashed, so a stage_ms that is a mapping but not a dict,
             # with a name that cannot be hashed, is reported as not plain JSON instead of raising.
-            valid_key = isinstance(key, str) and (key in STAGES if key_pattern is None else key_pattern.fullmatch(key))
+            valid_key = isinstance(key, str) and (
+                key in _STAGE_VALUES if key_pattern is None else key_pattern.fullmatch(key)
+            )
             if not valid_key:
                 self._problems.append(f"{where} has an invalid name {_shown(key)}")
             elif not _is_count(value):
@@ -842,7 +847,7 @@ class _RecordValidator:
             return
         self._problems += [f"reason.{_shown(key)} is not allowed" for key in reason if key not in _REASON_FIELDS]
         code = reason.get("code")
-        if not isinstance(code, str) or code not in REASON_CODES:
+        if not isinstance(code, str) or code not in _REASON_CODE_VALUES:
             self._problems.append("reason.code must be one of the documented reason codes")
         if "details" not in reason:
             return
