@@ -872,7 +872,7 @@ def _endpoint_of(error: requests.RequestException) -> str | None:
         except ValueError:
             return None
         if parts.scheme and parts.hostname:
-            endpoint = f"{parts.scheme.lower()}://{parts.hostname}" + (f":{port}" if port else "")
+            endpoint = f"{parts.scheme.lower()}://{parts.hostname}" + (f":{port}" if port is not None else "")
             return endpoint if _ENDPOINT.fullmatch(endpoint) else None
     return None
 

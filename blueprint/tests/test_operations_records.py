@@ -1761,6 +1761,14 @@ def test_an_explicit_status_that_does_not_fit_does_not_hide_the_status_of_the_er
     }
 
 
+def test_safe_reason_keeps_port_0_in_the_endpoint():
+    # A request to port 0 always fails, so the endpoint must show the port that caused the failure.
+    assert safe_reason("http_error", _http_error("x", url="https://logs.example.com:0/select")) == {
+        "code": "http_error",
+        "details": {"error_type": "HTTPError", "http_status": 503, "endpoint": "https://logs.example.com:0"},
+    }
+
+
 def test_safe_reason_reads_the_endpoint_of_a_request_without_a_response():
     url = "https://svc:" + "hunter2pw" + "@api.example.com:8443/v1/attributor?token=abc"
     error = requests.ConnectionError("connection refused", request=requests.Request("GET", url).prepare())
