@@ -20,8 +20,9 @@ the component, pass the latest conclusive probe as ``latest`` and the reason as
 ``collection_error``.
 
 Rule reference: the Health section of ``blueprint/docs/operational_status.md``.
-``derive_health`` applies its numbered rules in order, in helpers that name
-the rule they apply, and the first rule that decides gives the assessment.
+``derive_health`` applies its numbered rules in order, in methods of one
+object per assessment that name the rule they apply, and the first rule that
+decides gives the assessment.
 """
 
 from __future__ import annotations
@@ -167,180 +168,183 @@ def derive_health(
     unknown ``timezone`` is not an error: whole days then count as elapsed
     time.
     """
-    if now.utcoffset() is None:
-        raise InvalidTimestampError("now must be timezone-aware")
-    _check_flags_and_deadline(expectation)
-    since, windows = _expected_since(expectation), _windows(expectation.get("maintenance"))
-    problem = None if latest is None else _format_problem(latest)
-    observed = None if latest is None or problem is not None else _optional_time(latest.get("observed_at"))
-    # An assessment shows a record's status and time only when rule 3 can read the record and its time.
-    shown = latest if observed is not None else None
-    if (assessment := _assess_applicability(shown, expectation)) is not None:
-        return assessment
-    if (assessment := _assess_format(problem, expectation)) is not None:
-        return assessment
-    idle = _optional_time(idle_at)
-    if (assessment := _assess_clock(latest, expectation, now=now, observed=observed, idle=idle)) is not None:
-        return assessment
-    reference = _reference_time(observed=observed, since=since, idle=idle)
-    due = _due_time(latest, expectation, windows, observed=observed, reference=reference)
-    late = expectation["deadline_seconds"] is not None and (due is None or now > due)
-    if latest is None:
-        return _assess_without_record(expectation, collection_error, late=late, due=due, idle=idle, reference=reference)
-    if (assessment := _assess_late(latest, expectation, collection_error, late=late)) is not None:
-        return assessment
-    if (assessment := _assess_collection_error(latest, expectation, collection_error)) is not None:
-        return assessment
-    return _assess_latest_fact(latest, expectation)
+    # By position, as keyword arguments would make creating the object slower.
+    return _HealthRules(latest, now, expectation, collection_error, idle_at).assess()
 
 
-def _assess_applicability(shown: Mapping[str, object] | None, expectation: Expectation) -> Assessment | None:
-    """Apply rules 1 and 2: assess a check that does not apply, or is disabled, from its expectation alone.
+class _HealthRules:
+    """Apply the numbered health rules, in order, to one check's latest record and expectation at one moment."""
 
-    ``shown`` is the latest record when rule 3 can read it and its time, and None otherwise.
-    """
-    note = expectation.get("note")
-    if not expectation["applicable"]:
-        return _assess(HealthState.NOT_APPLICABLE, note or "the check does not apply to this installation", shown)
-    if expectation["enabled"]:
+    def __init__(
+        self,
+        latest: Mapping[str, object] | None,
+        now: datetime,
+        expectation: Expectation,
+        collection_error: str | None,
+        idle_at: str | None,
+    ) -> None:
+        """Check ``now`` and the expectation as ``derive_health`` documents, then read the record as rule 3 does.
+
+        ``_problem`` is the fixed explanation from ``_format_problem`` for a
+        record that rule 3 cannot read. ``_observed`` is the record's parsed
+        time: None without a record, for a record that rule 3 cannot read, and
+        for a time that is not a valid timestamp.
+        """
+        if now.utcoffset() is None:
+            raise InvalidTimestampError("now must be timezone-aware")
+        _check_flags_and_deadline(expectation)
+        since = expectation.get("expected_since")
+        self._since = None if since is None else _expected_since(since)
+        maintenance = expectation.get("maintenance")
+        self._windows = [] if maintenance is None else _windows(maintenance)
+        self._latest = latest
+        self._now = now
+        self._expectation = expectation
+        self._note = expectation.get("note")
+        self._collection_error = collection_error
+        self._idle_at = idle_at
+        problem = None if latest is None else _format_problem(latest)
+        self._problem = problem
+        self._observed = None if latest is None or problem is not None else _optional_time(latest.get("observed_at"))
+
+    def assess(self) -> Assessment:
+        """Return the assessment of the first rule that decides."""
+        if (assessment := self._assess_applicability()) is not None:
+            return assessment
+        if (assessment := self._assess_format()) is not None:
+            return assessment
+        # Read here rather than in __init__, so a check that an earlier rule decides never parses it.
+        idle = _optional_time(self._idle_at)
+        if (assessment := self._assess_clock(idle)) is not None:
+            return assessment
+        reference = self._reference_time(idle)
+        due = self._due_time(reference)
+        late = self._expectation["deadline_seconds"] is not None and (due is None or self._now > due)
+        if self._latest is None:
+            return self._assess_without_record(late=late, due=due, idle=idle, reference=reference)
+        if (assessment := self._assess_late(late=late)) is not None:
+            return assessment
+        if (assessment := self._assess_collection_error()) is not None:
+            return assessment
+        return self._assess_latest_fact()
+
+    def _assess_applicability(self) -> Assessment | None:
+        """Apply rules 1 and 2: assess a check that does not apply, or is disabled, from its expectation alone."""
+        expectation = self._expectation
+        # An assessment shows a record's status and time only when rule 3 can read the record and its time.
+        shown = self._latest if self._observed is not None else None
+        if not expectation["applicable"]:
+            explanation = self._note or "the check does not apply to this installation"
+            return _assess(HealthState.NOT_APPLICABLE, explanation, shown)
+        if expectation["enabled"]:
+            return None
+        if expectation["required"]:
+            return _assess(HealthState.FAILED, self._noted("a required check is not configured"), shown)
+        return _assess(HealthState.NOT_CONFIGURED, self._noted("the optional feature is disabled"), shown)
+
+    def _assess_format(self) -> Assessment | None:
+        """Apply rule 3: give unknown for a record whose schema_version, kind, status or reason code is undocumented.
+
+        The explanation is the fixed one from ``_format_problem``, and the
+        assessment shows none of the record's values.
+        """
+        if self._problem is None:
+            return None
+        return _assess(HealthState.UNKNOWN, self._noted(self._problem), None)
+
+    def _assess_clock(self, idle: datetime | None) -> Assessment | None:
+        """Apply rule 3 to times: give unknown for an invalid or future record time, or a future idle pass.
+
+        ``idle`` is the time of the latest pass that found no work, or None. The
+        future starts ``CLOCK_SKEW_TOLERANCE`` after ``now``.
+        """
+        latest, observed, now = self._latest, self._observed, self._now
+        if latest is not None and observed is None:
+            return _assess(HealthState.UNKNOWN, self._noted("the record time is not a valid timestamp"), None)
+        if observed is not None and observed - now > CLOCK_SKEW_TOLERANCE:
+            explanation = "the record time is in the future; check the producer clock"
+            return _assess(HealthState.UNKNOWN, self._noted(explanation), latest)
+        if idle is not None and idle - now > CLOCK_SKEW_TOLERANCE:
+            explanation = "the latest pass that found no work is in the future; check the producer clock"
+            return _assess(HealthState.UNKNOWN, self._noted(explanation), latest)
         return None
-    if expectation["required"]:
-        return _assess(HealthState.FAILED, _noted("a required check is not configured", note), shown)
-    return _assess(HealthState.NOT_CONFIGURED, _noted("the optional feature is disabled", note), shown)
 
+    def _reference_time(self, idle: datetime | None) -> datetime | None:
+        """Return when rule 4's deadline starts: the latest of the record, ``expected_since`` and the idle pass."""
+        moments = [moment for moment in (self._observed, self._since, idle) if moment is not None]
+        return max(moments) if moments else None
 
-def _assess_format(problem: str | None, expectation: Expectation) -> Assessment | None:
-    """Apply rule 3: give unknown for a record whose schema_version, kind, status or reason code is not documented.
+    def _due_time(self, reference: datetime | None) -> datetime | None:
+        """Return when the check becomes late under rule 4, or None without a deadline or a time to count it from."""
+        deadline = self._expectation["deadline_seconds"]
+        if deadline is None or reference is None:
+            return None
+        started = _pass_start(self._latest, reference, deadline) if reference == self._observed else None
+        return _due(reference, deadline, self._windows, _calendar_zone(self._expectation), started)
 
-    ``problem`` is the fixed explanation from ``_format_problem``, or None for
-    a record that rule 3 can read. The assessment shows none of the record's
-    values.
-    """
-    if problem is None:
-        return None
-    return _assess(HealthState.UNKNOWN, _noted(problem, expectation.get("note")), None)
+    def _assess_without_record(
+        self, *, late: bool, due: datetime | None, idle: datetime | None, reference: datetime | None
+    ) -> Assessment:
+        """Apply rule 5: assess a check that has no record yet.
 
+        It is unknown, or not_reporting once it is late and the Hub could collect.
+        """
+        if self._collection_error is not None:
+            return _assess(HealthState.UNKNOWN, self._noted(_collection_note(self._collection_error)), None)
+        if self._expectation["deadline_seconds"] is None:
+            explanation = "no record yet, and the check has no reporting deadline"
+            return _assess(HealthState.UNKNOWN, self._noted(explanation), None)
+        if late:
+            return _assess(HealthState.NOT_REPORTING, self._noted("no record has been received"), None)
+        if idle is not None and idle == reference:
+            explanation = f"no record yet; the latest pass, at {utc_timestamp(idle)}, found no work"
+            return _assess(HealthState.UNKNOWN, self._noted(explanation), None)
+        explanation = f"waiting for the first record, due by {utc_timestamp(due)}"
+        return _assess(HealthState.UNKNOWN, self._noted(explanation), None)
 
-def _assess_clock(
-    latest: Mapping[str, object] | None,
-    expectation: Expectation,
-    *,
-    now: datetime,
-    observed: datetime | None,
-    idle: datetime | None,
-) -> Assessment | None:
-    """Apply rule 3 to times: give unknown for a record time that is invalid or in the future, or a future idle pass.
+    def _assess_late(self, *, late: bool) -> Assessment | None:
+        """Apply rule 6: assess a late check that has a record as not_reporting.
 
-    ``observed`` is the record's parsed time, None when it is not a valid
-    timestamp. The future starts ``CLOCK_SKEW_TOLERANCE`` after ``now``.
-    """
-    note = expectation.get("note")
-    if latest is not None and observed is None:
-        return _assess(HealthState.UNKNOWN, _noted("the record time is not a valid timestamp", note), None)
-    if observed is not None and observed - now > CLOCK_SKEW_TOLERANCE:
-        explanation = "the record time is in the future; check the producer clock"
-        return _assess(HealthState.UNKNOWN, _noted(explanation, note), latest)
-    if idle is not None and idle - now > CLOCK_SKEW_TOLERANCE:
-        explanation = "the latest pass that found no work is in the future; check the producer clock"
-        return _assess(HealthState.UNKNOWN, _noted(explanation, note), latest)
-    return None
+        The assessment keeps the last status and names a collection error.
+        """
+        if not late:
+            return None
+        deadline = self._expectation["deadline_seconds"]
+        stale = f"no record within the {deadline} s reporting deadline"
+        zone = _calendar_zone(self._expectation)
+        if zone is not None and deadline >= _DAY_SECONDS:
+            stale += f" on {zone.key} clocks"
+        if self._collection_error is not None:
+            stale += f"; {_collection_note(self._collection_error)}"
+        return _assess(HealthState.NOT_REPORTING, self._noted(stale), self._latest)
 
+    def _assess_collection_error(self) -> Assessment | None:
+        """Apply rule 7: give unknown for a fresh record when the Hub could not collect."""
+        if self._collection_error is None:
+            return None
+        return _assess(HealthState.UNKNOWN, self._noted(_collection_note(self._collection_error)), self._latest)
 
-def _reference_time(*, observed: datetime | None, since: datetime | None, idle: datetime | None) -> datetime | None:
-    """Return when rule 4's deadline starts: the latest of the record, ``expected_since`` and the idle pass."""
-    return max((moment for moment in (observed, since, idle) if moment is not None), default=None)
+    def _assess_latest_fact(self) -> Assessment:
+        """Apply rule 8: decide from the kind and status of the latest record.
 
+        A failure or an unreachable probe names its reason code. Rule 3 has read
+        the record, so its kind, status and reason code are documented values.
+        """
+        latest = self._latest
+        fact = (latest.get("kind"), latest.get("status"))
+        code = _reason_code(latest)
+        detail = "" if code is None else f" ({code})"
+        if fact in HEALTHY_FACTS:
+            return _assess(HealthState.HEALTHY, self._noted(f"latest {fact[0]} is {fact[1]}"), latest)
+        if fact in FAILED_FACTS:
+            return _assess(HealthState.FAILED, self._noted(f"latest {fact[0]} is {fact[1]}{detail}"), latest)
+        if fact == (Kind.PROBE, "unreachable"):
+            return _assess(HealthState.UNKNOWN, self._noted(f"the Hub could not reach the component{detail}"), latest)
+        explanation = f"latest {fact[0]} status {fact[1]} does not establish health"
+        return _assess(HealthState.UNKNOWN, self._noted(explanation), latest)
 
-def _due_time(
-    latest: Mapping[str, object] | None,
-    expectation: Expectation,
-    windows: Sequence[tuple[datetime, datetime]],
-    *,
-    observed: datetime | None,
-    reference: datetime | None,
-) -> datetime | None:
-    """Return when the check becomes late under rule 4, or None without a deadline or a time to count it from."""
-    deadline = expectation["deadline_seconds"]
-    if deadline is None or reference is None:
-        return None
-    started = _pass_start(latest, reference, deadline) if reference == observed else None
-    return _due(reference, deadline, windows, _calendar_zone(expectation), started)
-
-
-def _assess_without_record(
-    expectation: Expectation,
-    collection_error: str | None,
-    *,
-    late: bool,
-    due: datetime | None,
-    idle: datetime | None,
-    reference: datetime | None,
-) -> Assessment:
-    """Apply rule 5: assess a check that has no record yet.
-
-    It is unknown, or not_reporting once it is late and the Hub could collect.
-    """
-    note = expectation.get("note")
-    if collection_error is not None:
-        return _assess(HealthState.UNKNOWN, _noted(_collection_note(collection_error), note), None)
-    if expectation["deadline_seconds"] is None:
-        explanation = "no record yet, and the check has no reporting deadline"
-        return _assess(HealthState.UNKNOWN, _noted(explanation, note), None)
-    if late:
-        return _assess(HealthState.NOT_REPORTING, _noted("no record has been received", note), None)
-    if idle is not None and idle == reference:
-        explanation = f"no record yet; the latest pass, at {utc_timestamp(idle)}, found no work"
-        return _assess(HealthState.UNKNOWN, _noted(explanation, note), None)
-    explanation = f"waiting for the first record, due by {utc_timestamp(due)}"
-    return _assess(HealthState.UNKNOWN, _noted(explanation, note), None)
-
-
-def _assess_late(
-    latest: Mapping[str, object], expectation: Expectation, collection_error: str | None, *, late: bool
-) -> Assessment | None:
-    """Apply rule 6: assess a late check that has a record as not_reporting.
-
-    The assessment keeps the last status and names a collection error.
-    """
-    if not late:
-        return None
-    deadline = expectation["deadline_seconds"]
-    stale = f"no record within the {deadline} s reporting deadline"
-    zone = _calendar_zone(expectation)
-    if zone is not None and deadline >= _DAY_SECONDS:
-        stale += f" on {zone.key} clocks"
-    if collection_error is not None:
-        stale += f"; {_collection_note(collection_error)}"
-    return _assess(HealthState.NOT_REPORTING, _noted(stale, expectation.get("note")), latest)
-
-
-def _assess_collection_error(
-    latest: Mapping[str, object], expectation: Expectation, collection_error: str | None
-) -> Assessment | None:
-    """Apply rule 7: give unknown for a fresh record when the Hub could not collect."""
-    if collection_error is None:
-        return None
-    return _assess(HealthState.UNKNOWN, _noted(_collection_note(collection_error), expectation.get("note")), latest)
-
-
-def _assess_latest_fact(latest: Mapping[str, object], expectation: Expectation) -> Assessment:
-    """Apply rule 8: decide from the kind and status of the latest record.
-
-    A failure or an unreachable probe names its reason code. Rule 3 has read
-    ``latest``, so its kind, status and reason code are documented values.
-    """
-    note = expectation.get("note")
-    fact = (latest.get("kind"), latest.get("status"))
-    code = _reason_code(latest)
-    detail = "" if code is None else f" ({code})"
-    if fact in HEALTHY_FACTS:
-        return _assess(HealthState.HEALTHY, _noted(f"latest {fact[0]} is {fact[1]}", note), latest)
-    if fact in FAILED_FACTS:
-        return _assess(HealthState.FAILED, _noted(f"latest {fact[0]} is {fact[1]}{detail}", note), latest)
-    if fact == (Kind.PROBE, "unreachable"):
-        return _assess(HealthState.UNKNOWN, _noted(f"the Hub could not reach the component{detail}", note), latest)
-    explanation = f"latest {fact[0]} status {fact[1]} does not establish health"
-    return _assess(HealthState.UNKNOWN, _noted(explanation, note), latest)
+    def _noted(self, explanation: str) -> str:
+        return f"{explanation}; {self._note}" if self._note else explanation
 
 
 def _due(
@@ -449,6 +453,9 @@ def _format_problem(latest: Mapping[str, object]) -> str | None:
 def _reason_code(latest: Mapping[str, object]) -> object:
     """Return the record's ``reason.code`` as it is, or None when it has none."""
     reason = latest.get("reason")
+    # Most records have no reason, and this skips the slower Mapping check for them.
+    if reason is None:
+        return None
     return reason.get("code") if isinstance(reason, Mapping) else None
 
 
@@ -471,14 +478,8 @@ def _is_deadline(value: object) -> bool:
     return value is None or (isinstance(value, int) and not isinstance(value, bool) and value > 0)
 
 
-def _expected_since(expectation: Expectation) -> datetime | None:
-    """Return when the check became expected, or None.
-
-    Raises InvalidExpectationError unless it is a record timestamp.
-    """
-    value = expectation.get("expected_since")
-    if value is None:
-        return None
+def _expected_since(value: object) -> datetime:
+    """Return when the check became expected. Raises InvalidExpectationError unless ``value`` is a record timestamp."""
     try:
         return parse_timestamp(value)
     except InvalidTimestampError as error:
@@ -488,10 +489,8 @@ def _expected_since(expectation: Expectation) -> datetime | None:
 def _windows(raw: object) -> list[tuple[datetime, datetime]]:
     """Return the maintenance windows as (start, end) pairs in time order, merged where they overlap or touch.
 
-    Raises InvalidExpectationError unless ``raw`` is None or a list of valid windows.
+    Raises InvalidExpectationError unless ``raw`` is a list of valid windows.
     """
-    if raw is None:
-        return []
     if not isinstance(raw, list):
         raise InvalidExpectationError("maintenance must be a list of windows")
     merged: list[tuple[datetime, datetime]] = []
@@ -521,10 +520,6 @@ def _window(window: object) -> tuple[datetime, datetime]:
 def _collection_note(collection_error: str) -> str:
     """Name a collection error in an explanation. One without a description, such as an empty message, still counts."""
     return f"collection error: {collection_error}" if collection_error else "collection error (no description)"
-
-
-def _noted(explanation: str, note: str | None) -> str:
-    return f"{explanation}; {note}" if note else explanation
 
 
 def _optional_time(value: object) -> datetime | None:
