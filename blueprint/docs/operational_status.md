@@ -578,7 +578,9 @@ records yet.
 
   Text with URL-encoded characters is checked again once decoded. A Kubernetes
   job name, which is lowercase, is not mistaken for a key that starts the same
-  way, such as `sk-` or `nvapi-`.
+  way, such as `sk-`, `nvapi-` or `glpat-`, unless it has the form of a key:
+  `sk-` or `sk-or-v1-` followed by exactly 32 or 64 hexadecimal digits, or a
+  Slack prefix such as `xoxb-` followed by a number and a hyphen.
 
 A producer must build each record with `new_record`, which validates it, before
 it buffers, logs or sends the record. `safe_reason` builds a reason from an

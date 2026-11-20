@@ -972,6 +972,8 @@ LEAKED_TEXT = [
     pytest.param("token npm_" + "d" * 36 + " expired", id="npm-token"),
     pytest.param("key nvapi-" + SYNTHETIC_KEY + " denied", id="nvidia-api-key"),
     pytest.param("key sk-" + SYNTHETIC_KEY + " denied", id="sk-api-key"),
+    pytest.param("key sk-" + "0123456789abcdef" * 2 + " denied", id="sk-key-of-32-lowercase-hex-digits"),
+    pytest.param("key sk-or-v1-" + "0123456789abcdef" * 4 + " denied", id="sk-key-of-64-lowercase-hex-digits"),
     pytest.param("token xoxb-" + "123456789012" + "-" + "AbCdEfGhIjKl" + " expired", id="slack-token"),
     pytest.param("post to https://hooks.slack.com/services/" + "T000/B000/XXXX" + " failed", id="slack-webhook"),
     pytest.param(
@@ -1055,6 +1057,8 @@ ORDINARY_TEXT = [
     "GET /files/a%2Fb%20c.txt",
     # Kubernetes and cluster names, which are lowercase, that start like a key, and a name with no digit.
     "ml-team/sk-learn-hyperparam-search-v2",
+    # 32 hexadecimal digits that do not end the name.
+    "ml-team/sk-" + "0123456789abcdef" * 2 + "-retry",
     "sk-research-east-gpu-cluster-a",
     "sk-Research-East-Gpu-Cluster-A",
     "drivers/nvapi-regression-tests-nightly",
@@ -1343,6 +1347,9 @@ def test_redact_text_keeps_ordinary_messages(text):
         pytest.param("token npm_" + "d" * 36 + " expired", "token *** expired", id="npm-token"),
         pytest.param("key nvapi-" + SYNTHETIC_KEY + " denied", "key *** denied", id="nvidia-api-key"),
         pytest.param("key sk-" + SYNTHETIC_KEY + " denied", "key *** denied", id="sk-api-key"),
+        pytest.param(
+            "key sk-" + "0123456789abcdef" * 2 + " denied", "key *** denied", id="sk-key-of-32-lowercase-hex-digits"
+        ),
         pytest.param(
             "token xoxb-" + "123456789012" + "-" + "AbCdEfGhIjKl" + " expired", "token *** expired", id="slack-token"
         ),

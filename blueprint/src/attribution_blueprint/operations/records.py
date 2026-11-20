@@ -409,6 +409,9 @@ _TOKEN_SHAPES = (
     r"npm_(?<!\wnpm_)[A-Za-z0-9]{30,}",
     r"nvapi-(?<![A-Za-z0-9_-]nvapi-)" + _HAS_UPPERCASE + _HAS_DIGIT + r"[A-Za-z0-9_-]{20,}",
     r"sk-(?<![A-Za-z0-9_-]sk-)" + _HAS_UPPERCASE + _HAS_DIGIT + r"[A-Za-z0-9_-]{20,}",
+    # Some services issue sk- keys of lowercase hexadecimal digits only. They have exactly 32 or 64, which a name
+    # rarely does, so a name that only starts like one is not taken for a key.
+    r"sk-(?<![A-Za-z0-9_-]sk-)(?:or-v1-)?[0-9a-f]{32}(?:[0-9a-f]{32})?(?![A-Za-z0-9_-])",
     # A Slack token has a numeric ID after its prefix.
     r"xox[abprs]-(?<!\wxox[abprs]-)[0-9]+-[A-Za-z0-9-]{8,}",
     r"hooks\.slack\.com/services/[A-Za-z0-9/_-]+",
