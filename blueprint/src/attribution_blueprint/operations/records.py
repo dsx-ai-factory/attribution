@@ -755,7 +755,7 @@ def _shown(key: object) -> str:
 
 
 def _location_name(key: Any) -> str:
-    """How ``key`` appears in the location that a problem names: as itself, or as a placeholder if not safe to quote."""
+    """Return ``key`` for the location that a problem names, or a placeholder if it is not safe to quote."""
     return key if isinstance(key, str) and _shown(key) != _REDACTED_NAME else _REDACTED_NAME_IN_LOCATION
 
 
@@ -867,7 +867,7 @@ def _is_requests_error(error: BaseException | None) -> TypeGuard[requests.Reques
 
 
 def _endpoint_of(error: requests.RequestException) -> str | None:
-    """scheme://host[:port] of the request a ``requests`` exception carries, or None."""
+    """Return scheme://host[:port] of the request that a ``requests`` exception carries, or None."""
     request, response = error.request, error.response
     for url in (request.url if request is not None else None, response.url if response is not None else None):
         if not isinstance(url, str):

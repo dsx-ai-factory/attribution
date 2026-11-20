@@ -182,7 +182,7 @@ def derive_health(
 
 
 def _assess_applicability(shown: Mapping[str, object] | None, expectation: Expectation) -> Assessment | None:
-    """Rules 1 and 2: a check that does not apply, or is disabled, is assessed from its expectation alone.
+    """Apply rules 1 and 2: assess a check that does not apply, or is disabled, from its expectation alone.
 
     ``shown`` is the latest record when rule 3 can read it and its time, and None otherwise.
     """
@@ -197,7 +197,7 @@ def _assess_applicability(shown: Mapping[str, object] | None, expectation: Expec
 
 
 def _assess_format(problem: str | None, expectation: Expectation) -> Assessment | None:
-    """Rule 3: a record whose schema_version, kind, status or reason code is not documented gives unknown.
+    """Apply rule 3: give unknown for a record whose schema_version, kind, status or reason code is not documented.
 
     ``problem`` is the fixed explanation from ``_format_problem``, or None for
     a record that rule 3 can read. The assessment shows none of the record's
@@ -216,7 +216,7 @@ def _assess_clock(
     observed: datetime | None,
     idle: datetime | None,
 ) -> Assessment | None:
-    """Rule 3: a record time that is invalid or in the future, or an idle pass in the future, gives unknown.
+    """Apply rule 3 to times: give unknown for a record time that is invalid or in the future, or a future idle pass.
 
     ``observed`` is the record's parsed time, None when it is not a valid
     timestamp. The future starts ``CLOCK_SKEW_TOLERANCE`` after ``now``.
@@ -233,7 +233,7 @@ def _assess_clock(
 
 
 def _reference_time(*, observed: datetime | None, since: datetime | None, idle: datetime | None) -> datetime | None:
-    """Rule 4: the time the deadline counts from, the latest of the record, ``expected_since`` and the idle pass."""
+    """Return when rule 4's deadline starts: the latest of the record, ``expected_since`` and the idle pass."""
     return max((moment for moment in (observed, since, idle) if moment is not None), default=None)
 
 
@@ -245,7 +245,7 @@ def _due_time(
     observed: datetime | None,
     reference: datetime | None,
 ) -> datetime | None:
-    """Rule 4: when the check becomes late, or None without a deadline or a time to count it from."""
+    """Return when the check becomes late under rule 4, or None without a deadline or a time to count it from."""
     deadline = expectation["deadline_seconds"]
     if deadline is None or reference is None:
         return None
@@ -262,7 +262,10 @@ def _assess_without_record(
     idle: datetime | None,
     reference: datetime | None,
 ) -> Assessment:
-    """Rule 5: a check with no record yet is unknown, or not_reporting once it is late and the Hub could collect."""
+    """Apply rule 5: assess a check that has no record yet.
+
+    It is unknown, or not_reporting once it is late and the Hub could collect.
+    """
     note = expectation.get("note")
     if collection_error is not None:
         return _assess("unknown", _noted(_collection_note(collection_error), note), None)
@@ -279,7 +282,10 @@ def _assess_without_record(
 def _assess_late(
     latest: Mapping[str, object], expectation: Expectation, collection_error: str | None, *, late: bool
 ) -> Assessment | None:
-    """Rule 6: a late check with a record is not_reporting. It keeps the last status and names a collection error."""
+    """Apply rule 6: assess a late check that has a record as not_reporting.
+
+    The assessment keeps the last status and names a collection error.
+    """
     if not late:
         return None
     deadline = expectation["deadline_seconds"]
@@ -295,16 +301,17 @@ def _assess_late(
 def _assess_collection_error(
     latest: Mapping[str, object], expectation: Expectation, collection_error: str | None
 ) -> Assessment | None:
-    """Rule 7: when the Hub could not collect, a fresh record gives unknown."""
+    """Apply rule 7: give unknown for a fresh record when the Hub could not collect."""
     if collection_error is None:
         return None
     return _assess("unknown", _noted(_collection_note(collection_error), expectation.get("note")), latest)
 
 
 def _assess_latest_fact(latest: Mapping[str, object], expectation: Expectation) -> Assessment:
-    """Rule 8: the latest record's kind and status decide. A failure or an unreachable probe names its reason code.
+    """Apply rule 8: decide from the kind and status of the latest record.
 
-    Rule 3 has read ``latest``, so its kind, status and reason code are documented values.
+    A failure or an unreachable probe names its reason code. Rule 3 has read
+    ``latest``, so its kind, status and reason code are documented values.
     """
     note = expectation.get("note")
     fact = (latest.get("kind"), latest.get("status"))
@@ -326,7 +333,7 @@ def _due(
     zone: ZoneInfo | None,
     started: datetime | None = None,
 ) -> datetime:
-    """When a check whose reference time is ``reference`` becomes late, given the windows that have started.
+    """Return when a check whose reference time is ``reference`` becomes late, given the windows that have started.
 
     ``started`` is when the pass that ended at ``reference`` began; see
     ``_after_pass``.
@@ -349,7 +356,7 @@ def _due(
 
 
 def _after_pass(started: datetime, finished: datetime, deadline: int, zone: ZoneInfo | None) -> datetime:
-    """When a check is due after a pass that ran from ``started`` to ``finished``.
+    """Return when a check is due after a pass that ran from ``started`` to ``finished``.
 
     Calendar days count from the start, as the launcher schedules passes, and
     the pass's duration is added back as elapsed time, so a pass that runs
@@ -363,7 +370,7 @@ def _after_pass(started: datetime, finished: datetime, deadline: int, zone: Zone
 
 
 def _after(moment: datetime, seconds: int, zone: ZoneInfo | None) -> datetime:
-    """``moment`` plus ``seconds``. With ``zone``, whole days are calendar days on its clocks.
+    """Return ``moment`` plus ``seconds``. With ``zone``, whole days are calendar days on its clocks.
 
     One calendar day after 03:30 is 03:30 the next day: 23 or 25 hours later
     across a daylight-saving change. A clock time that does not exist that day
@@ -387,7 +394,7 @@ def _after(moment: datetime, seconds: int, zone: ZoneInfo | None) -> datetime:
 
 
 def _pass_start(latest: Mapping[str, object] | None, finished: datetime, deadline: int) -> datetime | None:
-    """When the pass that ``latest`` reports finished began, from its ``duration_ms``, or None.
+    """Return when the pass that ``latest`` reports finished began, from its ``duration_ms``, or None.
 
     A start before the first time the calendar can represent is also None, so
     the deadline counts from the finish.
@@ -404,7 +411,7 @@ def _pass_start(latest: Mapping[str, object] | None, finished: datetime, deadlin
 
 
 def _format_problem(latest: Mapping[str, object]) -> str | None:
-    """Why rule 3 cannot read ``latest``, as a fixed explanation that never quotes it, or None when it can.
+    """Return why rule 3 cannot read ``latest``, as a fixed explanation that never quotes it, or None when it can.
 
     These few checks are not ``validate_record``; they keep a record whose
     meaning this format does not define from deciding a check.
@@ -423,13 +430,13 @@ def _format_problem(latest: Mapping[str, object]) -> str | None:
 
 
 def _reason_code(latest: Mapping[str, object]) -> object:
-    """The record's ``reason.code`` as it is, or None when it has none."""
+    """Return the record's ``reason.code`` as it is, or None when it has none."""
     reason = latest.get("reason")
     return reason.get("code") if isinstance(reason, Mapping) else None
 
 
 def _calendar_zone(expectation: Expectation) -> ZoneInfo | None:
-    """The zone on whose clocks the deadline's whole days count, or None when the deadline is elapsed time."""
+    """Return the zone on whose clocks the deadline's whole days count, or None when the deadline is elapsed time."""
     name = expectation.get("timezone")
     return ZoneInfo(name) if is_timezone(name) else None
 
@@ -448,7 +455,10 @@ def _is_deadline(value: object) -> bool:
 
 
 def _expected_since(expectation: Expectation) -> datetime | None:
-    """When the check became expected, or None. Raises InvalidExpectationError unless it is a record timestamp."""
+    """Return when the check became expected, or None.
+
+    Raises InvalidExpectationError unless it is a record timestamp.
+    """
     value = expectation.get("expected_since")
     if value is None:
         return None
@@ -459,7 +469,7 @@ def _expected_since(expectation: Expectation) -> datetime | None:
 
 
 def _windows(raw: object) -> list[tuple[datetime, datetime]]:
-    """The maintenance windows as (start, end) pairs in time order, merged where they overlap or touch.
+    """Return the maintenance windows as (start, end) pairs in time order, merged where they overlap or touch.
 
     Raises InvalidExpectationError unless ``raw`` is None or a list of valid windows.
     """
@@ -477,7 +487,7 @@ def _windows(raw: object) -> list[tuple[datetime, datetime]]:
 
 
 def _window(window: object) -> tuple[datetime, datetime]:
-    """One maintenance window as (start, end). Raises InvalidExpectationError if it is malformed."""
+    """Return one maintenance window as (start, end). Raises InvalidExpectationError if it is malformed."""
     if not isinstance(window, Mapping):
         raise InvalidExpectationError("each maintenance window must be an object with start and end")
     try:
@@ -510,7 +520,7 @@ def _optional_time(value: object) -> datetime | None:
 
 
 def _assess(state: HealthState, explanation: str, latest: Mapping[str, object] | None) -> Assessment:
-    """An assessment that shows the status and time of ``latest``.
+    """Build an assessment that shows the status and time of ``latest``.
 
     ``latest`` is None, or a record that rule 3 can read and whose time is
     valid, so its status and time are documented strings.
