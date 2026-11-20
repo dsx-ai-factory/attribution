@@ -14,6 +14,7 @@ from attribution_blueprint.operations import (
     STATUSES_BY_KIND,
     Assessment,
     Expectation,
+    HealthState,
     InvalidExpectationError,
     InvalidTimestampError,
     Window,
@@ -21,6 +22,7 @@ from attribution_blueprint.operations import (
     utc_timestamp,
 )
 from attribution_blueprint.operations.health import FAILED_FACTS, HEALTHY_FACTS
+from attribution_blueprint.operations.records import Kind, ReasonCode
 
 NOW = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
 HOURLY = {"applicable": True, "enabled": True, "required": True, "deadline_seconds": 7200}
@@ -192,8 +194,30 @@ def test_every_state_is_reachable():
 
 def test_reference_page_health_states_match_the_code():
     section = REFERENCE.read_text().split("## Health", 1)[1].split("\n#", 1)[0]
+    documented = re.findall(r"^\| `(\w+)` \|", section, flags=re.M)
 
-    assert tuple(re.findall(r"^\| `(\w+)` \|", section, flags=re.M)) == HEALTH_STATES
+    assert documented == [state.value for state in HealthState]
+    assert tuple(documented) == HEALTH_STATES
+
+
+def test_an_assessment_dumps_its_state_as_the_documented_value():
+    assessment = derive_health(_record("pass_finished", "succeeded"), NOW, HOURLY)
+
+    assert json.dumps(assessment) == (
+        '{"state": "healthy", "explanation": "latest pass_finished is succeeded", "last_status": "succeeded", '
+        '"last_observed_at": "2026-11-10T11:30:00.000Z"}'
+    )
+
+
+def test_a_record_built_from_enum_members_is_assessed_by_their_values():
+    latest = _record(Kind.PASS_FINISHED, "failed", reason={"code": ReasonCode.CONTEXTS_FAILED})
+
+    assert derive_health(latest, NOW, HOURLY) == {
+        "state": "failed",
+        "explanation": "latest pass_finished is failed (contexts_failed)",
+        "last_status": "failed",
+        "last_observed_at": "2026-11-10T11:30:00.000Z",
+    }
 
 
 def test_reference_page_expectation_fields_match_the_code():

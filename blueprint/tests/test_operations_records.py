@@ -209,6 +209,34 @@ def test_reference_page_reason_details_match_the_validator():
     assert set(re.findall(r"`(\w+)`", operations)) == records_module.OPERATIONS
 
 
+def _documented_values(heading: str, field: str | None) -> list[str]:
+    """The values that the reference page documents under ``heading``, in order.
+
+    Without ``field``, they are the names in the first column of the section's table. With it, they are the names in
+    backticks in the first sentence of that field's row.
+    """
+    section = REFERENCE.read_text().split(heading, 1)[1].split("\n#", 1)[0]
+    if field is None:
+        return re.findall(r"^\| `(\w+)` \|", section, flags=re.M)
+    meaning = re.search(rf"^\| `{field}` \| (.*) \|$", section, flags=re.M).group(1)
+    return re.findall(r"`(\w+)`", meaning.split(". ", 1)[0])
+
+
+@pytest.mark.parametrize(
+    ("enum", "heading", "field"),
+    [
+        pytest.param(records_module.ReasonCode, "### Reason codes", None, id="reason-codes"),
+        pytest.param(records_module.Operation, "### Reason details", "operation", id="operations"),
+        pytest.param(records_module.Component, "## Record fields", "component", id="components"),
+        pytest.param(records_module.Kind, "## Record kinds", None, id="kinds"),
+        pytest.param(records_module.SignalSource, "## Record fields", "source", id="signal-sources"),
+        pytest.param(records_module.Stage, "## Record fields", "stage", id="stages"),
+    ],
+)
+def test_reference_page_documents_exactly_the_values_of_each_enum_in_order(enum, heading, field):
+    assert _documented_values(heading, field) == [member.value for member in enum]
+
+
 # Value sets and their enums. The other value sets are built from their enums, so only these tables can disagree.
 
 

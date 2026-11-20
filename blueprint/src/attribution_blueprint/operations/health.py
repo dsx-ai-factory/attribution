@@ -28,7 +28,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Literal, NotRequired, TypedDict, cast, get_args
+from enum import StrEnum
+from typing import NotRequired, TypedDict, cast
 from zoneinfo import ZoneInfo
 
 from attribution_blueprint.operations.records import (
@@ -36,6 +37,7 @@ from attribution_blueprint.operations.records import (
     SCHEMA_VERSION,
     STATUSES_BY_KIND,
     InvalidTimestampError,
+    Kind,
     OperationsError,
     Window,
     is_timezone,
@@ -43,9 +45,20 @@ from attribution_blueprint.operations.records import (
     utc_timestamp,
 )
 
-HealthState = Literal["healthy", "failed", "unknown", "not_reporting", "not_configured", "not_applicable"]
-# Read from the type, so the two never disagree.
-HEALTH_STATES: tuple[HealthState, ...] = get_args(HealthState)
+
+class HealthState(StrEnum):
+    """The health of one check, as its assessment gives it."""
+
+    HEALTHY = "healthy"
+    FAILED = "failed"
+    UNKNOWN = "unknown"
+    NOT_REPORTING = "not_reporting"
+    NOT_CONFIGURED = "not_configured"
+    NOT_APPLICABLE = "not_applicable"
+
+
+# Built from the enum, so the two never disagree.
+HEALTH_STATES: tuple[HealthState, ...] = tuple(HealthState)
 CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
 _DAY_SECONDS = 24 * 3600
 _MS_PER_SECOND = 10**3
@@ -53,27 +66,27 @@ _MS_PER_SECOND = 10**3
 _FLAGS = ("applicable", "enabled", "required")
 
 # (kind, status) facts that establish health. Every other fact is indeterminate.
-HEALTHY_FACTS: frozenset[tuple[str, str]] = frozenset(
+HEALTHY_FACTS: frozenset[tuple[Kind, str]] = frozenset(
     {
-        ("pass_finished", "succeeded"),
-        ("pass_finished", "no_work"),
-        ("context_finished", "attributed"),
-        ("evidence", "ok"),
-        ("delivery", "acknowledged"),
-        ("delivery", "verified"),
-        ("probe", "ok"),
+        (Kind.PASS_FINISHED, "succeeded"),
+        (Kind.PASS_FINISHED, "no_work"),
+        (Kind.CONTEXT_FINISHED, "attributed"),
+        (Kind.EVIDENCE, "ok"),
+        (Kind.DELIVERY, "acknowledged"),
+        (Kind.DELIVERY, "verified"),
+        (Kind.PROBE, "ok"),
     }
 )
-FAILED_FACTS: frozenset[tuple[str, str]] = frozenset(
+FAILED_FACTS: frozenset[tuple[Kind, str]] = frozenset(
     {
-        ("pass_finished", "failed"),
-        ("pass_finished", "partial"),
-        ("context_finished", "failed"),
-        ("evidence", "collection_failed"),
-        ("evidence", "not_sent"),
-        ("evidence", "unavailable"),
-        ("delivery", "failed"),
-        ("probe", "failed"),
+        (Kind.PASS_FINISHED, "failed"),
+        (Kind.PASS_FINISHED, "partial"),
+        (Kind.CONTEXT_FINISHED, "failed"),
+        (Kind.EVIDENCE, "collection_failed"),
+        (Kind.EVIDENCE, "not_sent"),
+        (Kind.EVIDENCE, "unavailable"),
+        (Kind.DELIVERY, "failed"),
+        (Kind.PROBE, "failed"),
     }
 )
 
@@ -188,12 +201,12 @@ def _assess_applicability(shown: Mapping[str, object] | None, expectation: Expec
     """
     note = expectation.get("note")
     if not expectation["applicable"]:
-        return _assess("not_applicable", note or "the check does not apply to this installation", shown)
+        return _assess(HealthState.NOT_APPLICABLE, note or "the check does not apply to this installation", shown)
     if expectation["enabled"]:
         return None
     if expectation["required"]:
-        return _assess("failed", _noted("a required check is not configured", note), shown)
-    return _assess("not_configured", _noted("the optional feature is disabled", note), shown)
+        return _assess(HealthState.FAILED, _noted("a required check is not configured", note), shown)
+    return _assess(HealthState.NOT_CONFIGURED, _noted("the optional feature is disabled", note), shown)
 
 
 def _assess_format(problem: str | None, expectation: Expectation) -> Assessment | None:
@@ -205,7 +218,7 @@ def _assess_format(problem: str | None, expectation: Expectation) -> Assessment 
     """
     if problem is None:
         return None
-    return _assess("unknown", _noted(problem, expectation.get("note")), None)
+    return _assess(HealthState.UNKNOWN, _noted(problem, expectation.get("note")), None)
 
 
 def _assess_clock(
@@ -223,12 +236,13 @@ def _assess_clock(
     """
     note = expectation.get("note")
     if latest is not None and observed is None:
-        return _assess("unknown", _noted("the record time is not a valid timestamp", note), None)
+        return _assess(HealthState.UNKNOWN, _noted("the record time is not a valid timestamp", note), None)
     if observed is not None and observed - now > CLOCK_SKEW_TOLERANCE:
-        return _assess("unknown", _noted("the record time is in the future; check the producer clock", note), latest)
+        explanation = "the record time is in the future; check the producer clock"
+        return _assess(HealthState.UNKNOWN, _noted(explanation, note), latest)
     if idle is not None and idle - now > CLOCK_SKEW_TOLERANCE:
         explanation = "the latest pass that found no work is in the future; check the producer clock"
-        return _assess("unknown", _noted(explanation, note), latest)
+        return _assess(HealthState.UNKNOWN, _noted(explanation, note), latest)
     return None
 
 
@@ -268,15 +282,17 @@ def _assess_without_record(
     """
     note = expectation.get("note")
     if collection_error is not None:
-        return _assess("unknown", _noted(_collection_note(collection_error), note), None)
+        return _assess(HealthState.UNKNOWN, _noted(_collection_note(collection_error), note), None)
     if expectation["deadline_seconds"] is None:
-        return _assess("unknown", _noted("no record yet, and the check has no reporting deadline", note), None)
+        explanation = "no record yet, and the check has no reporting deadline"
+        return _assess(HealthState.UNKNOWN, _noted(explanation, note), None)
     if late:
-        return _assess("not_reporting", _noted("no record has been received", note), None)
+        return _assess(HealthState.NOT_REPORTING, _noted("no record has been received", note), None)
     if idle is not None and idle == reference:
         explanation = f"no record yet; the latest pass, at {utc_timestamp(idle)}, found no work"
-        return _assess("unknown", _noted(explanation, note), None)
-    return _assess("unknown", _noted(f"waiting for the first record, due by {utc_timestamp(due)}", note), None)
+        return _assess(HealthState.UNKNOWN, _noted(explanation, note), None)
+    explanation = f"waiting for the first record, due by {utc_timestamp(due)}"
+    return _assess(HealthState.UNKNOWN, _noted(explanation, note), None)
 
 
 def _assess_late(
@@ -295,7 +311,7 @@ def _assess_late(
         stale += f" on {zone.key} clocks"
     if collection_error is not None:
         stale += f"; {_collection_note(collection_error)}"
-    return _assess("not_reporting", _noted(stale, expectation.get("note")), latest)
+    return _assess(HealthState.NOT_REPORTING, _noted(stale, expectation.get("note")), latest)
 
 
 def _assess_collection_error(
@@ -304,7 +320,7 @@ def _assess_collection_error(
     """Apply rule 7: give unknown for a fresh record when the Hub could not collect."""
     if collection_error is None:
         return None
-    return _assess("unknown", _noted(_collection_note(collection_error), expectation.get("note")), latest)
+    return _assess(HealthState.UNKNOWN, _noted(_collection_note(collection_error), expectation.get("note")), latest)
 
 
 def _assess_latest_fact(latest: Mapping[str, object], expectation: Expectation) -> Assessment:
@@ -318,12 +334,13 @@ def _assess_latest_fact(latest: Mapping[str, object], expectation: Expectation) 
     code = _reason_code(latest)
     detail = "" if code is None else f" ({code})"
     if fact in HEALTHY_FACTS:
-        return _assess("healthy", _noted(f"latest {fact[0]} is {fact[1]}", note), latest)
+        return _assess(HealthState.HEALTHY, _noted(f"latest {fact[0]} is {fact[1]}", note), latest)
     if fact in FAILED_FACTS:
-        return _assess("failed", _noted(f"latest {fact[0]} is {fact[1]}{detail}", note), latest)
-    if fact == ("probe", "unreachable"):
-        return _assess("unknown", _noted(f"the Hub could not reach the component{detail}", note), latest)
-    return _assess("unknown", _noted(f"latest {fact[0]} status {fact[1]} does not establish health", note), latest)
+        return _assess(HealthState.FAILED, _noted(f"latest {fact[0]} is {fact[1]}{detail}", note), latest)
+    if fact == (Kind.PROBE, "unreachable"):
+        return _assess(HealthState.UNKNOWN, _noted(f"the Hub could not reach the component{detail}", note), latest)
+    explanation = f"latest {fact[0]} status {fact[1]} does not establish health"
+    return _assess(HealthState.UNKNOWN, _noted(explanation, note), latest)
 
 
 def _due(
@@ -399,7 +416,7 @@ def _pass_start(latest: Mapping[str, object] | None, finished: datetime, deadlin
     A start before the first time the calendar can represent is also None, so
     the deadline counts from the finish.
     """
-    if latest is None or latest.get("kind") != "pass_finished":
+    if latest is None or latest.get("kind") != Kind.PASS_FINISHED:
         return None
     duration = latest.get("duration_ms")
     if isinstance(duration, bool) or not isinstance(duration, int) or not 0 <= duration <= deadline * _MS_PER_SECOND:
