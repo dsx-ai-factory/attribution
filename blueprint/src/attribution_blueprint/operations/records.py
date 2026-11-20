@@ -415,10 +415,12 @@ _TOKEN_SHAPES = (
     r"LS0tLS1CRUdJTi[A-Za-z0-9+/=]*",
 )
 # Command-line arguments, alone or quoted in a list as an error that shows a command prints them: a flag that ends
-# with a secret word, such as --password X or --api-key X, and -u or --user with user:password.
+# with a secret word, such as --password X or --api-key X, and -u or --user with user:password. A user flag starts the
+# text or follows whitespace or a quote, as on a command line or in a list. Its value runs to the next whitespace,
+# quote or colon, so a flag that could also start inside that value, as in -u=-u=..., would read it again.
 _ARGUMENT_SEPARATOR = r"(?:[\"'],\s*|\s+)"
 _SECRET_FLAG = r"-(?<![\w-]-)-?[A-Za-z0-9_-]*?" + _SECRET_NAME + _ARGUMENT_SEPARATOR
-_USER_FLAG = r"-(?<![\w-]-)(?:u|-user)(?:" + _ARGUMENT_SEPARATOR + "|=)"
+_USER_FLAG = r"-(?<![^\s\"']-)(?:u|-user)(?:" + _ARGUMENT_SEPARATOR + "|=)"
 
 _CREDENTIAL_PATTERNS = (
     re.compile(_PRIVATE_KEY),

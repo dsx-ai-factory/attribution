@@ -1038,6 +1038,8 @@ ORDINARY_TEXT = [
     "cache bypass=true",
     "oauth=enabled",
     "python -u train.py",
+    # -u that ends a word is not a flag, so the time after it is not read as user:password.
+    "job eval-u 2026-11-10T08:00:00.000Z finished",
     "--password-file /run/secrets/db",
     "--max-tokens 4096",
     "GET /files/a%2Fb%20c.txt",
@@ -1422,6 +1424,9 @@ ADVERSARIAL_UNITS = [
     "sk-",
     "--pass",
     "-u ",
+    "-u=",
+    "--user=",
+    ",-u=",
     'password="',
     "input_value=",
 ]
