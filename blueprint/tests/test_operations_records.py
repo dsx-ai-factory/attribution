@@ -395,12 +395,18 @@ def test_execution_identity_rejects_workload_details():
     assert "execution.'user_name' is not allowed" in problems
 
 
-def test_a_pass_summary_needs_counts():
-    summary = _delivery()
+@pytest.mark.parametrize(
+    ("overrides", "problems"),
+    [
+        pytest.param({}, ["field 'counts' is required for delivery records"], id="without-counts"),
+        pytest.param({"counts": {"acknowledged": 117}}, [], id="with-counts"),
+    ],
+)
+def test_a_pass_summary_needs_counts(overrides, problems):
+    summary = _delivery(**overrides)
     summary.pop("execution")
 
-    assert "field 'counts' is required for delivery records" in validate_record(summary)
-    assert validate_record({**summary, "counts": {"acknowledged": 117}}) == []
+    assert validate_record(summary) == problems
 
 
 def test_a_reported_delivery_without_its_pass_is_rejected():
@@ -667,13 +673,24 @@ def test_undocumented_reason_codes_are_rejected(code):
     assert "reason.code must be one of the documented reason codes" in problems
 
 
-@pytest.mark.parametrize("field", ["message", "text", "traceback", "url", "path"])
-def test_free_text_fields_in_a_reason_and_its_details_are_rejected(field):
-    at_top = validate_record(_evidence(status="collection_failed", reason={"code": "exception", field: "boom"}))
-    in_details = validate_record(_evidence(status="collection_failed", reason=_reason(**{field: "boom"})))
+# Free-text fields, which neither a reason nor its details may have.
+FREE_TEXT_FIELDS = ["message", "text", "traceback", "url", "path"]
 
-    assert f"reason.{field!r} is not allowed" in at_top
-    assert f"reason.details.{field!r} is not allowed" in in_details
+
+@pytest.mark.parametrize("field", FREE_TEXT_FIELDS)
+def test_a_free_text_field_in_a_reason_is_rejected(field):
+    reason = {"code": "exception", field: "boom"}
+
+    assert validate_record(_evidence(status="collection_failed", reason=reason)) == [f"reason.{field!r} is not allowed"]
+
+
+@pytest.mark.parametrize("field", FREE_TEXT_FIELDS)
+def test_a_free_text_field_in_the_details_of_a_reason_is_rejected(field):
+    reason = _reason(**{field: "boom"})
+
+    assert validate_record(_evidence(status="collection_failed", reason=reason)) == [
+        f"reason.details.{field!r} is not allowed"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1566,22 +1583,41 @@ def test_safe_reason_leaves_out_an_error_type_that_looks_like_a_token():
     assert safe_reason("exception", token_class()) == {"code": "exception"}
 
 
-def test_safe_reason_reads_http_details_only_from_requests_errors():
-    class Unset(Exception):
-        @property
-        def request(self):
-            raise AssertionError("safe_reason must not probe attributes of other exception types")
+class Unset(Exception):
+    """An error whose request must not be read, because it is not a requests error."""
 
-    class LookAlike(Exception):
-        def __init__(self):
-            super().__init__("x")
-            self.response = _http_error().response
+    @property
+    def request(self):
+        raise AssertionError("safe_reason must not probe attributes of other exception types")
 
-    assert safe_reason("connection_failed", Unset("x")) == {
-        "code": "connection_failed",
-        "details": {"error_type": "Unset"},
-    }
-    assert safe_reason("http_error", LookAlike()) == {"code": "http_error", "details": {"error_type": "LookAlike"}}
+
+class LookAlike(Exception):
+    """An error that holds a requests response but is not a requests error."""
+
+    def __init__(self):
+        super().__init__("x")
+        self.response = _http_error().response
+
+
+@pytest.mark.parametrize(
+    ("code", "error", "reason"),
+    [
+        pytest.param(
+            "connection_failed",
+            Unset("x"),
+            {"code": "connection_failed", "details": {"error_type": "Unset"}},
+            id="request-that-must-not-be-read",
+        ),
+        pytest.param(
+            "http_error",
+            LookAlike(),
+            {"code": "http_error", "details": {"error_type": "LookAlike"}},
+            id="response-on-another-error",
+        ),
+    ],
+)
+def test_safe_reason_reads_http_details_only_from_requests_errors(code, error, reason):
+    assert safe_reason(code, error) == reason
 
 
 def test_safe_reason_builds_the_example_verdict_failure_from_the_service_client_error():
@@ -1612,9 +1648,17 @@ def test_safe_reason_rejects_an_undocumented_code(code):
         safe_reason(code)
 
 
-def test_safe_reason_leaves_out_explicit_details_that_do_not_fit():
-    assert safe_reason("http_error", http_status=0, operation="upload", attempts=-1) == {"code": "http_error"}
-    assert safe_reason("timeout", attempts=True) == {"code": "timeout"}
+@pytest.mark.parametrize(
+    ("code", "details", "reason"),
+    [
+        pytest.param("http_error", {"http_status": 0}, {"code": "http_error"}, id="status-below-100"),
+        pytest.param("http_error", {"operation": "upload"}, {"code": "http_error"}, id="undocumented-operation"),
+        pytest.param("http_error", {"attempts": -1}, {"code": "http_error"}, id="negative-attempts"),
+        pytest.param("timeout", {"attempts": True}, {"code": "timeout"}, id="boolean-attempts"),
+    ],
+)
+def test_safe_reason_leaves_out_explicit_details_that_do_not_fit(code, details, reason):
+    assert safe_reason(code, **details) == reason
 
 
 def test_an_explicit_status_that_does_not_fit_does_not_hide_the_status_of_the_error():

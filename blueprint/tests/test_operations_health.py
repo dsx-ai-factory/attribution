@@ -777,27 +777,54 @@ def test_rule_3_explanations_keep_the_note(latest, idle_at, explanation):
     assert (assessment["state"], assessment["explanation"]) == ("unknown", explanation)
 
 
-def test_a_deadline_with_a_time_zone_is_counted_on_its_clocks():
+@pytest.mark.parametrize(
+    ("expectation", "state"),
+    [
+        pytest.param(
+            {**HOURLY, "deadline_seconds": 86_400, "timezone": "America/Los_Angeles"},
+            "healthy",
+            id="calendar-day-on-its-clocks",
+        ),
+        pytest.param({**HOURLY, "deadline_seconds": 86_400}, "not_reporting", id="elapsed-day-without-a-time-zone"),
+    ],
+)
+def test_a_deadline_with_a_time_zone_is_counted_on_its_clocks(expectation, state):
     # Clocks go back on 2026-11-01 in Los Angeles, so 24 clock hours after 02:30 PDT are 25 elapsed hours.
     latest = _record("pass_finished", "succeeded", "2026-10-31T09:30:00.000Z")
-    daily = {**HOURLY, "deadline_seconds": 86400}
-    now = datetime(2026, 11, 1, 10, 0, tzinfo=UTC)
 
-    assert derive_health(latest, now, {**daily, "timezone": "America/Los_Angeles"})["state"] == "healthy"
-    assert derive_health(latest, now, daily)["state"] == "not_reporting"
+    assert derive_health(latest, _at_time("2026-11-01T10:00:00"), expectation)["state"] == state
 
 
-def test_a_deadline_shorter_than_a_day_is_elapsed_time_even_in_the_repeated_hour():
+@pytest.mark.parametrize(
+    ("now", "state", "explanation"),
+    [
+        pytest.param("2026-11-01T09:12:00", "healthy", "latest pass_finished is succeeded", id="2-minutes-later"),
+        pytest.param(
+            "2026-11-01T09:41:00",
+            "not_reporting",
+            "no record within the 1800 s reporting deadline",
+            id="31-minutes-later",
+        ),
+    ],
+)
+def test_a_deadline_shorter_than_a_day_is_elapsed_time_even_in_the_repeated_hour(now, state, explanation):
     # 2026-11-01T09:10Z is 01:10 PST, the second 01:10 of that night in Los Angeles.
     latest = _record("pass_finished", "succeeded", "2026-11-01T09:10:00.000Z")
     expectation = {**HOURLY, "deadline_seconds": 1800, "timezone": "America/Los_Angeles"}
 
-    assert derive_health(latest, datetime(2026, 11, 1, 9, 12, tzinfo=UTC), expectation)["state"] == "healthy"
-    late = derive_health(latest, datetime(2026, 11, 1, 9, 41, tzinfo=UTC), expectation)
-    assert (late["state"], late["explanation"]) == ("not_reporting", "no record within the 1800 s reporting deadline")
+    assessment = derive_health(latest, _at_time(now), expectation)
+
+    assert (assessment["state"], assessment["explanation"]) == (state, explanation)
 
 
-def test_a_check_never_becomes_late_inside_a_maintenance_window_that_ends_in_the_repeated_hour():
+@pytest.mark.parametrize(
+    ("now", "state"),
+    [
+        pytest.param("2026-11-01T09:00:00", "healthy", id="inside-the-window"),
+        pytest.param("2026-11-01T09:31:00", "not_reporting", id="more-than-a-deadline-after-the-window"),
+    ],
+)
+def test_a_check_never_becomes_late_inside_a_maintenance_window_that_ends_in_the_repeated_hour(now, state):
     latest = _record("pass_finished", "succeeded", "2026-11-01T08:20:00.000Z")  # 01:20 PDT
     expectation = {
         **HOURLY,
@@ -806,8 +833,7 @@ def test_a_check_never_becomes_late_inside_a_maintenance_window_that_ends_in_the
         "maintenance": [{"start": "2026-11-01T08:30:00.000Z", "end": "2026-11-01T09:10:00.000Z"}],
     }
 
-    assert derive_health(latest, datetime(2026, 11, 1, 9, 0, tzinfo=UTC), expectation)["state"] == "healthy"
-    assert derive_health(latest, datetime(2026, 11, 1, 9, 31, tzinfo=UTC), expectation)["state"] == "not_reporting"
+    assert derive_health(latest, _at_time(now), expectation)["state"] == state
 
 
 # Clocks go back on 2026-10-25 in London: at 01:00 UTC, 02:00 BST becomes 01:00 GMT, so the hour from 01:00 repeats.
@@ -950,24 +976,37 @@ def test_only_a_pass_duration_moves_the_start():
     assert derive_health(summary, datetime(2026, 3, 8, 11, 29, tzinfo=UTC), daily)["state"] == "not_reporting"
 
 
-def test_a_pass_duration_changes_nothing_in_elapsed_time():
+@pytest.mark.parametrize(
+    ("now", "state"),
+    [
+        pytest.param("2026-11-10T11:30:00", "healthy", id="at-the-deadline"),
+        pytest.param("2026-11-10T11:30:01", "not_reporting", id="just-past-the-deadline"),
+    ],
+)
+def test_a_pass_duration_changes_nothing_in_elapsed_time(now, state):
     latest = _record("pass_finished", "succeeded", "2026-11-10T09:30:00.000Z", duration_ms=1_800_000)
 
-    assert derive_health(latest, _at_time("2026-11-10T11:30:00"), HOURLY)["state"] == "healthy"
-    assert derive_health(latest, _at_time("2026-11-10T11:30:01"), HOURLY)["state"] == "not_reporting"
+    assert derive_health(latest, _at_time(now), HOURLY)["state"] == state
 
 
-def test_an_idle_pass_from_the_future_is_not_trusted():
+@pytest.mark.parametrize(
+    ("ahead", "state", "explanation"),
+    [
+        pytest.param(
+            timedelta(days=1),
+            "unknown",
+            "the latest pass that found no work is in the future; check the producer clock",
+            id="a-day-ahead",
+        ),
+        pytest.param(timedelta(minutes=4), "healthy", "latest delivery is acknowledged", id="four-minutes-ahead"),
+    ],
+)
+def test_an_idle_pass_ahead_of_now_is_trusted_only_within_the_clock_tolerance(ahead, state, explanation):
     old = _record("delivery", "acknowledged", "2026-11-05T00:00:00.000Z")
 
-    ahead = derive_health(old, NOW, HOURLY, idle_at=_at(timedelta(days=1)))
-    near = derive_health(old, NOW, HOURLY, idle_at=_at(timedelta(minutes=4)))
+    assessment = derive_health(old, NOW, HOURLY, idle_at=_at(ahead))
 
-    assert (ahead["state"], ahead["explanation"]) == (
-        "unknown",
-        "the latest pass that found no work is in the future; check the producer clock",
-    )
-    assert near["state"] == "healthy"
+    assert (assessment["state"], assessment["explanation"]) == (state, explanation)
 
 
 @pytest.mark.parametrize(
