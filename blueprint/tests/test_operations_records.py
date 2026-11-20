@@ -604,6 +604,19 @@ def test_counts_outside_the_limits_are_rejected(counts, problems):
     assert validate_record(_evidence(counts=counts)) == problems
 
 
+@pytest.mark.parametrize(
+    ("stage_ms", "problem"),
+    [
+        pytest.param({"upload": 5}, "stage_ms has an invalid name 'upload'", id="not-a-stage"),
+        pytest.param({"Discover": 5}, "stage_ms has an invalid name 'Discover'", id="stage-in-capitals"),
+    ],
+)
+def test_stage_ms_for_a_name_that_is_not_a_stage_is_rejected(stage_ms, problem):
+    finished = _pass_started(kind="pass_finished", status="succeeded", stage_ms=stage_ms)
+
+    assert validate_record(finished) == [problem]
+
+
 def test_strings_longer_than_any_field_allows_are_rejected_quickly():
     record = _evidence(
         status="collection_failed", reason=_reason(error_type="a" * 1_000_000), log_lines="b" * 1_000_000

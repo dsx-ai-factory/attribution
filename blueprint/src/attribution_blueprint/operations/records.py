@@ -198,7 +198,7 @@ class OperationalRecord(TypedDict):
     destination: NotRequired[str]
     window: NotRequired[Window]
     counts: NotRequired[dict[str, int]]
-    stage_ms: NotRequired[dict[str, int]]
+    stage_ms: NotRequired[dict[Stage, int]]
     duration_ms: NotRequired[int]
     reason: NotRequired[Reason]
 
