@@ -27,9 +27,10 @@ import ssl
 import sys
 import unicodedata
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, TypeGuard, cast, get_args
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, TypeGuard, cast
 from urllib.parse import unquote, urlsplit
 from zoneinfo import available_timezones
 
@@ -45,81 +46,122 @@ MAX_STRING = 512
 MAX_SELECTED_IDS = 100
 REMOVED_MESSAGE = "[message removed: it may contain a credential]"
 
-ReasonCode = Literal[
+
+class ReasonCode(StrEnum):
+    """A documented code for why a record has its status."""
+
     # Any kind of record
-    "exception",
-    "timeout",
-    "connection_failed",
-    "http_error",
-    "invalid_response",
-    "not_configured",
-    "interrupted",
+    EXCEPTION = "exception"
+    TIMEOUT = "timeout"
+    CONNECTION_FAILED = "connection_failed"
+    HTTP_ERROR = "http_error"
+    INVALID_RESPONSE = "invalid_response"
+    NOT_CONFIGURED = "not_configured"
+    INTERRUPTED = "interrupted"
     # Evidence
-    "missing_file",
-    "permission_denied",
-    "backend_unavailable",
-    "truncated",
-    "no_observations",
-    "entries_dropped",
-    "ingest_failed",
+    MISSING_FILE = "missing_file"
+    PERMISSION_DENIED = "permission_denied"
+    BACKEND_UNAVAILABLE = "backend_unavailable"
+    TRUNCATED = "truncated"
+    NO_OBSERVATIONS = "no_observations"
+    ENTRIES_DROPPED = "entries_dropped"
+    INGEST_FAILED = "ingest_failed"
     # Passes and workload attempts
-    "discovery_incomplete",
-    "contexts_failed",
-    "earlier_config_failed",
-    "verdict_failed",
-    "no_output_accepted",
-    "session_conflict",
+    DISCOVERY_INCOMPLETE = "discovery_incomplete"
+    CONTEXTS_FAILED = "contexts_failed"
+    EARLIER_CONFIG_FAILED = "earlier_config_failed"
+    VERDICT_FAILED = "verdict_failed"
+    NO_OUTPUT_ACCEPTED = "no_output_accepted"
+    SESSION_CONFLICT = "session_conflict"
     # Delivery
-    "write_failed",
-    "flush_failed",
-    "close_failed",
-    "ack_timeout",
-    "not_found",
-    "mismatch",
+    WRITE_FAILED = "write_failed"
+    FLUSH_FAILED = "flush_failed"
+    CLOSE_FAILED = "close_failed"
+    ACK_TIMEOUT = "ack_timeout"
+    NOT_FOUND = "not_found"
+    MISMATCH = "mismatch"
     # Probes
-    "unhealthy",
-    "unreachable",
-]
-Operation = Literal[
-    "discover", "collect", "ingest", "attribute", "write", "flush", "close", "probe", "read_back", "report"
-]
-Component = Literal["blueprint", "attribution_service", "kubernetes_daemon", "hub"]
-Kind = Literal[
-    "pass_started",
-    "heartbeat",
-    "context_started",
-    "context_finished",
-    "evidence",
-    "delivery",
-    "pass_finished",
-    "probe",
-]
-SignalSource = Literal["report", "probe", "scrape"]
-Stage = Literal["discover", "collect", "attribute", "output"]
+    UNHEALTHY = "unhealthy"
+    UNREACHABLE = "unreachable"
 
-# Each value set is read from its type, so the two never disagree. The tables keyed by kind give each kind its own
+
+class Operation(StrEnum):
+    """What was being done, as a reason's ``operation`` detail names it."""
+
+    DISCOVER = "discover"
+    COLLECT = "collect"
+    INGEST = "ingest"
+    ATTRIBUTE = "attribute"
+    WRITE = "write"
+    FLUSH = "flush"
+    CLOSE = "close"
+    PROBE = "probe"
+    READ_BACK = "read_back"
+    REPORT = "report"
+
+
+class Component(StrEnum):
+    """The component a record describes."""
+
+    BLUEPRINT = "blueprint"
+    ATTRIBUTION_SERVICE = "attribution_service"
+    KUBERNETES_DAEMON = "kubernetes_daemon"
+    HUB = "hub"
+
+
+class Kind(StrEnum):
+    """What a record observed. Each kind allows its own statuses and fields."""
+
+    PASS_STARTED = "pass_started"
+    HEARTBEAT = "heartbeat"
+    CONTEXT_STARTED = "context_started"
+    CONTEXT_FINISHED = "context_finished"
+    EVIDENCE = "evidence"
+    DELIVERY = "delivery"
+    PASS_FINISHED = "pass_finished"
+    PROBE = "probe"
+
+
+class SignalSource(StrEnum):
+    """How an observation was made."""
+
+    REPORT = "report"
+    PROBE = "probe"
+    SCRAPE = "scrape"
+
+
+class Stage(StrEnum):
+    """A stage of a pass, in the order a pass runs them."""
+
+    DISCOVER = "discover"
+    COLLECT = "collect"
+    ATTRIBUTE = "attribute"
+    OUTPUT = "output"
+
+
+# Each value set is built from its enum, so the two never disagree. The tables keyed by kind give each kind its own
 # values, so they are written out; tests check their kinds against Kind and their sources against SignalSource.
-REASON_CODES: frozenset[ReasonCode] = frozenset(get_args(ReasonCode))
-OPERATIONS: frozenset[Operation] = frozenset(get_args(Operation))
-COMPONENTS: frozenset[Component] = frozenset(get_args(Component))
-STAGES: tuple[Stage, ...] = get_args(Stage)
+REASON_CODES: frozenset[ReasonCode] = frozenset(ReasonCode)
+OPERATIONS: frozenset[Operation] = frozenset(Operation)
+COMPONENTS: frozenset[Component] = frozenset(Component)
+STAGES: tuple[Stage, ...] = tuple(Stage)
 
-STATUSES_BY_KIND: Mapping[str, frozenset[str]] = {
-    "pass_started": frozenset({"started"}),
-    "heartbeat": frozenset({"running"}),
-    "context_started": frozenset({"started"}),
-    "context_finished": frozenset({"attributed", "failed", "conflicted"}),
-    "evidence": frozenset(
+STATUSES_BY_KIND: Mapping[Kind, frozenset[str]] = {
+    Kind.PASS_STARTED: frozenset({"started"}),
+    Kind.HEARTBEAT: frozenset({"running"}),
+    Kind.CONTEXT_STARTED: frozenset({"started"}),
+    Kind.CONTEXT_FINISHED: frozenset({"attributed", "failed", "conflicted"}),
+    Kind.EVIDENCE: frozenset(
         {"ok", "partial", "empty", "collection_failed", "not_sent", "rejected", "unavailable", "truncated"}
     ),
-    "delivery": frozenset({"acknowledged", "verified", "failed", "uncertain"}),
-    "pass_finished": frozenset({"succeeded", "partial", "failed", "no_work", "skipped"}),
-    "probe": frozenset({"ok", "failed", "unreachable"}),
+    Kind.DELIVERY: frozenset({"acknowledged", "verified", "failed", "uncertain"}),
+    Kind.PASS_FINISHED: frozenset({"succeeded", "partial", "failed", "no_work", "skipped"}),
+    Kind.PROBE: frozenset({"ok", "failed", "unreachable"}),
 }
-SOURCES_BY_KIND: Mapping[str, frozenset[str]] = {
-    **{kind: frozenset({"report"}) for kind in STATUSES_BY_KIND},
-    "delivery": frozenset({"report", "probe"}),
-    "probe": frozenset({"probe", "scrape"}),
+SOURCES_BY_KIND: Mapping[Kind, frozenset[SignalSource]] = {
+    **{kind: frozenset({SignalSource.REPORT}) for kind in STATUSES_BY_KIND},
+    Kind.DELIVERY: frozenset({SignalSource.REPORT, SignalSource.PROBE}),
+    Kind.PROBE: frozenset({SignalSource.PROBE, SignalSource.SCRAPE}),
 }
 
 
@@ -237,25 +279,25 @@ _REQUIRED = (
 _COMMON_OPTIONAL = frozenset({"path", "producer_id", "collected_at", "component_instance", "component_version"})
 _PASS_FIELDS = frozenset({"config", "pass_id", "seq"})
 _SCOPE_FIELDS = frozenset({"window", "timezone", "selectors"})
-_OPTIONAL_BY_KIND: Mapping[str, frozenset[str]] = {
-    "pass_started": _PASS_FIELDS | _SCOPE_FIELDS,
-    "heartbeat": _PASS_FIELDS | {"stage", "execution", "counts"},
-    "context_started": _PASS_FIELDS | {"execution", "stage"},
-    "context_finished": _PASS_FIELDS | {"execution", "stage", "stage_ms", "duration_ms", "reason"},
-    "evidence": _PASS_FIELDS | {"execution", "connector", "evidence_source", "counts", "duration_ms", "reason"},
-    "delivery": _PASS_FIELDS | {"execution", "destination", "counts", "duration_ms", "reason"},
-    "pass_finished": _PASS_FIELDS | _SCOPE_FIELDS | {"counts", "stage", "stage_ms", "duration_ms", "reason"},
-    "probe": frozenset({"counts", "duration_ms", "reason"}),
+_OPTIONAL_BY_KIND: Mapping[Kind, frozenset[str]] = {
+    Kind.PASS_STARTED: _PASS_FIELDS | _SCOPE_FIELDS,
+    Kind.HEARTBEAT: _PASS_FIELDS | {"stage", "execution", "counts"},
+    Kind.CONTEXT_STARTED: _PASS_FIELDS | {"execution", "stage"},
+    Kind.CONTEXT_FINISHED: _PASS_FIELDS | {"execution", "stage", "stage_ms", "duration_ms", "reason"},
+    Kind.EVIDENCE: _PASS_FIELDS | {"execution", "connector", "evidence_source", "counts", "duration_ms", "reason"},
+    Kind.DELIVERY: _PASS_FIELDS | {"execution", "destination", "counts", "duration_ms", "reason"},
+    Kind.PASS_FINISHED: _PASS_FIELDS | _SCOPE_FIELDS | {"counts", "stage", "stage_ms", "duration_ms", "reason"},
+    Kind.PROBE: frozenset({"counts", "duration_ms", "reason"}),
 }
-_REQUIRED_BY_KIND: Mapping[str, tuple[str, ...]] = {
-    "pass_started": ("pass_id", "seq"),
-    "heartbeat": ("pass_id", "seq"),
-    "context_started": ("pass_id", "seq", "execution"),
-    "context_finished": ("pass_id", "seq", "execution"),
-    "evidence": ("pass_id", "seq", "connector"),
-    "delivery": ("destination",),
-    "pass_finished": ("pass_id", "seq"),
-    "probe": (),
+_REQUIRED_BY_KIND: Mapping[Kind, tuple[str, ...]] = {
+    Kind.PASS_STARTED: ("pass_id", "seq"),
+    Kind.HEARTBEAT: ("pass_id", "seq"),
+    Kind.CONTEXT_STARTED: ("pass_id", "seq", "execution"),
+    Kind.CONTEXT_FINISHED: ("pass_id", "seq", "execution"),
+    Kind.EVIDENCE: ("pass_id", "seq", "connector"),
+    Kind.DELIVERY: ("destination",),
+    Kind.PASS_FINISHED: ("pass_id", "seq"),
+    Kind.PROBE: (),
 }
 _EXECUTION_FIELDS = frozenset({"context_id", "scheduler", "job_id", "attempt_id", "cluster"})
 _REASON_FIELDS = frozenset({"code", "details"})
@@ -263,6 +305,17 @@ _REASON_FIELDS = frozenset({"code", "details"})
 _MIN_HTTP_STATUS = 100
 _MAX_HTTP_STATUS = 599
 _MAX_ERRNO = 65_535
+
+
+def _one_of(values: Iterable[str]) -> list[str]:
+    """Return ``values`` as sorted plain strings, for a problem that lists them.
+
+    A problem shows a list with the repr of each value, and the repr of an
+    enum member also names its enum, such as ``<Stage.COLLECT: 'collect'>``.
+    """
+    return sorted(str(value) for value in values)
+
+
 # Allowlisted reason details: how to tell a valid value, and how to describe one.
 _DETAIL_CHECKS: Mapping[str, tuple[Callable[[Any], bool], str]] = {
     "error_type": (lambda v: isinstance(v, str) and _ERROR_TYPE.fullmatch(v) is not None, "an exception class name"),
@@ -271,15 +324,17 @@ _DETAIL_CHECKS: Mapping[str, tuple[Callable[[Any], bool], str]] = {
         f"an integer from {_MIN_HTTP_STATUS} to {_MAX_HTTP_STATUS}",
     ),
     "errno": (lambda v: _is_count(v) and 0 < v <= _MAX_ERRNO, f"an integer from 1 to {_MAX_ERRNO}"),
-    "operation": (lambda v: isinstance(v, str) and v in OPERATIONS, f"one of {sorted(OPERATIONS)}"),
+    "operation": (lambda v: isinstance(v, str) and v in OPERATIONS, f"one of {_one_of(OPERATIONS)}"),
     "endpoint": (lambda v: isinstance(v, str) and _ENDPOINT.fullmatch(v) is not None, "scheme://host[:port]"),
     "attempts": (lambda v: _is_count(v), f"an integer from 0 to {MAX_INTEGER}"),
 }
 _DETAIL_FIELDS = frozenset(_DETAIL_CHECKS)
 _SELECTOR_FIELDS = frozenset({"ids", "nodelist"})
 _WINDOW_FIELDS = frozenset({"start", "end"})
+_STAGE_SET = frozenset(STAGES)
 # Every field name and fixed value that the format defines. None is credential-like, so validation does not scan
-# them, which skips most of the strings in a typical record.
+# them, which skips most of the strings in a typical record. They are plain strings, which a lookup compares faster
+# than enum members.
 _FORMAT_WORDS = frozenset(
     {
         *_REQUIRED,
@@ -291,13 +346,13 @@ _FORMAT_WORDS = frozenset(
         *_SELECTOR_FIELDS,
         *_WINDOW_FIELDS,
         SCHEMA_VERSION,
-        *STATUSES_BY_KIND,
+        *map(str, STATUSES_BY_KIND),
         *(status for statuses in STATUSES_BY_KIND.values() for status in statuses),
-        *(source for sources in SOURCES_BY_KIND.values() for source in sources),
-        *COMPONENTS,
-        *STAGES,
-        *REASON_CODES,
-        *OPERATIONS,
+        *(str(source) for sources in SOURCES_BY_KIND.values() for source in sources),
+        *map(str, COMPONENTS),
+        *map(str, STAGES),
+        *map(str, REASON_CODES),
+        *map(str, OPERATIONS),
     }
 )
 # scheme://host[:port] only: no user information, path, query or fragment.
@@ -587,7 +642,7 @@ def new_record(
     component: Component,
     status: str,
     path: str | None = None,
-    source: SignalSource = "report",
+    source: SignalSource = SignalSource.REPORT,
     observed_at: str | None = None,
     **fields: object,
 ) -> OperationalRecord:
@@ -628,7 +683,7 @@ def validate_record(record: object) -> list[str]:
         return ["record must be a JSON object"]
     kind = record.get("kind")
     if not isinstance(kind, str) or kind not in STATUSES_BY_KIND:
-        return [f"kind must be one of {sorted(STATUSES_BY_KIND)}"]
+        return [f"kind must be one of {_one_of(STATUSES_BY_KIND)}"]
 
     problems: list[str] = []
     _check_fields(record, kind, problems)
@@ -651,7 +706,7 @@ def _check_fields(record: Mapping[str, Any], kind: str, problems: list[str]) -> 
     _check_choice(record, "status", STATUSES_BY_KIND[kind], f" for {kind} records", problems)
     _check_choice(record, "source", SOURCES_BY_KIND[kind], f" for {kind} records", problems)
     _check_choice(record, "component", COMPONENTS, "", problems)
-    _check_choice(record, "stage", frozenset(STAGES), "", problems)
+    _check_choice(record, "stage", _STAGE_SET, "", problems)
 
 
 def _check_formats(record: Mapping[str, Any], problems: list[str]) -> None:
@@ -706,10 +761,14 @@ def _looks_like_a_credential(text: str) -> bool:
 
 def _required_fields(record: Mapping[str, Any], kind: str) -> list[str]:
     required = [*_REQUIRED, *_REQUIRED_BY_KIND[kind]]
-    if kind == "delivery":
+    if kind == Kind.DELIVERY:
         # A Blueprint delivery belongs to a pass; a Hub read-back names the attempt it checked.
-        required += ["pass_id", "seq"] if record.get("source") != "probe" else ["execution"]
-    if kind in ("evidence", "delivery") and "execution" not in record and record.get("source") != "probe":
+        required += ["pass_id", "seq"] if record.get("source") != SignalSource.PROBE else ["execution"]
+    if (
+        kind in (Kind.EVIDENCE, Kind.DELIVERY)
+        and "execution" not in record
+        and record.get("source") != SignalSource.PROBE
+    ):
         required.append("counts")  # a pass summary for one connector or output
     return required
 
@@ -775,7 +834,7 @@ def _check_choice(
     record: Mapping[str, Any], key: str, choices: frozenset[str], suffix: str, problems: list[str]
 ) -> None:
     if key in record and (not isinstance(record[key], str) or record[key] not in choices):
-        problems.append(f"{key} must be one of {sorted(choices)}{suffix}")
+        problems.append(f"{key} must be one of {_one_of(choices)}{suffix}")
 
 
 def _check_pattern(record: Mapping[str, Any], key: str, pattern: re.Pattern[str], problems: list[str]) -> None:
@@ -811,7 +870,7 @@ def _check_counts(counts: Any, where: str, key_pattern: re.Pattern[str] | None, 
         problems.append(f"{where} must be an object with at most {_MAX_COUNTS} entries")
         return
     for key, value in counts.items():
-        valid_key = isinstance(key, str) and (key in STAGES if key_pattern is None else key_pattern.fullmatch(key))
+        valid_key = isinstance(key, str) and (key in _STAGE_SET if key_pattern is None else key_pattern.fullmatch(key))
         if not valid_key:
             problems.append(f"{where} has an invalid name {_shown(key)}")
         elif not _is_count(value):

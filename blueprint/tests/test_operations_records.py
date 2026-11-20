@@ -13,7 +13,6 @@ import time
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from types import MappingProxyType
-from typing import get_args
 
 import pytest
 import requests
@@ -210,7 +209,7 @@ def test_reference_page_reason_details_match_the_validator():
     assert set(re.findall(r"`(\w+)`", operations)) == records_module.OPERATIONS
 
 
-# Value sets and their types. The other value sets are read from their types, so only these tables can disagree.
+# Value sets and their enums. The other value sets are built from their enums, so only these tables can disagree.
 
 
 @pytest.mark.parametrize(
@@ -223,13 +222,51 @@ def test_reference_page_reason_details_match_the_validator():
     ],
 )
 def test_each_table_of_kinds_names_exactly_the_kinds_of_the_kind_type(table):
-    assert set(table) == set(get_args(records_module.Kind))
+    assert set(table) == set(records_module.Kind)
 
 
 def test_the_kinds_allow_exactly_the_signal_sources_of_the_signal_source_type():
     allowed = set().union(*records_module.SOURCES_BY_KIND.values())
 
-    assert allowed == set(get_args(records_module.SignalSource))
+    assert allowed == set(records_module.SignalSource)
+
+
+def test_a_record_built_from_enum_members_dumps_their_values():
+    record = new_record(
+        records_module.Kind.PASS_FINISHED,
+        installation_id="example-slurm",
+        component=records_module.Component.BLUEPRINT,
+        status="failed",
+        observed_at="2026-11-10T09:00:00.000Z",
+        pass_id="pass-1",
+        seq=5,
+        stage=records_module.Stage.ATTRIBUTE,
+        reason=safe_reason(records_module.ReasonCode.CONTEXTS_FAILED, operation=records_module.Operation.ATTRIBUTE),
+    )
+    del record["record_id"]  # new for every record
+
+    assert json.dumps(record) == (
+        '{"schema_version": "1", "kind": "pass_finished", "installation_id": "example-slurm", "component": "blueprint", '
+        '"source": "report", "status": "failed", "observed_at": "2026-11-10T09:00:00.000Z", "pass_id": "pass-1", '
+        '"seq": 5, "stage": "attribute", "reason": {"code": "contexts_failed", "details": {"operation": "attribute"}}}'
+    )
+
+
+def test_a_problem_names_an_enum_member_by_its_value():
+    with pytest.raises(InvalidRecordError) as raised:
+        new_record(
+            records_module.Kind.EVIDENCE,
+            installation_id="example-slurm",
+            component=records_module.Component.BLUEPRINT,
+            status="ok",
+            source=records_module.SignalSource.PROBE,
+            pass_id="p",
+            seq=1,
+            connector="log.applog",
+            counts={"observations": 1},
+        )
+
+    assert raised.value.problems == ["source must be one of ['report'] for evidence records"]
 
 
 # Building records
