@@ -1040,7 +1040,7 @@ ORDINARY_TEXT = [
     "503 Server Error for url: https://logs.example.com/select",
     "connection to db.example.com:5432 refused",
     "risk-assessment-pipeline-v2-production-run",
-    "/lustre/fsw/portfolios/sw/users/alice/runs/llama-70b/slurm-4242.out",
+    "/scratch/users/alice/runs/llama-70b/slurm-4242.out",
     "node[001-004,010],gpu-[1-8]",
     "2026-11-10T08:00:00.000Z,alice@example.com",
     "kueue:v1:3f2a1b0c-9d8e-4f6a-8b7c-1d2e3f4a5b6c:9f86d081884c7d65",
@@ -1055,8 +1055,8 @@ ORDINARY_TEXT = [
     "GET /files/a%2Fb%20c.txt",
     # Kubernetes and cluster names, which are lowercase, that start like a key, and a name with no digit.
     "ml-team/sk-learn-hyperparam-search-v2",
-    "sk-hynix-icheon-gpu-cluster-a",
-    "sk-Hynix-Icheon-Gpu-Cluster-A",
+    "sk-research-east-gpu-cluster-a",
+    "sk-Research-East-Gpu-Cluster-A",
     "drivers/nvapi-regression-tests-nightly",
     "drivers/nvapi-regression-tests-v2-nightly",
     "nvapi-Regression-Tests-Nightly",
@@ -1139,7 +1139,7 @@ def test_credentials_are_rejected_in_selectors():
         ("job_id", "drivers/nvapi-regression-tests-nightly"),
         ("job_id", "infra/glpat-" + "rotation-job-nightly-runner"),
         ("job_id", "platform/xoxb-migration-bot-runner"),
-        ("cluster", "sk-hynix-icheon-gpu-cluster-a"),
+        ("cluster", "sk-research-east-gpu-cluster-a"),
     ],
 )
 def test_kubernetes_names_that_start_like_a_key_are_valid_identifiers(field, name):
