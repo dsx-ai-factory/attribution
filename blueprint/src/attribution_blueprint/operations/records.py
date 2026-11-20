@@ -319,6 +319,9 @@ def _one_of(values: Iterable[str]) -> list[str]:
     return sorted(str(value) for value in values)
 
 
+# The problem with a record that has no documented kind, which validate_record reports alone. It is built once, so
+# rejecting such a record does not list the kinds again.
+_KIND_PROBLEM = f"kind must be one of {_one_of(STATUSES_BY_KIND)}"
 # Allowlisted reason details: how to tell a valid value, and how to describe one.
 _DETAIL_CHECKS: Mapping[str, tuple[Callable[[Any], bool], str]] = {
     "error_type": (lambda v: isinstance(v, str) and _ERROR_TYPE.fullmatch(v) is not None, "an exception class name"),
@@ -686,7 +689,7 @@ def validate_record(record: object) -> list[str]:
         return ["record must be a JSON object"]
     kind = record.get("kind")
     if not isinstance(kind, str) or kind not in STATUSES_BY_KIND:
-        return [f"kind must be one of {_one_of(STATUSES_BY_KIND)}"]
+        return [_KIND_PROBLEM]
     return _RecordValidator(record, kind).problems()
 
 
