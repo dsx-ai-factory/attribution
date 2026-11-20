@@ -341,10 +341,14 @@ _REDACTED_NAME_IN_LOCATION = "<name>"
 # checks what comes before that text with a lookbehind after it.
 #
 # Words that end the name of a secret, such as password in DB_PASSWORD, "access_token" or sasl.password. pass and auth
-# count only as a whole word or after a separator, so bypass and oauth do not.
+# count only as a whole word or after a separator, so bypass and oauth do not. They also do not count when a colon joins
+# them to more text with no space or quote between, as in an identifier such as kafka:v1:auth:42 or an image such as
+# team/auth:v2.
+_NOT_JOINED_BY_A_COLON = r"(?!:[^\s\"'\\])"
 _SECRET_WORDS = (
     r"password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|account[_-]?key"
-    r"|private[_-]?key|credentials?|session[_-]?id|signature|sig|pass(?<![A-Za-z]pass)|auth(?<![A-Za-z]auth)"
+    r"|private[_-]?key|credentials?|session[_-]?id|signature|sig"
+    r"|pass(?<![A-Za-z]pass)" + _NOT_JOINED_BY_A_COLON + r"|auth(?<![A-Za-z]auth)" + _NOT_JOINED_BY_A_COLON
 )
 # The end of a secret's name. What comes before it in the name does not matter, so it is not part of the match.
 _SECRET_NAME = r"(?:" + _SECRET_WORDS + r")"

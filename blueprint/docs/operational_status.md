@@ -572,7 +572,9 @@ records yet.
     address, `localhost` or a `host:port`.
   - `Authorization` headers, and bearer and basic tokens.
   - `password=`-style pairs, including names such as `DB_PASSWORD`, `pass`
-    and `auth`, and JSON keys, escaped or not.
+    and `auth`, and JSON keys, escaped or not. After `pass` or `auth`, a colon
+    counts only before a space or a quote, so a name such as `team/auth:v2` is
+    not taken for a pair.
   - Command-line arguments such as `--password X` and `-u user:password`.
   - Common token formats, and private keys, plain or base64-encoded.
 

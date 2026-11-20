@@ -1029,6 +1029,8 @@ LEAKED_TEXT = [
     pytest.param("fetch --user=admin:" + SYNTHETIC_PASSWORD + " https://x.example.com", id="user-flag-with-equals"),
     # Each word that ends the name of a secret.
     pytest.param("user=admin pass=" + SYNTHETIC_PASSWORD, id="pass-pair"),
+    pytest.param("pass: " + SYNTHETIC_PASSWORD, id="pass-before-a-colon-and-a-space"),
+    pytest.param("auth:'" + SYNTHETIC_PASSWORD + "'", id="auth-before-a-colon-and-a-quote"),
     pytest.param("passwd=" + SYNTHETIC_PASSWORD, id="passwd-pair"),
     pytest.param("passphrase: " + SYNTHETIC_PASSWORD, id="passphrase-pair"),
     pytest.param("client_secret=" + SYNTHETIC_PASSWORD, id="secret-pair"),
@@ -1067,6 +1069,10 @@ ORDINARY_TEXT = [
     "pass_id=pass-20261110T080000Z-7d1e0c52",
     "cache bypass=true",
     "oauth=enabled",
+    # pass and auth joined to more text by a colon alone, as in identifiers and image names.
+    "ns/pass:1234",
+    "kafka:v1:auth:42",
+    "pulling registry.example.com/team/auth:v2",
     "python -u train.py",
     # -u that ends a word is not a flag, so the time after it is not read as user:password.
     "job eval-u 2026-11-10T08:00:00.000Z finished",
@@ -1166,6 +1172,11 @@ def test_credentials_are_rejected_in_selectors():
 )
 def test_kubernetes_names_that_start_like_a_key_are_valid_identifiers(field, name):
     assert validate_record(_evidence(execution={"context_id": "4242", field: name})) == []
+
+
+@pytest.mark.parametrize("job_id", ["ns/pass:1234", "kafka:v1:auth:42"])
+def test_an_identifier_that_joins_pass_or_auth_to_more_text_by_a_colon_is_valid(job_id):
+    assert validate_record(_evidence(execution={"context_id": "4242", "job_id": job_id})) == []
 
 
 def test_no_field_name_or_fixed_value_of_the_format_is_credential_like():
