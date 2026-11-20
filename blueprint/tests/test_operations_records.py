@@ -953,6 +953,16 @@ LEAKED_TEXT = [
     pytest.param("connect admin:" + "hunter2" + "@10.0.0.5 failed", id="user-information-before-an-ipv4-address"),
     pytest.param("svc:" + "hunter2pw" + "@localhost:5432", id="user-information-before-localhost"),
     pytest.param("admin:" + "hunter2" + "@db-1:5432", id="user-information-before-a-host-and-port"),
+    pytest.param(
+        "connect 1admin:" + SYNTHETIC_PASSWORD + "@10.0.0.5 failed", id="user-information-with-a-user-name-from-a-digit"
+    ),
+    pytest.param(
+        "connect _svc:" + SYNTHETIC_PASSWORD + "@db.example.com failed",
+        id="user-information-with-a-user-name-from-an-underscore",
+    ),
+    pytest.param(
+        "login .svc:" + SYNTHETIC_PASSWORD + "@db.example.com", id="user-information-with-a-user-name-from-a-dot"
+    ),
     pytest.param("token ghp_" + "a" * 36 + " expired", id="github-token"),
     pytest.param("token github_pat_" + "a" * 30 + " expired", id="github-fine-grained-token"),
     pytest.param("token glpat-" + "Ab1" * 7 + " expired", id="gitlab-token"),
@@ -1103,6 +1113,12 @@ def test_ordinary_text_is_not_mistaken_for_a_credential(text):
             "execution.job_id contains credential-like text",
             id="execution-job-id-json-web-token",
         ),
+        pytest.param(
+            "execution",
+            {"context_id": "4242", "job_id": "1admin:" + SYNTHETIC_PASSWORD + "@10.0.0.5"},
+            "execution.job_id contains credential-like text",
+            id="execution-job-id-user-information-with-a-user-name-from-a-digit",
+        ),
     ],
 )
 def test_credentials_are_rejected_in_any_field(field, value, problem):
@@ -1244,6 +1260,16 @@ def test_redact_text_keeps_ordinary_messages(text):
             "connect admin:p@" + SYNTHETIC_PASSWORD + "@db.example.com failed",
             "connect ***@db.example.com failed",
             id="user-information-without-a-scheme",
+        ),
+        pytest.param(
+            "connect 1admin:" + SYNTHETIC_PASSWORD + "@10.0.0.5 failed",
+            "connect ***@10.0.0.5 failed",
+            id="user-information-with-a-user-name-from-a-digit",
+        ),
+        pytest.param(
+            "dsn _svc:" + SYNTHETIC_PASSWORD + "@db-1:5432",
+            "dsn ***@db-1:5432",
+            id="user-information-with-a-user-name-from-an-underscore",
         ),
         pytest.param(
             "GET /select/logsql/query?query=x&sig=" + SYNTHETIC_PASSWORD + " failed",

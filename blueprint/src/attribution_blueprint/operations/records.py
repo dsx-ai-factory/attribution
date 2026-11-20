@@ -389,6 +389,10 @@ _HOST_AFTER_AT = (
 _SCHEMELESS_USERINFO = (
     r"(?<!\S)(?=[^\s@]*+@)(?>(\S*?)(?<![\w/@:.%+-])[A-Za-z][A-Za-z0-9._%+-]*:(?!//))\S*@(?=" + _HOST_AFTER_AT + ")"
 )
+# User info without a scheme whose user name starts with any user-name character, such as a digit or _, and whose
+# password holds neither : nor @. A time such as 08:00:00 has another colon where this needs an @. The pattern starts
+# only at the beginning of a run of user-name characters, and each of its scans stops at the next : or @.
+_SCHEMELESS_USERINFO_ANY_USER = r"(?<![\w/@:.%+-])[A-Za-z0-9._%+-]++:(?!//)[^\s@:]++@(?=" + _HOST_AFTER_AT + ")"
 _PRIVATE_KEY = r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
 # A key whose prefix a lowercase Kubernetes name can also start with must start a run of token characters, so its
 # lookaheads read each run once, and must contain an uppercase letter, which such a name never does.
@@ -426,6 +430,7 @@ _CREDENTIAL_PATTERNS = (
     re.compile(_PRIVATE_KEY),
     re.compile(_SCHEME + "(?!" + _MASKED_USERINFO + ")" + _AFTER_SCHEME),
     re.compile(_SCHEMELESS_USERINFO),
+    re.compile(_SCHEMELESS_USERINFO_ANY_USER),
     re.compile(r"(?i)" + _AUTH_HEADER + _SEPARATOR + _LIVE_VALUE),
     re.compile(r"(?i)\b(?:bearer|basic)\s+" + _AUTH_TOKEN),
     re.compile(r"(?i)" + _SECRET_NAME + _SEPARATOR + _LIVE_VALUE),
@@ -437,6 +442,7 @@ _REDACTIONS = (
     (re.compile(_PRIVATE_KEY + r".*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)", re.S), _MASK),
     (re.compile("(" + _SCHEME + ")" + _URL_USERINFO), r"\1" + _MASK + "@"),
     (re.compile(_SCHEMELESS_USERINFO), r"\1" + _MASK + "@"),
+    (re.compile(_SCHEMELESS_USERINFO_ANY_USER), _MASK + "@"),
     # A query string. Its scan for = stops at the next ?, where the next scan starts.
     (re.compile(r"\?[^\s#?]*=[^\s#]*"), "?" + _MASK),
     (re.compile(r"#[^\s#]*=[^\s#]*"), "#" + _MASK),
@@ -505,7 +511,9 @@ def redact_text(text: str) -> str:
     such as a mask followed directly by more of a value, the whole message is
     replaced. User info without a scheme, such as ``user:password@host``, is
     recognized before a dotted host name, an IPv4 address, ``localhost`` or a
-    ``host:port``, not before a bare single-label host or an IPv6 address.
+    ``host:port``, not before a bare single-label host or an IPv6 address. A
+    password that holds : or @ is recognized only after a user name that
+    starts with a letter.
     """
     text = " ".join(_mask(_normalize(_cut(text))).split())
     if len(text) > MAX_REDACTED_TEXT:
