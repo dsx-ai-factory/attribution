@@ -12,6 +12,7 @@ import pytest
 from attribution_blueprint.operations import (
     HEALTH_STATES,
     STATUSES_BY_KIND,
+    Assessment,
     Expectation,
     InvalidExpectationError,
     InvalidTimestampError,
@@ -201,6 +202,14 @@ def test_reference_page_expectation_fields_match_the_code():
     documented = set(re.findall(r"^\| `(\w+)` \|", section, flags=re.M))
 
     assert documented == Expectation.__required_keys__ | Expectation.__optional_keys__
+
+
+def test_reference_page_assessment_fields_match_the_code():
+    section = REFERENCE.read_text().split("### Assessments", 1)[1].split("\n#", 1)[0]
+
+    documented = set(re.findall(r"^\| `(\w+)` \|", section, flags=re.M))
+
+    assert documented == Assessment.__required_keys__ | Assessment.__optional_keys__
 
 
 def test_not_reporting_keeps_the_last_known_status():

@@ -202,7 +202,10 @@ The statuses mean:
     response cut at a size limit. No connector included with Blueprint
     reports it yet. VictoriaLogs reports an incomplete collection, which is
     `partial`. Loki, `local_file` and `kubectl_logs` stop at their page or
-    size limits without reporting it, which shows as `ok`.
+    size limits without raising `PartialCollectionError`, so their
+    `ConnectorReport` stays `ok` and the record's status does not show the
+    limit. Loki logs a warning and counts the truncation in its metrics, and
+    `local_file` logs a debug message.
   - `collection_failed`: the connector raised an error, so it returned no
     observations.
   - `not_sent`: no entry was accepted, and at least one observation failed.
@@ -307,10 +310,11 @@ attempts, so a later success never hides an earlier failure in the same pass.
 ## Health
 
 A Hub assesses each check, such as "passes of the hourly configuration on the
-`production` path" or "delivery to `db`", as one of six states. The check's
-expectation says what the installation owner expects from it: whether it
-applies, whether it is enabled and required, and its reporting deadline. Refer
-to [Expectations](#expectations).
+`production` path" or "delivery to `db`", as one of six states. That Stalled
+is not a seventh state is a proposal pending review; refer to
+[Progress](#progress). The check's expectation says what the installation
+owner expects from it: whether it applies, whether it is enabled and required,
+and its reporting deadline. Refer to [Expectations](#expectations).
 
 | State | Meaning |
 | --- | --- |
@@ -435,6 +439,17 @@ them whichever rule would decide, so those mistakes are reported rather than
 skipped. An unknown `timezone` is not an error: whole days then count as
 elapsed time, as rule 4 says. An `idle_at` that is not a record timestamp is
 ignored.
+
+### Assessments
+
+`derive_health` returns the check's assessment as an `Assessment`:
+
+| Field | Meaning |
+| --- | --- |
+| `state` | The health state, one of the six under [Health](#health). |
+| `explanation` | Why the check has its state, in words, such as `latest pass_finished is failed (contexts_failed)`. It names the reason code of a failure or an unreachable probe and any collection error, and ends with the expectation's `note`. For a check that does not apply, a `note` is the whole explanation. |
+| `last_status` | The `status` of `latest`, or `None` without a record. It is also `None` for a record that rule 3 cannot read or whose time is not a valid timestamp. |
+| `last_observed_at` | The `observed_at` time of `latest`, or `None` in the same cases as `last_status`. |
 
 ### Progress
 
@@ -602,9 +617,12 @@ credential-like text survives masking, such as the rest of a value after a
 mask, it replaces the whole message. Records never carry its output.
 
 Some identifying information can still appear. `reason.details.endpoint` names
-a host and a port. `execution.job_id` is the scheduler's own job ID: a number
-for Slurm, but `namespace/name` for Kueue and KAI, where the name is chosen by
-the user. `selectors.ids` lists job IDs, and `selectors.nodelist` names nodes.
+a host and a port. `execution.job_id` is the scheduler's own job ID: for Slurm,
+the job ID that `sacct` reports, such as `4242`, `4242_7` for an array task or
+`4242.0` for a job step; for Kueue and KAI, `namespace/name`, where the user
+chooses the name. A Kafka context copies its `execution` fields, including
+`cluster`, from its event, so they can hold any text that the event's producer
+chose. `selectors.ids` lists job IDs, and `selectors.nodelist` names nodes.
 
 ## Example
 
@@ -673,7 +691,8 @@ offers no stable external interfaces.
 - Proposed: within a version, fields and values are only added, never removed
   or redefined. Validators reject unknown fields and values, because that is
   what keeps free text and secrets out. So upgrade the Hub before Blueprint
-  whenever a field, kind, status, stage, reason code or detail is added.
+  whenever a field, kind, status, stage, reason code or detail is added, or a
+  value of `component`, `source` or the `operation` detail.
 - Proposed: a change that removes or redefines a field or value needs a new
   `schema_version`. A Hub then accepts both versions for as long as a
   supported Blueprint release sends the old one.
