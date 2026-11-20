@@ -207,7 +207,11 @@ class ReasonDetails(TypedDict, total=False):
 
 
 class Reason(TypedDict):
-    """Why a record has its status: a documented code and allowlisted details. Build it with ``safe_reason``."""
+    """Why a record has its status: a documented code and allowlisted details. Build it with ``safe_reason``.
+
+    ``code`` and the ``operation`` detail hold a member or its plain value,
+    as the fields of ``OperationalRecord`` that are typed with an enum do.
+    """
 
     code: ReasonCode
     details: NotRequired[ReasonDetails]
@@ -219,6 +223,14 @@ class OperationalRecord(TypedDict):
     The optional fields a record may have, and those it must have, depend on
     its ``kind``. ``validate_record`` enforces them, and the field reference
     lists them.
+
+    A field typed with an enum, such as ``kind``, holds what the producer
+    passed, a member or its plain value, and in a record read from JSON it
+    holds the plain value; ``new_record`` without a ``source`` stores
+    ``SignalSource.REPORT``. Both dump to the same JSON. Compare such a
+    field with a member or a string, never through ``.name``, ``.value`` or
+    ``is``. A serializer that accepts only exact types, such as
+    ``yaml.safe_dump``, needs the plain values, which ``str()`` gives.
     """
 
     schema_version: str

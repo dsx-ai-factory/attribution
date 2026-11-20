@@ -130,6 +130,12 @@ class Assessment(TypedDict):
     record whose schema_version, kind, status or reason code is not
     documented, and for a record whose time is not a valid timestamp, so they
     only ever hold documented values.
+
+    ``derive_health`` gives ``state`` as a ``HealthState`` member, which
+    equals its plain value and dumps to it as JSON. Compare it with a member
+    or a string, as an assessment read from JSON holds the plain value. A
+    serializer that accepts only exact types, such as ``yaml.safe_dump``,
+    needs the plain value, which ``str()`` gives.
     """
 
     state: HealthState
