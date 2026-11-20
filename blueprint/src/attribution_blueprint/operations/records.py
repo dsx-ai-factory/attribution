@@ -140,13 +140,15 @@ class Stage(StrEnum):
 
 
 # Each value set is built from its enum, so the two never disagree. The tables keyed by kind give each kind its own
-# values, so they are written out; tests check their kinds against Kind and their sources against SignalSource.
+# values, so they are written out; tests check their kinds against Kind and their sources against SignalSource. Their
+# keys are typed as str, because a record's kind is any string until it is found among them. Statuses stay plain
+# strings: each kind has its own set, and the sets share names such as failed, partial and ok.
 REASON_CODES: frozenset[ReasonCode] = frozenset(ReasonCode)
 OPERATIONS: frozenset[Operation] = frozenset(Operation)
 COMPONENTS: frozenset[Component] = frozenset(Component)
 STAGES: tuple[Stage, ...] = tuple(Stage)
 
-STATUSES_BY_KIND: Mapping[Kind, frozenset[str]] = {
+STATUSES_BY_KIND: Mapping[str, frozenset[str]] = {
     Kind.PASS_STARTED: frozenset({"started"}),
     Kind.HEARTBEAT: frozenset({"running"}),
     Kind.CONTEXT_STARTED: frozenset({"started"}),
@@ -158,7 +160,7 @@ STATUSES_BY_KIND: Mapping[Kind, frozenset[str]] = {
     Kind.PASS_FINISHED: frozenset({"succeeded", "partial", "failed", "no_work", "skipped"}),
     Kind.PROBE: frozenset({"ok", "failed", "unreachable"}),
 }
-SOURCES_BY_KIND: Mapping[Kind, frozenset[SignalSource]] = {
+SOURCES_BY_KIND: Mapping[str, frozenset[SignalSource]] = {
     **{kind: frozenset({SignalSource.REPORT}) for kind in STATUSES_BY_KIND},
     Kind.DELIVERY: frozenset({SignalSource.REPORT, SignalSource.PROBE}),
     Kind.PROBE: frozenset({SignalSource.PROBE, SignalSource.SCRAPE}),
@@ -279,7 +281,7 @@ _REQUIRED = (
 _COMMON_OPTIONAL = frozenset({"path", "producer_id", "collected_at", "component_instance", "component_version"})
 _PASS_FIELDS = frozenset({"config", "pass_id", "seq"})
 _SCOPE_FIELDS = frozenset({"window", "timezone", "selectors"})
-_OPTIONAL_BY_KIND: Mapping[Kind, frozenset[str]] = {
+_OPTIONAL_BY_KIND: Mapping[str, frozenset[str]] = {
     Kind.PASS_STARTED: _PASS_FIELDS | _SCOPE_FIELDS,
     Kind.HEARTBEAT: _PASS_FIELDS | {"stage", "execution", "counts"},
     Kind.CONTEXT_STARTED: _PASS_FIELDS | {"execution", "stage"},
@@ -289,7 +291,7 @@ _OPTIONAL_BY_KIND: Mapping[Kind, frozenset[str]] = {
     Kind.PASS_FINISHED: _PASS_FIELDS | _SCOPE_FIELDS | {"counts", "stage", "stage_ms", "duration_ms", "reason"},
     Kind.PROBE: frozenset({"counts", "duration_ms", "reason"}),
 }
-_REQUIRED_BY_KIND: Mapping[Kind, tuple[str, ...]] = {
+_REQUIRED_BY_KIND: Mapping[str, tuple[str, ...]] = {
     Kind.PASS_STARTED: ("pass_id", "seq"),
     Kind.HEARTBEAT: ("pass_id", "seq"),
     Kind.CONTEXT_STARTED: ("pass_id", "seq", "execution"),
@@ -299,7 +301,7 @@ _REQUIRED_BY_KIND: Mapping[Kind, tuple[str, ...]] = {
     Kind.PASS_FINISHED: ("pass_id", "seq"),
     Kind.PROBE: (),
 }
-_ALLOWED_BY_KIND: Mapping[Kind, frozenset[str]] = {
+_ALLOWED_BY_KIND: Mapping[str, frozenset[str]] = {
     kind: frozenset(_REQUIRED) | _COMMON_OPTIONAL | fields for kind, fields in _OPTIONAL_BY_KIND.items()
 }
 _EXECUTION_FIELDS = frozenset({"context_id", "scheduler", "job_id", "attempt_id", "cluster"})
