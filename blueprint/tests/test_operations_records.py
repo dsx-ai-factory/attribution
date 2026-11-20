@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import copy
 import json
 import pickle
 import re
@@ -337,6 +338,33 @@ def test_new_record_keeps_a_copy_of_the_dicts_it_is_given():
 
     assert record["counts"] == {"discovered": 1, "finished": 0}
     assert record["execution"] == {"context_id": "4242"}
+
+
+def test_a_resent_record_keeps_its_record_id_and_stays_valid_and_unchanged():
+    # A producer resends a record as it was built, so that consumers can drop the copy by its record_id.
+    record = new_record(
+        "pass_finished",
+        installation_id="example-slurm",
+        component="blueprint",
+        status="failed",
+        path="production",
+        observed_at="2026-11-10T09:00:00.000Z",
+        config="hourly",
+        pass_id="pass-1",
+        seq=5,
+        window={"start": "2026-11-10T08:00:00.000Z", "end": "2026-11-10T09:00:00.000Z"},
+        counts={"discovered": 2, "attempted": 2, "succeeded": 0, "failed": 2, "finished": 2},
+        stage_ms={"discover": 10, "collect": 200},
+        duration_ms=1500,
+        reason={"code": "contexts_failed"},
+    )
+    sent = json.loads(json.dumps(record))
+    resent = json.loads(json.dumps(sent))
+    before_validation = copy.deepcopy(resent)
+
+    assert (validate_record(sent), validate_record(resent)) == ([], [])
+    assert resent == before_validation
+    assert resent == record
 
 
 def test_an_invalid_record_error_keeps_its_problems_through_pickling():
