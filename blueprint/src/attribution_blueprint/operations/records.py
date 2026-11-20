@@ -826,9 +826,9 @@ class _RecordValidator:
             self._problems.append(f"{where} must be an object with at most {_MAX_COUNTS} entries")
             return
         for key, value in counts.items():
-            valid_key = isinstance(key, str) and (
-                key in _STAGE_SET if key_pattern is None else key_pattern.fullmatch(key)
-            )
+            # A name is compared with each stage rather than hashed, so a stage_ms that is a mapping but not a dict,
+            # with a name that cannot be hashed, is reported as not plain JSON instead of raising.
+            valid_key = isinstance(key, str) and (key in STAGES if key_pattern is None else key_pattern.fullmatch(key))
             if not valid_key:
                 self._problems.append(f"{where} has an invalid name {_shown(key)}")
             elif not _is_count(value):

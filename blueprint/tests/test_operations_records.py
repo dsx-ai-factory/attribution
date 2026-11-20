@@ -10,6 +10,7 @@ import ssl
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from types import MappingProxyType
@@ -1304,6 +1305,38 @@ def test_values_that_are_not_plain_json_are_rejected(overrides, problem):
 
 def test_a_mapping_that_is_not_a_dict_is_rejected_as_a_record():
     assert validate_record(MappingProxyType(_evidence())) == ["record must be a JSON object"]
+
+
+class UnhashableName(str):
+    """A name that cannot be hashed."""
+
+    __hash__ = None
+
+
+class PairMapping(Mapping):
+    """A mapping that is not a dict. It keeps its items as pairs, so its names need no hash."""
+
+    def __init__(self, *items):
+        self._items = items
+
+    def __getitem__(self, name):
+        for key, value in self._items:
+            if key == name:
+                return value
+        raise KeyError(name)
+
+    def __iter__(self):
+        return (key for key, _ in self._items)
+
+    def __len__(self):
+        return len(self._items)
+
+
+def test_a_stage_ms_mapping_with_a_name_that_cannot_be_hashed_is_reported_not_raised():
+    stage_ms = PairMapping((UnhashableName("collect"), 5))
+    finished = _pass_started(kind="pass_finished", status="succeeded", stage_ms=stage_ms)
+
+    assert validate_record(finished) == ["stage_ms is not a JSON value"]
 
 
 def test_a_credential_in_a_field_name_is_not_repeated_in_problems():
