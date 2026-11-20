@@ -299,6 +299,9 @@ _REQUIRED_BY_KIND: Mapping[Kind, tuple[str, ...]] = {
     Kind.PASS_FINISHED: ("pass_id", "seq"),
     Kind.PROBE: (),
 }
+_ALLOWED_BY_KIND: Mapping[Kind, frozenset[str]] = {
+    kind: frozenset(_REQUIRED) | _COMMON_OPTIONAL | fields for kind, fields in _OPTIONAL_BY_KIND.items()
+}
 _EXECUTION_FIELDS = frozenset({"context_id", "scheduler", "job_id", "attempt_id", "cluster"})
 _REASON_FIELDS = frozenset({"code", "details"})
 # The documented ranges of the http_status and errno reason details.
@@ -684,93 +687,195 @@ def validate_record(record: object) -> list[str]:
     kind = record.get("kind")
     if not isinstance(kind, str) or kind not in STATUSES_BY_KIND:
         return [f"kind must be one of {_one_of(STATUSES_BY_KIND)}"]
-
-    problems: list[str] = []
-    _check_fields(record, kind, problems)
-    _check_formats(record, problems)
-    _check_objects(record, problems)
-    _check_strings(record, problems)
-    return problems
+    return _RecordValidator(record, kind).problems()
 
 
-def _check_fields(record: Mapping[str, Any], kind: str, problems: list[str]) -> None:
-    """Check the fields that ``kind`` allows and requires, the schema version, and the fields with fixed values."""
-    allowed = set(_REQUIRED) | _COMMON_OPTIONAL | _OPTIONAL_BY_KIND[kind]
-    problems += [f"field {_shown(key)} is not allowed for {kind} records" for key in record if key not in allowed]
-    for key in _required_fields(record, kind):
-        if key not in record:
-            problems.append(f"field {key!r} is required for {kind} records")
+class _RecordValidator:
+    """Collect every way one record of a known kind breaks the format."""
 
-    if record.get("schema_version", SCHEMA_VERSION) != SCHEMA_VERSION:
-        problems.append(f"schema_version must be {SCHEMA_VERSION!r}")
-    _check_choice(record, "status", STATUSES_BY_KIND[kind], f" for {kind} records", problems)
-    _check_choice(record, "source", SOURCES_BY_KIND[kind], f" for {kind} records", problems)
-    _check_choice(record, "component", COMPONENTS, "", problems)
-    _check_choice(record, "stage", _STAGE_SET, "", problems)
+    def __init__(self, record: dict[str, Any], kind: str) -> None:
+        """Start without problems. ``kind`` is the record's kind, which the caller found in ``STATUSES_BY_KIND``."""
+        self._record = record
+        self._kind = kind
+        self._problems: list[str] = []
 
+    def problems(self) -> list[str]:
+        """Run every check in order, and return the problems that they found."""
+        self._check_fields()
+        self._check_formats()
+        self._check_objects()
+        self._check_strings()
+        return self._problems
 
-def _check_formats(record: Mapping[str, Any], problems: list[str]) -> None:
-    """Check the formats of labels, identifiers, names, the time zone, selectors, timestamps and integers."""
-    for key in ("installation_id", "path", "config", "connector", "destination", "component_instance"):
-        _check_pattern(record, key, _LABEL, problems)
-    for key in ("record_id", "pass_id", "producer_id"):
-        _check_pattern(record, key, _IDENTIFIER, problems)
-    _check_pattern(record, "component_version", _VERSION, problems)
-    _check_pattern(record, "evidence_source", _NAME, problems)
-    if "timezone" in record and not _is_zone_name(record["timezone"]):
-        problems.append("timezone must be an IANA time zone name, such as America/Los_Angeles")
-    if "selectors" in record:
-        _check_selectors(record["selectors"], problems)
-    for key in ("observed_at", "collected_at"):
-        if key in record and not _is_timestamp(record[key]):
-            problems.append(f"{key} must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp")
-    for key in ("seq", "duration_ms"):
-        if key in record and not _is_count(record[key]):
-            problems.append(f"{key} must be an integer from 0 to {MAX_INTEGER}")
+    def _check_fields(self) -> None:
+        """Check the fields that the kind allows and requires, the schema version, and the fields with fixed values."""
+        record, kind = self._record, self._kind
+        allowed = _ALLOWED_BY_KIND[kind]
+        self._problems += [
+            f"field {_shown(key)} is not allowed for {kind} records" for key in record if key not in allowed
+        ]
+        for key in self._required_fields():
+            if key not in record:
+                self._problems.append(f"field {key!r} is required for {kind} records")
 
+        if record.get("schema_version", SCHEMA_VERSION) != SCHEMA_VERSION:
+            self._problems.append(f"schema_version must be {SCHEMA_VERSION!r}")
+        self._check_choice("status", STATUSES_BY_KIND[kind], f" for {kind} records")
+        self._check_choice("source", SOURCES_BY_KIND[kind], f" for {kind} records")
+        self._check_choice("component", COMPONENTS, "")
+        self._check_choice("stage", _STAGE_SET, "")
 
-def _check_objects(record: Mapping[str, Any], problems: list[str]) -> None:
-    """Check ``execution``, ``window``, ``counts``, ``stage_ms`` and ``reason``, which hold objects."""
-    if "execution" in record:
-        _check_execution(record["execution"], problems)
-    if "window" in record:
-        _check_window(record["window"], problems)
-    if "counts" in record:
-        _check_counts(record["counts"], "counts", _NAME, problems)
-    if "stage_ms" in record:
-        _check_counts(record["stage_ms"], "stage_ms", None, problems)
-    if "reason" in record:
-        _check_reason(record["reason"], problems)
+    def _check_formats(self) -> None:
+        """Check the formats of labels, identifiers, names, the time zone, selectors, timestamps and integers."""
+        record = self._record
+        for key in ("installation_id", "path", "config", "connector", "destination", "component_instance"):
+            self._check_pattern(key, _LABEL)
+        for key in ("record_id", "pass_id", "producer_id"):
+            self._check_pattern(key, _IDENTIFIER)
+        self._check_pattern("component_version", _VERSION)
+        self._check_pattern("evidence_source", _NAME)
+        if "timezone" in record and not _is_zone_name(record["timezone"]):
+            self._problems.append("timezone must be an IANA time zone name, such as America/Los_Angeles")
+        if "selectors" in record:
+            self._check_selectors(record["selectors"])
+        for key in ("observed_at", "collected_at"):
+            if key in record and not _is_timestamp(record[key]):
+                self._problems.append(f"{key} must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp")
+        for key in ("seq", "duration_ms"):
+            if key in record and not _is_count(record[key]):
+                self._problems.append(f"{key} must be an integer from 0 to {MAX_INTEGER}")
 
+    def _check_objects(self) -> None:
+        """Check ``execution``, ``window``, ``counts``, ``stage_ms`` and ``reason``, which hold objects."""
+        record = self._record
+        if "execution" in record:
+            self._check_execution(record["execution"])
+        if "window" in record:
+            self._check_window(record["window"])
+        if "counts" in record:
+            self._check_counts(record["counts"], "counts", _NAME)
+        if "stage_ms" in record:
+            self._check_counts(record["stage_ms"], "stage_ms", None)
+        if "reason" in record:
+            self._check_reason(record["reason"])
 
-def _check_strings(record: dict[str, Any], problems: list[str]) -> None:
-    """Check the record's JSON shape, and every string value and field name for its length and credential-like text."""
-    strings, shape_problems = _scan(record)
-    problems += shape_problems
-    for where, text in strings:
-        if len(text) > MAX_STRING:
-            problems.append(f"{where} is longer than {MAX_STRING} characters")
-        elif _looks_like_a_credential(text):
-            problems.append(f"{where} contains credential-like text")
+    def _check_strings(self) -> None:
+        """Check the JSON shape, and every string value and field name for its length and credential-like text."""
+        strings, shape_problems = _scan(self._record)
+        self._problems += shape_problems
+        for where, text in strings:
+            if len(text) > MAX_STRING:
+                self._problems.append(f"{where} is longer than {MAX_STRING} characters")
+            elif _looks_like_a_credential(text):
+                self._problems.append(f"{where} contains credential-like text")
+
+    def _required_fields(self) -> list[str]:
+        record, kind = self._record, self._kind
+        required = [*_REQUIRED, *_REQUIRED_BY_KIND[kind]]
+        if kind == Kind.DELIVERY:
+            # A Blueprint delivery belongs to a pass; a Hub read-back names the attempt it checked.
+            required += ["pass_id", "seq"] if record.get("source") != SignalSource.PROBE else ["execution"]
+        if (
+            kind in (Kind.EVIDENCE, Kind.DELIVERY)
+            and "execution" not in record
+            and record.get("source") != SignalSource.PROBE
+        ):
+            required.append("counts")  # a pass summary for one connector or output
+        return required
+
+    def _check_choice(self, key: str, choices: frozenset[str], suffix: str) -> None:
+        record = self._record
+        if key in record and (not isinstance(record[key], str) or record[key] not in choices):
+            self._problems.append(f"{key} must be one of {_one_of(choices)}{suffix}")
+
+    def _check_pattern(self, key: str, pattern: re.Pattern[str]) -> None:
+        record = self._record
+        if key in record and (not isinstance(record[key], str) or pattern.fullmatch(record[key]) is None):
+            self._problems.append(f"{key} must match {pattern.pattern}")
+
+    def _check_execution(self, execution: Any) -> None:
+        if not isinstance(execution, Mapping):
+            self._problems.append("execution must be an object")
+            return
+        self._problems += [
+            f"execution.{_shown(key)} is not allowed" for key in execution if key not in _EXECUTION_FIELDS
+        ]
+        if "context_id" not in execution:
+            self._problems.append("execution.context_id is required")
+        for key in _EXECUTION_FIELDS & set(execution):
+            value = execution[key]
+            if not isinstance(value, str) or _IDENTIFIER.fullmatch(value) is None:
+                self._problems.append(
+                    f"execution.{key} must be printable ASCII without spaces, at most {MAX_STRING} characters"
+                )
+
+    def _check_window(self, window: Any) -> None:
+        if not isinstance(window, Mapping) or set(window) != _WINDOW_FIELDS:
+            self._problems.append("window must be an object with exactly start and end")
+            return
+        if not (_is_timestamp(window["start"]) and _is_timestamp(window["end"])):
+            self._problems.append("window.start and window.end must be YYYY-MM-DDTHH:MM:SS.mmmZ timestamps")
+        elif window["start"] > window["end"]:
+            self._problems.append("window.start must not be after window.end")
+
+    def _check_counts(self, counts: Any, where: str, key_pattern: re.Pattern[str] | None) -> None:
+        if not isinstance(counts, Mapping) or len(counts) > _MAX_COUNTS:
+            self._problems.append(f"{where} must be an object with at most {_MAX_COUNTS} entries")
+            return
+        for key, value in counts.items():
+            valid_key = isinstance(key, str) and (
+                key in _STAGE_SET if key_pattern is None else key_pattern.fullmatch(key)
+            )
+            if not valid_key:
+                self._problems.append(f"{where} has an invalid name {_shown(key)}")
+            elif not _is_count(value):
+                self._problems.append(f"{where}.{_location_name(key)} must be an integer from 0 to {MAX_INTEGER}")
+
+    def _check_reason(self, reason: Any) -> None:
+        if not isinstance(reason, Mapping):
+            self._problems.append("reason must be an object")
+            return
+        self._problems += [f"reason.{_shown(key)} is not allowed" for key in reason if key not in _REASON_FIELDS]
+        code = reason.get("code")
+        if not isinstance(code, str) or code not in REASON_CODES:
+            self._problems.append("reason.code must be one of the documented reason codes")
+        if "details" not in reason:
+            return
+        details = reason["details"]
+        if not isinstance(details, Mapping):
+            self._problems.append("reason.details must be an object")
+            return
+        self._problems += [
+            f"reason.details.{_shown(key)} is not allowed" for key in details if key not in _DETAIL_FIELDS
+        ]
+        for key, (valid, expected) in _DETAIL_CHECKS.items():
+            if key in details and not valid(details[key]):
+                self._problems.append(f"reason.details.{key} must be {expected}")
+
+    def _check_selectors(self, selectors: Any) -> None:
+        if not isinstance(selectors, Mapping) or not selectors:
+            self._problems.append("selectors must be an object with ids, nodelist or both")
+            return
+        self._problems += [
+            f"selectors.{_shown(key)} is not allowed" for key in selectors if key not in _SELECTOR_FIELDS
+        ]
+        ids = selectors.get("ids")
+        if "ids" in selectors and (
+            not isinstance(ids, list)
+            or not 0 < len(ids) <= MAX_SELECTED_IDS
+            or not all(isinstance(value, str) and _IDENTIFIER.fullmatch(value) for value in ids)
+        ):
+            self._problems.append(f"selectors.ids must be a list of 1 to {MAX_SELECTED_IDS} identifiers")
+        nodelist = selectors.get("nodelist")
+        if "nodelist" in selectors and (not isinstance(nodelist, str) or _IDENTIFIER.fullmatch(nodelist) is None):
+            self._problems.append(
+                f"selectors.nodelist must be printable ASCII without spaces, at most {MAX_STRING} characters"
+            )
 
 
 def _looks_like_a_credential(text: str) -> bool:
     """Return ``contains_credential(text)``, without scanning a name or fixed value of the format."""
     return text not in _FORMAT_WORDS and contains_credential(text)
-
-
-def _required_fields(record: Mapping[str, Any], kind: str) -> list[str]:
-    required = [*_REQUIRED, *_REQUIRED_BY_KIND[kind]]
-    if kind == Kind.DELIVERY:
-        # A Blueprint delivery belongs to a pass; a Hub read-back names the attempt it checked.
-        required += ["pass_id", "seq"] if record.get("source") != SignalSource.PROBE else ["execution"]
-    if (
-        kind in (Kind.EVIDENCE, Kind.DELIVERY)
-        and "execution" not in record
-        and record.get("source") != SignalSource.PROBE
-    ):
-        required.append("counts")  # a pass summary for one connector or output
-    return required
 
 
 def _normalize(text: str) -> str:
@@ -828,90 +933,6 @@ def _is_timestamp(value: Any) -> bool:
     except InvalidTimestampError:
         return False
     return True
-
-
-def _check_choice(
-    record: Mapping[str, Any], key: str, choices: frozenset[str], suffix: str, problems: list[str]
-) -> None:
-    if key in record and (not isinstance(record[key], str) or record[key] not in choices):
-        problems.append(f"{key} must be one of {_one_of(choices)}{suffix}")
-
-
-def _check_pattern(record: Mapping[str, Any], key: str, pattern: re.Pattern[str], problems: list[str]) -> None:
-    if key in record and (not isinstance(record[key], str) or pattern.fullmatch(record[key]) is None):
-        problems.append(f"{key} must match {pattern.pattern}")
-
-
-def _check_execution(execution: Any, problems: list[str]) -> None:
-    if not isinstance(execution, Mapping):
-        problems.append("execution must be an object")
-        return
-    problems += [f"execution.{_shown(key)} is not allowed" for key in execution if key not in _EXECUTION_FIELDS]
-    if "context_id" not in execution:
-        problems.append("execution.context_id is required")
-    for key in _EXECUTION_FIELDS & set(execution):
-        value = execution[key]
-        if not isinstance(value, str) or _IDENTIFIER.fullmatch(value) is None:
-            problems.append(f"execution.{key} must be printable ASCII without spaces, at most {MAX_STRING} characters")
-
-
-def _check_window(window: Any, problems: list[str]) -> None:
-    if not isinstance(window, Mapping) or set(window) != _WINDOW_FIELDS:
-        problems.append("window must be an object with exactly start and end")
-        return
-    if not (_is_timestamp(window["start"]) and _is_timestamp(window["end"])):
-        problems.append("window.start and window.end must be YYYY-MM-DDTHH:MM:SS.mmmZ timestamps")
-    elif window["start"] > window["end"]:
-        problems.append("window.start must not be after window.end")
-
-
-def _check_counts(counts: Any, where: str, key_pattern: re.Pattern[str] | None, problems: list[str]) -> None:
-    if not isinstance(counts, Mapping) or len(counts) > _MAX_COUNTS:
-        problems.append(f"{where} must be an object with at most {_MAX_COUNTS} entries")
-        return
-    for key, value in counts.items():
-        valid_key = isinstance(key, str) and (key in _STAGE_SET if key_pattern is None else key_pattern.fullmatch(key))
-        if not valid_key:
-            problems.append(f"{where} has an invalid name {_shown(key)}")
-        elif not _is_count(value):
-            problems.append(f"{where}.{_location_name(key)} must be an integer from 0 to {MAX_INTEGER}")
-
-
-def _check_reason(reason: Any, problems: list[str]) -> None:
-    if not isinstance(reason, Mapping):
-        problems.append("reason must be an object")
-        return
-    problems += [f"reason.{_shown(key)} is not allowed" for key in reason if key not in _REASON_FIELDS]
-    code = reason.get("code")
-    if not isinstance(code, str) or code not in REASON_CODES:
-        problems.append("reason.code must be one of the documented reason codes")
-    if "details" not in reason:
-        return
-    details = reason["details"]
-    if not isinstance(details, Mapping):
-        problems.append("reason.details must be an object")
-        return
-    problems += [f"reason.details.{_shown(key)} is not allowed" for key in details if key not in _DETAIL_FIELDS]
-    for key, (valid, expected) in _DETAIL_CHECKS.items():
-        if key in details and not valid(details[key]):
-            problems.append(f"reason.details.{key} must be {expected}")
-
-
-def _check_selectors(selectors: Any, problems: list[str]) -> None:
-    if not isinstance(selectors, Mapping) or not selectors:
-        problems.append("selectors must be an object with ids, nodelist or both")
-        return
-    problems += [f"selectors.{_shown(key)} is not allowed" for key in selectors if key not in _SELECTOR_FIELDS]
-    ids = selectors.get("ids")
-    if "ids" in selectors and (
-        not isinstance(ids, list)
-        or not 0 < len(ids) <= MAX_SELECTED_IDS
-        or not all(isinstance(value, str) and _IDENTIFIER.fullmatch(value) for value in ids)
-    ):
-        problems.append(f"selectors.ids must be a list of 1 to {MAX_SELECTED_IDS} identifiers")
-    nodelist = selectors.get("nodelist")
-    if "nodelist" in selectors and (not isinstance(nodelist, str) or _IDENTIFIER.fullmatch(nodelist) is None):
-        problems.append(f"selectors.nodelist must be printable ASCII without spaces, at most {MAX_STRING} characters")
 
 
 def _is_requests_error(error: BaseException | None) -> TypeGuard[requests.RequestException]:
