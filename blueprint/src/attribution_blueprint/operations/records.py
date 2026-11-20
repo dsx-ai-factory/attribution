@@ -426,12 +426,14 @@ _TOKEN_SHAPES = (
     r"LS0tLS1CRUdJTi[A-Za-z0-9+/=]*",
 )
 # Command-line arguments, alone or quoted in a list as an error that shows a command prints them: a flag that ends
-# with a secret word, such as --password X or --api-key X, and -u or --user with user:password. A user flag starts the
-# text or follows whitespace or a quote, as on a command line or in a list. Its value runs to the next whitespace,
-# quote or colon, so a flag that could also start inside that value, as in -u=-u=..., would read it again.
+# with a secret word, such as --password X or --api-key X, and -u or --user with user:password. A flag starts with a -
+# that follows no letter, digit, _ or -.
 _ARGUMENT_SEPARATOR = r"(?:[\"'],\s*|\s+)"
 _SECRET_FLAG = r"-(?<![\w-]-)-?[A-Za-z0-9_-]*?" + _SECRET_NAME + _ARGUMENT_SEPARATOR
-_USER_FLAG = r"-(?<![^\s\"']-)(?:u|-user)(?:" + _ARGUMENT_SEPARATOR + "|=)"
+_USER_FLAG = r"-(?<![\w-]-)(?:u|-user)(?:" + _ARGUMENT_SEPARATOR + "|=)"
+# The user name after a user flag. Its scan stops at a - where another flag could start, so in text such as
+# -u=-u=... each flag reads only as far as the next one.
+_FLAG_USER_NAME = r"(?:[^\s:'\"-]|(?<=[\w-])-)*+"
 
 _CREDENTIAL_PATTERNS = (
     re.compile(_PRIVATE_KEY),
@@ -442,7 +444,7 @@ _CREDENTIAL_PATTERNS = (
     re.compile(r"(?i)\b(?:bearer|basic)\s+" + _AUTH_TOKEN),
     re.compile(r"(?i)" + _SECRET_NAME + _SEPARATOR + _LIVE_VALUE),
     re.compile(r"(?i)" + _SECRET_FLAG + _LIVE_VALUE),
-    re.compile(_USER_FLAG + r"[\"']?[^\s:'\"]*:[^\s'\"]{2,}"),
+    re.compile(_USER_FLAG + r"[\"']?" + _FLAG_USER_NAME + r":[^\s'\"]{2,}"),
     *(re.compile(shape) for shape in _TOKEN_SHAPES),
 )
 _REDACTIONS = (
@@ -458,7 +460,10 @@ _REDACTIONS = (
     (re.compile(r"(?i)\b(bearer|basic)\s+" + _AUTH_TOKEN), r"\1 " + _MASK),
     (re.compile(r"(?i)(" + _SECRET_NAME + r")(" + _SEPARATOR + r")" + _VALUE), r"\1\2" + _MASK),
     (re.compile(r"(?i)(" + _SECRET_FLAG + r")(?:" + _QUOTED + r"|\S+)"), r"\1" + _MASK),
-    (re.compile("(" + _USER_FLAG + r")(?:\"[^\"\s:]*:[^\"]*\"|'[^'\s:]*:[^']*'|[^\s:'\"]*:\S+)"), r"\1" + _MASK),
+    (
+        re.compile("(" + _USER_FLAG + r")(?:\"[^\"\s:]*:[^\"]*\"|'[^'\s:]*:[^']*'|" + _FLAG_USER_NAME + r":\S+)"),
+        r"\1" + _MASK,
+    ),
     *((re.compile(shape), _MASK) for shape in _TOKEN_SHAPES),
     # Validation errors quote the rejected input, which can be observation text and can contain brackets. The mask
     # runs to the last ", input_type=" on the line, or else to the end of the line.

@@ -1027,6 +1027,8 @@ LEAKED_TEXT = [
     pytest.param("app -password " + SYNTHETIC_PASSWORD + " failed", id="single-dash-password-flag"),
     pytest.param("curl --user admin:" + SYNTHETIC_PASSWORD + " https://x.example.com", id="long-user-flag"),
     pytest.param("fetch --user=admin:" + SYNTHETIC_PASSWORD + " https://x.example.com", id="user-flag-with-equals"),
+    pytest.param("args=-u admin:" + SYNTHETIC_PASSWORD, id="user-flag-after-an-equals-sign"),
+    pytest.param("retries=3;-u admin:" + SYNTHETIC_PASSWORD + " failed", id="user-flag-after-a-semicolon"),
     # Each word that ends the name of a secret.
     pytest.param("user=admin pass=" + SYNTHETIC_PASSWORD, id="pass-pair"),
     pytest.param("pass: " + SYNTHETIC_PASSWORD, id="pass-before-a-colon-and-a-space"),
@@ -1373,6 +1375,11 @@ def test_redact_text_keeps_ordinary_messages(text):
             "curl -u admin:" + SYNTHETIC_PASSWORD + " https://x.example.com failed",
             "curl -u *** https://x.example.com failed",
             id="user-flag",
+        ),
+        pytest.param(
+            "args=-u svc-account:" + SYNTHETIC_PASSWORD + " failed",
+            "args=-u *** failed",
+            id="user-flag-after-an-equals-sign-with-a-hyphenated-user-name",
         ),
         pytest.param("token ghp_" + "a" * 36 + " expired", "token *** expired", id="github-token"),
         pytest.param("token github_pat_" + "a" * 30 + " expired", "token *** expired", id="github-fine-grained-token"),
