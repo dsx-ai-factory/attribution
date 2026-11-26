@@ -1,19 +1,24 @@
 # Operational Status Records
 
-Blueprint and an Operations Hub use one record format for operational status:
-whether attribution runs, where processing fails, and whether results reach
-their outputs. Blueprint reports records, and a Hub records what it observes
-when it probes the Attribution Service and the Kubernetes daemon. This page
-defines the record fields, the statuses each record can carry, and how a Hub
-turns records into health.
+Blueprint and the installation owner's monitoring stack use one record format
+for operational status: whether attribution runs, where processing fails, and
+whether results reach their outputs. Records are structured log events.
+Blueprint reports records, and monitoring reports what it observes when it
+probes or scrapes the Attribution Service and the Kubernetes daemon. A
+collector, such as an OpenTelemetry Collector, forwards records to a log
+platform, such as Loki, where the supplied health rules, alert rules,
+dashboards and runbooks use them. This page defines the record fields, the
+statuses each record can carry, and how the supplied health rules turn records
+into health.
 
 Records describe operation, not workloads. They never carry attribution
 verdicts, and they do not measure attribution accuracy.
 
 This page defines the format and its rules. The code validates records and
 derives health. Blueprint does not report records yet, and nothing in this
-repository receives them. Where this page says what a producer or a Hub does,
-it states what they must do once they exist.
+repository collects them. Where this page says what a producer, the collector,
+the log platform or the supplied rules do, it states what they must do once
+they exist.
 
 The code is in `attribution_blueprint.operations`:
 
@@ -27,13 +32,15 @@ The code is in `attribution_blueprint.operations`:
 ## Facts and health
 
 Producers report facts: a pass started, an evidence connector failed for one
-workload attempt, an output acknowledged a write. A Hub derives health from
-those facts and the installation owner's expectations. Producers never report
-health. Deadlines are part of each check's expectation. Stall detection is not
-built yet, and its threshold will be a setting, not a code constant, so
-changing a deadline, the stall threshold or whether an output is required
-needs no Blueprint release. That the health rules ship in this package is a
-proposal pending review.
+workload attempt, an output acknowledged a write. The supplied health rules
+derive health from those facts and the installation owner's expectations.
+Producers never report health. Deadlines are part of each check's expectation.
+Stall detection is not built yet, and its threshold will be a setting, not a
+code constant, so changing a deadline, the stall threshold or whether an output
+is required needs no Blueprint release. `derive_health` is the reference
+implementation of the supplied health rules and the oracle for their tests.
+That this reference implementation ships in this package is a proposal pending
+review.
 
 ## Record fields
 
@@ -54,7 +61,7 @@ refer to [Fields by kind](#fields-by-kind).
 | `component_version` | Version the component reports. |
 | `path` | Optional processing-path label from the deployment's configuration, such as `production` or `test`. It is metadata: Blueprint has no processing modes behind it. Records without a label are assessed together as unlabeled. There is no default, so an unlabeled pass is never reported as production. |
 | `producer_id` | Optional ID of the producer instance that built the record, such as an ID the reporting process generates when it starts. A restart gets a new one. That it is optional is a proposal pending review. |
-| `source` | How the observation was made: `report` (Blueprint reported it), `probe` (the Hub checked something itself) or `scrape` (the Hub read metrics). Blueprint's records are `report`. A `delivery` can also be a Hub read-back (`probe`), and a `probe` record is `probe` or `scrape`. |
+| `source` | How the observation was made: `report` (Blueprint reported it), `probe` (monitoring checked something itself, such as with an HTTP availability check, a blackbox check or a read-back of a stored result) or `scrape` (monitoring read the component's metrics). Blueprint's records are `report`. A `delivery` can also be a monitoring read-back (`probe`), and a `probe` record is `probe` or `scrape`. That monitoring reports its checks as `probe` and `scrape` records is a proposal pending review. |
 | `config` | Name of the Blueprint configuration, normally the configuration file name without `.toml`. |
 | `pass_id` | Identifies one pass: Blueprint's processing of one configuration, from discovery to output. This format says pass, not run, because Blueprint already uses run for other things, such as a stored attribution result. That `pass_id` serves as the run ID is a proposal pending review. Every record of a pass carries the same `path` and `config`. |
 | `seq` | Order of the record within its pass, starting at 0. A gap means records were lost. |
@@ -70,9 +77,9 @@ refer to [Fields by kind](#fields-by-kind).
 | `reason` | Why the record has its status: a documented `code` and optional allowlisted `details`. Never free text. Refer to [Reasons](#reasons). |
 | `counts` | Named non-negative integers. Refer to [Counts](#counts). |
 | `stage_ms` | Time spent in each stage, in milliseconds. |
-| `duration_ms` | Time the observed operation took, in milliseconds. On `pass_finished`, it also tells a Hub when the pass started. |
+| `duration_ms` | Time the observed operation took, in milliseconds. On `pass_finished`, it also tells the health rules when the pass started. |
 | `observed_at` | When the fact happened, set by the producer. |
-| `collected_at` | Set by the Hub: when it received the record, or, for a record the Hub made itself, when it collected the observation. A value that a producer sends is replaced. |
+| `collected_at` | Set by the collector or the log platform: when it received the record, or, for a record that monitoring made itself, when it collected the observation. A value that a producer sends is ignored or overwritten, so it never counts as the collection time. |
 
 Value formats:
 
@@ -123,7 +130,7 @@ Every limit in this list is a proposal pending review.
 Two kinds have extra rules:
 
 - A `delivery` that Blueprint reports (`source` `report`) also needs `pass_id`
-  and `seq`. A Hub read-back (`source` `probe`) needs `execution`.
+  and `seq`. A monitoring read-back (`source` `probe`) needs `execution`.
 - An `evidence` or reported `delivery` record without `execution` is a
   [pass summary](#pass-summaries) and needs `counts`.
 
@@ -136,9 +143,9 @@ Two kinds have extra rules:
 | `context_started` | Processing of one workload attempt begins. | `started` |
 | `context_finished` | Processing of one workload attempt ends. | `attributed`, `failed`, `conflicted` |
 | `evidence` | One evidence connector finished for one attempt, or as a pass summary. | `ok`, `partial`, `empty`, `truncated`, `collection_failed`, `not_sent`, `rejected`, `unavailable` |
-| `delivery` | One output finished for one attempt, as a pass summary, or when the Hub read a result back. | `acknowledged`, `verified`, `failed`, `uncertain` |
+| `delivery` | One output finished for one attempt, as a pass summary, or when monitoring read a result back. | `acknowledged`, `verified`, `failed`, `uncertain` |
 | `pass_finished` | A pass ends, including when it fails, or a configuration never ran. | `succeeded`, `partial`, `failed`, `no_work`, `skipped` |
-| `probe` | The Hub checked a component. | `ok`, `failed`, `unreachable` |
+| `probe` | Monitoring checked a component, such as with an HTTP availability check or a metrics scrape. | `ok`, `failed`, `unreachable` |
 
 The statuses mean:
 
@@ -193,7 +200,7 @@ The statuses mean:
   - `ok`: the connector collected without an error, at least one entry was
     accepted, and no observation failed or came back empty. Dropped entries,
     whatever their reason, do not change this; `counts` give them by reason,
-    so a Hub that must catch heavy drops reads them.
+    so an alert rule that must catch heavy drops reads them.
   - `partial`: the connector reported that its collection was incomplete, or
     some entries were accepted but some observations failed or came back
     empty.
@@ -220,13 +227,14 @@ The statuses mean:
   Kafka broker acknowledgement. `verified` means the stored result was read
   back. `uncertain` means the outcome is unknown, such as after a timeout.
 - `probe`: `ok` and `failed` mean the component answered and reported itself
-  healthy or unhealthy. `unreachable` means the Hub could not reach it, which
-  is a collection error rather than a component failure.
+  healthy or unhealthy. `unreachable` means monitoring could not reach it,
+  which is a collection error rather than a component failure.
 
 A killed pass leaves a `pass_started` record without a `pass_finished` record,
 and a killed attempt leaves a `context_started` record without a
-`context_finished` record. That is how a Hub lists unfinished work. A pass
-cannot report its own end after it is killed, so a Hub never waits for one.
+`context_finished` record. That is how a log query lists unfinished work. A
+pass cannot report its own end after it is killed, so the supplied rules never
+wait for one.
 
 ## Reasons
 
@@ -268,7 +276,7 @@ The list of codes is a proposal pending review, including the name
 | `not_found` | A read-back did not find the result. |
 | `mismatch` | A read-back found a different result. |
 | `unhealthy` | A component answered and reported itself unhealthy. |
-| `unreachable` | The Hub could not reach a component. |
+| `unreachable` | Monitoring could not reach a component. |
 
 ### Reason details
 
@@ -292,7 +300,7 @@ so a duplicate or late record never inflates them. Use these names:
 | `evidence` for one attempt | `observations`, `observations_failed`, `observations_empty`, `entries_accepted`, `entries_dropped_<reason>` |
 | `evidence` pass summary | `contexts_<status>`, such as `contexts_ok` and `contexts_collection_failed` |
 | `delivery` pass summary | `acknowledged`, `failed`, `uncertain`: the number of attempts with each status |
-| `delivery` Hub read-back | `checked`: how many results were read back |
+| `delivery` monitoring read-back | `checked`: how many results were read back |
 
 ## Pass summaries
 
@@ -304,15 +312,16 @@ severe status among the pass's attempts and the counts behind it:
 - For a connector: `collection_failed`, `not_sent`, `unavailable`, `rejected`,
   `truncated`, `partial`, `empty`, then `ok`.
 
-A Hub assesses an output or connector from its pass summaries, not from single
-attempts, so a later success never hides an earlier failure in the same pass.
+The supplied health rules assess an output or connector from its pass
+summaries, not from single attempts, so a later success never hides an earlier
+failure in the same pass.
 
 ## Health
 
-A Hub assesses each check, such as "passes of the hourly configuration on the
-`production` path" or "delivery to `db`", as one of six states. That Stalled
-is not a seventh state is a proposal pending review; refer to
-[Progress](#progress). The check's expectation says what the installation
+The supplied health rules assess each check, such as "passes of the hourly
+configuration on the `production` path" or "delivery to `db`", as one of six
+states. That Stalled is not a seventh state is a proposal pending review; refer
+to [Progress](#progress). The check's expectation says what the installation
 owner expects from it: whether it applies, whether it is enabled and required,
 and its reporting deadline. Refer to [Expectations](#expectations).
 
@@ -320,7 +329,7 @@ and its reporting deadline. Refer to [Expectations](#expectations).
 | --- | --- |
 | `healthy` | A recent record shows success. |
 | `failed` | A recent record shows failure, or a required check is not configured, as rule 2 proposes. |
-| `unknown` | No reliable information: the latest record cannot establish health, the Hub could not collect, or the latest record's time is more than five minutes ahead of the Hub's clock (refer to rule 3). |
+| `unknown` | No reliable information: the latest record cannot establish health, the check's records could not be collected, or the latest record's time is more than five minutes ahead of the time of the assessment (refer to rule 3). |
 | `not_reporting` | The check missed its reporting deadline, including a check that never reported. |
 | `not_configured` | An optional feature is disabled. |
 | `not_applicable` | The check does not apply to this installation. |
@@ -332,9 +341,9 @@ Each check uses its own records, and only some of them decide its health:
   never replaces another configuration's failure, and the next pass's
   `pass_started` or `heartbeat` record never replaces a failed pass.
 - Output and connector checks use pass summaries of one processing path. A
-  Hub read-back is a separate verification check.
+  monitoring read-back is a separate verification check.
 - Component checks use `probe` records. When the latest probe is
-  `unreachable`, the Hub assesses the latest `ok` or `failed` probe with the
+  `unreachable`, the rules assess the latest `ok` or `failed` probe with the
   reason as a collection error.
 
 The caller of `derive_health` picks these records and passes the latest one
@@ -377,15 +386,17 @@ that may decide the check, with the check's expectation.
    a check that was already late stays late. A window never makes a check due
    sooner than it would be without the window, as calendar days counted from
    the window's end could otherwise do near a daylight-saving change.
-5. With no record yet, a check is `unknown` if the Hub could not collect, if it
-   has no reporting deadline (such as an on-demand installation), or while it
-   is not late: it is waiting for the first record. Once late, it is
-   `not_reporting`. A check with a deadline but no `expected_since` and no
-   pass that found no work has no time to count from, so it is late at once.
+5. With no record yet, a check is `unknown` if its records could not be
+   collected, if it has no reporting deadline (such as an on-demand
+   installation), or while it is not late: it is waiting for the first record.
+   Once late, it is `not_reporting`. A check with a deadline but no
+   `expected_since` and no pass that found no work has no time to count from,
+   so it is late at once.
 6. A late check with a record is `not_reporting`. The assessment keeps the last
    status and its time, and names any collection error, but never shows them
    as healthy.
-7. If the Hub could not collect, a fresh record gives `unknown`.
+7. If the check's records could not be collected, a fresh record gives
+   `unknown`.
 8. Otherwise the latest record decides. Success statuses (`succeeded`,
    `no_work`, `attributed`, `ok`, `acknowledged`, `verified`) are `healthy`.
    Failure statuses (`failed`, `partial` for a pass, `collection_failed`,
@@ -456,8 +467,8 @@ ignored.
 Idle, Stalled, Catching up and Current describe progress, not health. That
 Stalled is a progress label shown beside the six health states, rather than a
 health state of its own, is a proposal pending review. The code does not
-derive them yet. A Hub that does derives them from the same records, and
-shows `unknown` when the records cannot support them:
+derive them yet. Rules that derive them will use the same records, and show
+`unknown` when the records cannot support them:
 
 - Idle: the latest pass is `no_work`.
 - Stalled: a pass has no `pass_finished` record and keeps sending heartbeats,
@@ -488,7 +499,7 @@ proposed outcome.
 | The next pass fails. | `pass_finished` `failed` | `failed`, with the reason code |
 | The following pass succeeds. | `pass_finished` `succeeded` | `healthy`; the failed pass stays in history |
 | An on-demand installation is idle for a week. | `pass_finished` `succeeded`, no deadline | `healthy` |
-| The Hub cannot reach the Service. | The latest `ok` probe, with a collection error | `unknown`, last status kept |
+| Monitoring cannot reach the Service. | The latest `ok` probe, with a collection error | `unknown`, last status kept |
 | A Kafka write times out. | `delivery` pass summary `uncertain` | `unknown` |
 | One write to `db` fails and a later write in the same pass succeeds. | `delivery` pass summary `failed` | `failed` |
 | Kafka acknowledges every write but `db` fails one. | One pass summary per output | `healthy` for Kafka, `failed` for `db` |
@@ -513,16 +524,19 @@ proposed outcome.
 - `observed_at` comes from the producer's clock, so keep producer clocks
   synchronized.
 
-The ordering rule below is a proposal pending review, because it relies on
-producer clocks.
+The ordering rule below, and its statement in terms of log queries, are a
+proposal pending review, because they rely on producer clocks.
 
-A Hub orders the records of one check by their observation time, capped at
-five minutes after the Hub received them, then by `seq`, then by `record_id`.
-While a producer's clock is at most five minutes ahead of the Hub's, a record
-from it that arrives late or is resent never replaces a newer record from the
-same clock. A clock further ahead cannot pin a check's state, because its
-records are ranked by when the Hub received them, and health shows `unknown`
-while the latest record's time is more than five minutes in the future.
+A log query that picks the latest record of one check keeps one record per
+`record_id`, then orders the check's records by `observed_at` capped at five
+minutes after `collected_at`, the time the collector or log platform received
+them, then by `seq`, then by `record_id`. The latest record is the last in
+that order. While a producer's clock is at most five minutes ahead of the
+clock that sets `collected_at`, a record from it that arrives late or is
+resent never replaces a newer record from the same clock. A clock further
+ahead cannot pin a check's state, because its records are ranked by when they
+were received, and health shows `unknown` while the latest record's time is
+more than five minutes in the future.
 
 Ordering is only as good as producer clocks:
 
@@ -675,14 +689,16 @@ succeeds, one fails, one is interrupted and one is killed.
 
 ## Versioning and compatibility
 
-The format is version `"1"`. A Hub rejects a record whose `schema_version` or
-`kind` it does not know, rather than guess at its meaning. A rejected record
-never decides a check's health. So a check with a reporting deadline becomes
-`not_reporting` once the deadline passes without a valid record that the check
-uses: for a pass check, a `pass_finished` record, not a `pass_started` or
-`heartbeat` record (refer to [Health](#health)). A check without a reporting
-deadline, such as one for an on-demand installation, keeps the state of its
-last valid record, or stays `unknown` if it has none.
+The format is version `"1"`. The supplied health rules skip a record whose
+`schema_version` or `kind` they do not know, rather than guess at its meaning.
+A skipped record never decides a check's health. So a check with a reporting
+deadline becomes `not_reporting` once the deadline passes without a valid
+record that the check uses: for a pass check, a `pass_finished` record, not a
+`pass_started` or `heartbeat` record (refer to [Health](#health)). A check
+without a reporting deadline, such as one for an on-demand installation, keeps
+the state of its last valid record, or stays `unknown` if it has none. That the
+rules skip such a record, rather than the collector rejecting it, is a proposal
+pending review.
 
 The rules marked as proposed need a maintainer's agreement, because
 [SUPPORT.md](../../SUPPORT.md#interface-compatibility) says that Blueprint
@@ -690,12 +706,13 @@ offers no stable external interfaces.
 
 - Proposed: within a version, fields and values are only added, never removed
   or redefined. Validators reject unknown fields and values, because that is
-  what keeps free text and secrets out. So upgrade the Hub before Blueprint
+  what keeps free text and secrets out. So upgrade the supplied rules and
+  dashboards, and anything else that validates records, before Blueprint
   whenever a field, kind, status, stage, reason code or detail is added, or a
   value of `component`, `source` or the `operation` detail.
 - Proposed: a change that removes or redefines a field or value needs a new
-  `schema_version`. A Hub then accepts both versions for as long as a
-  supported Blueprint release sends the old one.
+  `schema_version`. The supplied rules then accept both versions for as long
+  as a supported Blueprint release sends the old one.
 - `evidence_source` is an open label, so a new evidence source needs no
   consumer change.
 - No Blueprint release reports records yet, and a release without reporting
@@ -704,8 +721,8 @@ offers no stable external interfaces.
   `not_reporting` once it passes, and checks without one, such as on-demand
   configurations, stay `unknown`.
 - Reporting must stay optional when it is added: Blueprint must never need a
-  Hub to run, and a Blueprint deployment without reporting settings must work
-  as it did before.
+  monitoring stack to run, and a Blueprint deployment without reporting
+  settings must work as it did before.
 
 Records are plain JSON and do not depend on a transport. Proposed: a transport
 that uses the [CloudEvents specification](https://github.com/cloudevents/spec)
