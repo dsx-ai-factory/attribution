@@ -106,7 +106,6 @@ class Component(StrEnum):
     BLUEPRINT = "blueprint"
     ATTRIBUTION_SERVICE = "attribution_service"
     KUBERNETES_DAEMON = "kubernetes_daemon"
-    HUB = "hub"
 
 
 class Kind(StrEnum):

@@ -351,7 +351,7 @@ class CaseInsensitive(str):
         pytest.param(_evidence(kind=OwnEquality("evidence")), [UNKNOWN_KIND_PROBLEM], id="kind"),
         pytest.param(
             _evidence(component=OwnEquality("blueprint")),
-            ["component must be one of ['attribution_service', 'blueprint', 'hub', 'kubernetes_daemon']"],
+            ["component must be one of ['attribution_service', 'blueprint', 'kubernetes_daemon']"],
             id="component",
         ),
         pytest.param(
@@ -645,7 +645,7 @@ def test_a_status_of_another_kind_is_rejected():
         pytest.param("status", [EVIDENCE_STATUS_PROBLEM], id="status"),
         pytest.param(
             "component",
-            ["component must be one of ['attribution_service', 'blueprint', 'hub', 'kubernetes_daemon']"],
+            ["component must be one of ['attribution_service', 'blueprint', 'kubernetes_daemon']"],
             id="component",
         ),
         pytest.param("source", ["source must be one of ['report'] for evidence records"], id="source"),

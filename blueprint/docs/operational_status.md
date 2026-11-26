@@ -49,7 +49,7 @@ refer to [Fields by kind](#fields-by-kind).
 | `record_id` | Unique record ID, set once when the record is built. A resend keeps it, so consumers drop duplicates. |
 | `kind` | What was observed. Refer to [Record kinds](#record-kinds). |
 | `installation_id` | Stable ID of one independently operated Attribution deployment, such as `example-slurm`. |
-| `component` | The component the record describes: `blueprint`, `attribution_service`, `kubernetes_daemon` (the Pod placement recorder used with Kueue and KAI) or `hub`. This closed list is a proposal pending review. |
+| `component` | The component the record describes: `blueprint`, `attribution_service` or `kubernetes_daemon` (the Pod placement recorder used with Kueue and KAI). This closed list is a proposal pending review. |
 | `component_instance` | Operator-chosen name for one instance of the component, such as `service-a`. Never a URL. |
 | `component_version` | Version the component reports. |
 | `path` | Optional processing-path label from the deployment's configuration, such as `production` or `test`. It is metadata: Blueprint has no processing modes behind it. Records without a label are assessed together as unlabeled. There is no default, so an unlabeled pass is never reported as production. |
