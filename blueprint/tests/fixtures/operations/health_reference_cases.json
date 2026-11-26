@@ -1,0 +1,421 @@
+{
+  "description": "Reference cases of the health rules: the situations and transitions tables of blueprint/tests/test_operations_health.py, with the assessment that derive_health gives for each. A test of the health rules supplied for a monitoring stack replays each case: it assesses the check at now from latest, expectation and options, and expects assessment. test_the_reference_cases_are_the_cases_of_the_health_tables keeps this file in step with the tables.",
+  "cases": [
+    {
+      "id": "never-reported-with-deadline",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": null,
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "not_reporting", "explanation": "no record has been received", "last_status": null, "last_observed_at": null}
+    },
+    {
+      "id": "never-reported-on-demand",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": null,
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": null},
+      "options": {},
+      "assessment": {"state": "unknown", "explanation": "no record yet, and the check has no reporting deadline", "last_status": null, "last_observed_at": null}
+    },
+    {
+      "id": "recent-success",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "succeeded", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "healthy", "explanation": "latest pass_finished is succeeded", "last_status": "succeeded", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "idle-pass",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "no_work", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "healthy", "explanation": "latest pass_finished is no_work", "last_status": "no_work", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "missed-deadline",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "succeeded", "observed_at": "2026-11-10T09:00:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "not_reporting", "explanation": "no record within the 7200 s reporting deadline", "last_status": "succeeded", "last_observed_at": "2026-11-10T09:00:00.000Z"}
+    },
+    {
+      "id": "on-demand-silence-is-not-a-failure",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "succeeded", "observed_at": "2026-11-03T09:00:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": null},
+      "options": {},
+      "assessment": {"state": "healthy", "explanation": "latest pass_finished is succeeded", "last_status": "succeeded", "last_observed_at": "2026-11-03T09:00:00.000Z"}
+    },
+    {
+      "id": "failed-pass",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "failed", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "failed", "explanation": "latest pass_finished is failed", "last_status": "failed", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "partial-pass",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "partial", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "failed", "explanation": "latest pass_finished is partial", "last_status": "partial", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "skipped-pass",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "skipped", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "unknown", "explanation": "latest pass_finished status skipped does not establish health", "last_status": "skipped", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "acknowledged-delivery",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "delivery", "status": "acknowledged", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "healthy", "explanation": "latest delivery is acknowledged", "last_status": "acknowledged", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "verified-delivery",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "delivery", "status": "verified", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "healthy", "explanation": "latest delivery is verified", "last_status": "verified", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "uncertain-delivery",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "delivery", "status": "uncertain", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "unknown", "explanation": "latest delivery status uncertain does not establish health", "last_status": "uncertain", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "failed-delivery",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "delivery", "status": "failed", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "failed", "explanation": "latest delivery is failed", "last_status": "failed", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "partial-evidence",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "evidence", "status": "partial", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "unknown", "explanation": "latest evidence status partial does not establish health", "last_status": "partial", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "empty-evidence",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "evidence", "status": "empty", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "unknown", "explanation": "latest evidence status empty does not establish health", "last_status": "empty", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "all-entries-dropped",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "evidence", "status": "rejected", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "unknown", "explanation": "latest evidence status rejected does not establish health", "last_status": "rejected", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "evidence-not-sent",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "evidence", "status": "not_sent", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "failed", "explanation": "latest evidence is not_sent", "last_status": "not_sent", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "unavailable-evidence",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "evidence", "status": "unavailable", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "failed", "explanation": "latest evidence is unavailable", "last_status": "unavailable", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "component-reports-unhealthy",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "probe", "status": "failed", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "failed", "explanation": "latest probe is failed", "last_status": "failed", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "component-unreachable",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "probe", "status": "unreachable", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "unknown", "explanation": "monitoring could not reach the component", "last_status": "unreachable", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "collection-error-with-fresh-record",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "probe", "status": "ok", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {"collection_error": "metrics endpoint timed out"},
+      "assessment": {"state": "unknown", "explanation": "collection error: metrics endpoint timed out", "last_status": "ok", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "collection-error-without-record",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": null,
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {"collection_error": "metrics endpoint timed out"},
+      "assessment": {"state": "unknown", "explanation": "collection error: metrics endpoint timed out", "last_status": null, "last_observed_at": null}
+    },
+    {
+      "id": "future-time",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "probe", "status": "ok", "observed_at": "2026-11-10T12:10:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "unknown", "explanation": "the record time is in the future; check the producer clock", "last_status": "ok", "last_observed_at": "2026-11-10T12:10:00.000Z"}
+    },
+    {
+      "id": "invalid-time",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "probe", "status": "ok", "observed_at": "10 Nov 2026 08:00"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "unknown", "explanation": "the record time is not a valid timestamp", "last_status": null, "last_observed_at": null}
+    },
+    {
+      "id": "optional-off",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": null,
+      "expectation": {"applicable": true, "enabled": false, "required": false, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "not_configured", "explanation": "the optional feature is disabled", "last_status": null, "last_observed_at": null}
+    },
+    {
+      "id": "required-not-configured",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": null,
+      "expectation": {"applicable": true, "enabled": false, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "failed", "explanation": "a required check is not configured", "last_status": null, "last_observed_at": null}
+    },
+    {
+      "id": "not-applicable",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "probe", "status": "ok", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": false, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "not_applicable", "explanation": "the check does not apply to this installation", "last_status": "ok", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "active-for-an-hour-without-a-record",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": null,
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200, "expected_since": "2026-11-10T11:00:00.000Z"},
+      "options": {},
+      "assessment": {"state": "unknown", "explanation": "waiting for the first record, due by 2026-11-10T13:00:00.000Z", "last_status": null, "last_observed_at": null}
+    },
+    {
+      "id": "never-reported-two-hours-after-becoming-active",
+      "now": "2026-11-10T13:30:00.000Z",
+      "latest": null,
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200, "expected_since": "2026-11-10T11:00:00.000Z"},
+      "options": {},
+      "assessment": {"state": "not_reporting", "explanation": "no record has been received", "last_status": null, "last_observed_at": null}
+    },
+    {
+      "id": "first-pass-finishes",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "succeeded", "observed_at": "2026-11-10T11:58:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200, "expected_since": "2026-11-10T11:00:00.000Z"},
+      "options": {},
+      "assessment": {"state": "healthy", "explanation": "latest pass_finished is succeeded", "last_status": "succeeded", "last_observed_at": "2026-11-10T11:58:00.000Z"}
+    },
+    {
+      "id": "no-pass-finishes-for-two-hours",
+      "now": "2026-11-10T14:30:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "succeeded", "observed_at": "2026-11-10T11:58:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200, "expected_since": "2026-11-10T11:00:00.000Z"},
+      "options": {},
+      "assessment": {"state": "not_reporting", "explanation": "no record within the 7200 s reporting deadline", "last_status": "succeeded", "last_observed_at": "2026-11-10T11:58:00.000Z"}
+    },
+    {
+      "id": "next-pass-fails",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "failed", "observed_at": "2026-11-10T11:30:00.000Z", "reason": {"code": "contexts_failed"}},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "failed", "explanation": "latest pass_finished is failed (contexts_failed)", "last_status": "failed", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "following-pass-succeeds",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "succeeded", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "healthy", "explanation": "latest pass_finished is succeeded", "last_status": "succeeded", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "on-demand-installation-idle-for-a-week",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "succeeded", "observed_at": "2026-11-03T12:00:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": null},
+      "options": {},
+      "assessment": {"state": "healthy", "explanation": "latest pass_finished is succeeded", "last_status": "succeeded", "last_observed_at": "2026-11-03T12:00:00.000Z"}
+    },
+    {
+      "id": "monitoring-cannot-reach-the-service",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "probe", "status": "ok", "observed_at": "2026-11-10T11:30:00.000Z", "component": "attribution_service"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {"collection_error": "connection_failed"},
+      "assessment": {"state": "unknown", "explanation": "collection error: connection_failed", "last_status": "ok", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "kafka-write-times-out",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "delivery", "status": "uncertain", "observed_at": "2026-11-10T11:30:00.000Z", "destination": "events", "counts": {"uncertain": 1}},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "unknown", "explanation": "latest delivery status uncertain does not establish health", "last_status": "uncertain", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "failed-write-before-a-successful-one",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "delivery", "status": "failed", "observed_at": "2026-11-10T11:30:00.000Z", "destination": "db", "counts": {"acknowledged": 1, "failed": 1}},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "failed", "explanation": "latest delivery is failed", "last_status": "failed", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "one-pass-summary-per-output-1",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "delivery", "status": "acknowledged", "observed_at": "2026-11-10T11:30:00.000Z", "destination": "events", "counts": {"acknowledged": 117}},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "healthy", "explanation": "latest delivery is acknowledged", "last_status": "acknowledged", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "one-pass-summary-per-output-2",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "delivery", "status": "failed", "observed_at": "2026-11-10T11:30:00.000Z", "destination": "db", "counts": {"acknowledged": 116, "failed": 1}},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "failed", "explanation": "latest delivery is failed", "last_status": "failed", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "optional-output-disabled",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": null,
+      "expectation": {"applicable": true, "enabled": false, "required": false, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "not_configured", "explanation": "the optional feature is disabled", "last_status": null, "last_observed_at": null}
+    },
+    {
+      "id": "required-output-not-configured",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": null,
+      "expectation": {"applicable": true, "enabled": false, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "failed", "explanation": "a required check is not configured", "last_status": null, "last_observed_at": null}
+    },
+    {
+      "id": "kubernetes-check-on-a-slurm-only-installation-1",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": null,
+      "expectation": {"applicable": false, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "not_applicable", "explanation": "the check does not apply to this installation", "last_status": null, "last_observed_at": null}
+    },
+    {
+      "id": "kubernetes-check-on-a-slurm-only-installation-2",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "probe", "status": "failed", "observed_at": "2026-11-10T11:30:00.000Z", "component": "kubernetes_daemon"},
+      "expectation": {"applicable": false, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "not_applicable", "explanation": "the check does not apply to this installation", "last_status": "failed", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "producer-clock-ten-minutes-ahead",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "succeeded", "observed_at": "2026-11-10T12:10:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "unknown", "explanation": "the record time is in the future; check the producer clock", "last_status": "succeeded", "last_observed_at": "2026-11-10T12:10:00.000Z"}
+    },
+    {
+      "id": "configurations-labeled-production-and-test-1",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "succeeded", "observed_at": "2026-11-10T11:30:00.000Z", "path": "test", "config": "hourly-test"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "healthy", "explanation": "latest pass_finished is succeeded", "last_status": "succeeded", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "configurations-labeled-production-and-test-2",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "failed", "observed_at": "2026-11-10T11:30:00.000Z", "path": "production", "config": "hourly"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "failed", "explanation": "latest pass_finished is failed", "last_status": "failed", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "maintenance-window-starts-while-current-1",
+      "now": "2026-11-10T09:30:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "succeeded", "observed_at": "2026-11-10T07:00:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200, "maintenance": [{"start": "2026-11-10T08:00:00.000Z", "end": "2026-11-10T10:00:00.000Z"}]},
+      "options": {},
+      "assessment": {"state": "healthy", "explanation": "latest pass_finished is succeeded", "last_status": "succeeded", "last_observed_at": "2026-11-10T07:00:00.000Z"}
+    },
+    {
+      "id": "maintenance-window-starts-while-current-2",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "succeeded", "observed_at": "2026-11-10T07:00:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200, "maintenance": [{"start": "2026-11-10T08:00:00.000Z", "end": "2026-11-10T10:00:00.000Z"}]},
+      "options": {},
+      "assessment": {"state": "healthy", "explanation": "latest pass_finished is succeeded", "last_status": "succeeded", "last_observed_at": "2026-11-10T07:00:00.000Z"}
+    },
+    {
+      "id": "maintenance-window-starts-while-current-3",
+      "now": "2026-11-10T12:00:00.001Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "succeeded", "observed_at": "2026-11-10T07:00:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200, "maintenance": [{"start": "2026-11-10T08:00:00.000Z", "end": "2026-11-10T10:00:00.000Z"}]},
+      "options": {},
+      "assessment": {"state": "not_reporting", "explanation": "no record within the 7200 s reporting deadline", "last_status": "succeeded", "last_observed_at": "2026-11-10T07:00:00.000Z"}
+    },
+    {
+      "id": "idle-passes-find-no-work-1",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "pass_finished", "status": "no_work", "observed_at": "2026-11-10T11:30:00.000Z"},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {},
+      "assessment": {"state": "healthy", "explanation": "latest pass_finished is no_work", "last_status": "no_work", "last_observed_at": "2026-11-10T11:30:00.000Z"}
+    },
+    {
+      "id": "idle-passes-find-no-work-2",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "delivery", "status": "acknowledged", "observed_at": "2026-11-10T02:00:00.000Z", "destination": "db", "counts": {"acknowledged": 3}},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {"idle_at": "2026-11-10T11:30:00.000Z"},
+      "assessment": {"state": "healthy", "explanation": "latest delivery is acknowledged", "last_status": "acknowledged", "last_observed_at": "2026-11-10T02:00:00.000Z"}
+    },
+    {
+      "id": "idle-passes-find-no-work-3",
+      "now": "2026-11-10T12:00:00.000Z",
+      "latest": {"schema_version": "1", "kind": "evidence", "status": "ok", "observed_at": "2026-11-10T02:00:00.000Z", "connector": "log.applog", "counts": {"contexts_ok": 3}},
+      "expectation": {"applicable": true, "enabled": true, "required": true, "deadline_seconds": 7200},
+      "options": {"idle_at": "2026-11-10T11:30:00.000Z"},
+      "assessment": {"state": "healthy", "explanation": "latest evidence is ok", "last_status": "ok", "last_observed_at": "2026-11-10T02:00:00.000Z"}
+    }
+  ]
+}

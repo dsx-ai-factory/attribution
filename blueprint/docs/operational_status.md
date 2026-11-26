@@ -40,7 +40,10 @@ code constant, so changing a deadline, the stall threshold or whether an output
 is required needs no Blueprint release. `derive_health` is the reference
 implementation of the supplied health rules and the oracle for their tests.
 That this reference implementation ships in this package is a proposal pending
-review.
+review. `blueprint/tests/fixtures/operations/health_reference_cases.json` holds
+reference cases: a latest record, an expectation, options and a time, with the
+assessment that `derive_health` gives for them. A test of the supplied rules
+replays each case and expects that assessment.
 
 ## Record fields
 

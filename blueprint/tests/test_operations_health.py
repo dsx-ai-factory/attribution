@@ -47,64 +47,64 @@ def _at_time(text: str) -> datetime:
     return datetime.fromisoformat(text).replace(tzinfo=UTC)
 
 
-@pytest.mark.parametrize(
-    ("latest", "expectation", "options", "state"),
-    [
-        pytest.param(None, HOURLY, {}, "not_reporting", id="never-reported-with-deadline"),
-        pytest.param(None, ON_DEMAND, {}, "unknown", id="never-reported-on-demand"),
-        pytest.param(_record("pass_finished", "succeeded"), HOURLY, {}, "healthy", id="recent-success"),
-        pytest.param(_record("pass_finished", "no_work"), HOURLY, {}, "healthy", id="idle-pass"),
-        pytest.param(
-            _record("pass_finished", "succeeded", "2026-11-10T09:00:00.000Z"),
-            HOURLY,
-            {},
-            "not_reporting",
-            id="missed-deadline",
-        ),
-        pytest.param(
-            _record("pass_finished", "succeeded", "2026-11-03T09:00:00.000Z"),
-            ON_DEMAND,
-            {},
-            "healthy",
-            id="on-demand-silence-is-not-a-failure",
-        ),
-        pytest.param(_record("pass_finished", "failed"), HOURLY, {}, "failed", id="failed-pass"),
-        pytest.param(_record("pass_finished", "partial"), HOURLY, {}, "failed", id="partial-pass"),
-        pytest.param(_record("pass_finished", "skipped"), HOURLY, {}, "unknown", id="skipped-pass"),
-        pytest.param(_record("delivery", "acknowledged"), HOURLY, {}, "healthy", id="acknowledged-delivery"),
-        pytest.param(_record("delivery", "verified"), HOURLY, {}, "healthy", id="verified-delivery"),
-        pytest.param(_record("delivery", "uncertain"), HOURLY, {}, "unknown", id="uncertain-delivery"),
-        pytest.param(_record("delivery", "failed"), HOURLY, {}, "failed", id="failed-delivery"),
-        pytest.param(_record("evidence", "partial"), HOURLY, {}, "unknown", id="partial-evidence"),
-        pytest.param(_record("evidence", "empty"), HOURLY, {}, "unknown", id="empty-evidence"),
-        pytest.param(_record("evidence", "rejected"), HOURLY, {}, "unknown", id="all-entries-dropped"),
-        pytest.param(_record("evidence", "not_sent"), HOURLY, {}, "failed", id="evidence-not-sent"),
-        pytest.param(_record("evidence", "unavailable"), HOURLY, {}, "failed", id="unavailable-evidence"),
-        pytest.param(_record("probe", "failed"), HOURLY, {}, "failed", id="component-reports-unhealthy"),
-        pytest.param(_record("probe", "unreachable"), HOURLY, {}, "unknown", id="component-unreachable"),
-        pytest.param(
-            _record("probe", "ok"),
-            HOURLY,
-            {"collection_error": "metrics endpoint timed out"},
-            "unknown",
-            id="collection-error-with-fresh-record",
-        ),
-        pytest.param(
-            None,
-            HOURLY,
-            {"collection_error": "metrics endpoint timed out"},
-            "unknown",
-            id="collection-error-without-record",
-        ),
-        pytest.param(_record("probe", "ok", "2026-11-10T12:10:00.000Z"), HOURLY, {}, "unknown", id="future-time"),
-        pytest.param(_record("probe", "ok", "10 Nov 2026 08:00"), HOURLY, {}, "unknown", id="invalid-time"),
-        pytest.param(None, {**HOURLY, "enabled": False, "required": False}, {}, "not_configured", id="optional-off"),
-        pytest.param(None, {**HOURLY, "enabled": False}, {}, "failed", id="required-not-configured"),
-        pytest.param(
-            _record("probe", "ok"), {**HOURLY, "applicable": False}, {}, "not_applicable", id="not-applicable"
-        ),
-    ],
-)
+# The cases of test_each_situation_gives_its_documented_health_state: a latest record, an expectation, the options
+# of derive_health and the state they give at NOW.
+SITUATIONS = [
+    pytest.param(None, HOURLY, {}, "not_reporting", id="never-reported-with-deadline"),
+    pytest.param(None, ON_DEMAND, {}, "unknown", id="never-reported-on-demand"),
+    pytest.param(_record("pass_finished", "succeeded"), HOURLY, {}, "healthy", id="recent-success"),
+    pytest.param(_record("pass_finished", "no_work"), HOURLY, {}, "healthy", id="idle-pass"),
+    pytest.param(
+        _record("pass_finished", "succeeded", "2026-11-10T09:00:00.000Z"),
+        HOURLY,
+        {},
+        "not_reporting",
+        id="missed-deadline",
+    ),
+    pytest.param(
+        _record("pass_finished", "succeeded", "2026-11-03T09:00:00.000Z"),
+        ON_DEMAND,
+        {},
+        "healthy",
+        id="on-demand-silence-is-not-a-failure",
+    ),
+    pytest.param(_record("pass_finished", "failed"), HOURLY, {}, "failed", id="failed-pass"),
+    pytest.param(_record("pass_finished", "partial"), HOURLY, {}, "failed", id="partial-pass"),
+    pytest.param(_record("pass_finished", "skipped"), HOURLY, {}, "unknown", id="skipped-pass"),
+    pytest.param(_record("delivery", "acknowledged"), HOURLY, {}, "healthy", id="acknowledged-delivery"),
+    pytest.param(_record("delivery", "verified"), HOURLY, {}, "healthy", id="verified-delivery"),
+    pytest.param(_record("delivery", "uncertain"), HOURLY, {}, "unknown", id="uncertain-delivery"),
+    pytest.param(_record("delivery", "failed"), HOURLY, {}, "failed", id="failed-delivery"),
+    pytest.param(_record("evidence", "partial"), HOURLY, {}, "unknown", id="partial-evidence"),
+    pytest.param(_record("evidence", "empty"), HOURLY, {}, "unknown", id="empty-evidence"),
+    pytest.param(_record("evidence", "rejected"), HOURLY, {}, "unknown", id="all-entries-dropped"),
+    pytest.param(_record("evidence", "not_sent"), HOURLY, {}, "failed", id="evidence-not-sent"),
+    pytest.param(_record("evidence", "unavailable"), HOURLY, {}, "failed", id="unavailable-evidence"),
+    pytest.param(_record("probe", "failed"), HOURLY, {}, "failed", id="component-reports-unhealthy"),
+    pytest.param(_record("probe", "unreachable"), HOURLY, {}, "unknown", id="component-unreachable"),
+    pytest.param(
+        _record("probe", "ok"),
+        HOURLY,
+        {"collection_error": "metrics endpoint timed out"},
+        "unknown",
+        id="collection-error-with-fresh-record",
+    ),
+    pytest.param(
+        None,
+        HOURLY,
+        {"collection_error": "metrics endpoint timed out"},
+        "unknown",
+        id="collection-error-without-record",
+    ),
+    pytest.param(_record("probe", "ok", "2026-11-10T12:10:00.000Z"), HOURLY, {}, "unknown", id="future-time"),
+    pytest.param(_record("probe", "ok", "10 Nov 2026 08:00"), HOURLY, {}, "unknown", id="invalid-time"),
+    pytest.param(None, {**HOURLY, "enabled": False, "required": False}, {}, "not_configured", id="optional-off"),
+    pytest.param(None, {**HOURLY, "enabled": False}, {}, "failed", id="required-not-configured"),
+    pytest.param(_record("probe", "ok"), {**HOURLY, "applicable": False}, {}, "not_applicable", id="not-applicable"),
+]
+
+
+@pytest.mark.parametrize(("latest", "expectation", "options", "state"), SITUATIONS)
 def test_each_situation_gives_its_documented_health_state(latest, expectation, options, state):
     assert derive_health(latest, NOW, expectation, **options)["state"] == state
 
@@ -1344,3 +1344,68 @@ def test_each_transitions_row_names_the_states_of_its_case():
     assert len(cells) == len(TRANSITIONS)
     assert {case.id: _named_states(cell) for case, cell in zip(TRANSITIONS, cells, strict=True)} == expected
     assert _named_states(daylight_saving) == ["healthy", "not_reporting"]
+
+
+# The reference cases: the situations and transitions tables above, exported as JSON, so that tests of the health
+# rules supplied for a monitoring stack can replay them and expect the assessments of derive_health.
+REFERENCE_CASES = Path(__file__).parent / "fixtures" / "operations" / "health_reference_cases.json"
+OPTIONS = ("collection_error", "idle_at")
+
+
+def _table_cases():
+    """Yield the id, derive_health arguments and expected assessment fields of each case of the two tables.
+
+    A transition with more than one check gives one case per check, numbered from 1.
+    """
+    for case in SITUATIONS:
+        latest, expectation, options, state = case.values
+        yield case.id, _check(latest, expectation, **options), {"state": state}
+    for case in TRANSITIONS:
+        checks, expected = case.values
+        for number, (check, (state, explanation, last_status)) in enumerate(zip(checks, expected, strict=True), 1):
+            case_id = case.id if len(checks) == 1 else f"{case.id}-{number}"
+            yield case_id, check, {"state": state, "explanation": explanation, "last_status": last_status}
+
+
+def _as_reference_case(case_id: str, check: Mapping[str, object]) -> dict:
+    """The inputs of a reference case, as the JSON file holds them, from its ``derive_health`` arguments."""
+    options = {key: check[key] for key in OPTIONS if key in check}
+    return json.loads(
+        json.dumps(
+            {
+                "id": case_id,
+                "now": utc_timestamp(check["now"]),
+                "latest": check["latest"],
+                "expectation": check["expectation"],
+                "options": options,
+            }
+        )
+    )
+
+
+def _replayed(case: Mapping[str, object]) -> dict:
+    """The ``derive_health`` arguments of a reference case read from JSON."""
+    now = datetime.fromisoformat(case["now"])
+    return {"latest": case["latest"], "now": now, "expectation": case["expectation"], **case["options"]}
+
+
+def _reference_cases() -> list[dict]:
+    return json.loads(REFERENCE_CASES.read_text())["cases"]
+
+
+def test_the_reference_cases_are_the_cases_of_the_health_tables():
+    """Each reference case has the inputs of its table case and the assessment fields that the table expects."""
+    tables = list(_table_cases())
+    cases = _reference_cases()
+
+    assert [case["id"] for case in cases] == [case_id for case_id, _check, _expected in tables]
+    for case, (case_id, check, expected) in zip(cases, tables, strict=True):
+        assert {key: case[key] for key in ("id", "now", "latest", "expectation", "options")} == _as_reference_case(
+            case_id, check
+        )
+        assert {key: case["assessment"][key] for key in expected} == expected
+
+
+@pytest.mark.parametrize("case", _reference_cases(), ids=lambda case: case["id"])
+def test_each_reference_case_replays_to_its_assessment(case):
+    assert derive_health(**_replayed(case)) == case["assessment"]
