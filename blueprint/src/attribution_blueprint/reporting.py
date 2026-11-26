@@ -69,7 +69,13 @@ _OPERATION_BY_STAGE = {
     Stage.OUTPUT: Operation.WRITE,
 }
 _PASS_COUNTS = ("discovered", "attempted", "succeeded", "failed", "conflicted", "finished")
-_EXECUTION_KEYS = (("context_id", "id"), ("scheduler", "scheduler"), ("job_id", "job_id"), ("attempt_id", "attempt_id"))
+_EXECUTION_KEYS = (
+    ("context_id", "id"),
+    ("scheduler", "scheduler"),
+    ("job_id", "job_id"),
+    ("attempt_id", "attempt_id"),
+    ("cluster", "cluster"),
+)
 _MAX_SELECTOR_IDS = 100
 _MAX_COUNTS = 32
 _NOT_A_NAME = re.compile(r"[^a-z0-9_]+")

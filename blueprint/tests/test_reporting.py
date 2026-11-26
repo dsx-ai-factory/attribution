@@ -494,3 +494,14 @@ def test_a_metrics_connector_is_named_by_its_metrics_section(tmp_path):
     records = [json.loads(line) for line in log_file.read_text().splitlines()]
     evidence = _of(records, "evidence")[0]
     assert (evidence["connector"], evidence["evidence_source"]) == ("metrics.node_metrics", "node_metrics")
+
+
+def test_a_cluster_that_the_context_carries_is_copied_into_the_identity(tmp_path):
+    records = _report(tmp_path, [{**_ctx("1"), "cluster": "cluster-a", "name": "not-copied"}])
+    assert _of(records, "context_started")[0]["execution"] == {
+        "context_id": "1",
+        "scheduler": "slurm",
+        "job_id": "1",
+        "attempt_id": "0",
+        "cluster": "cluster-a",
+    }
