@@ -587,6 +587,26 @@ def contains_credential(text: str) -> bool:
     return decoded != text and any(pattern.search(decoded) for pattern in _CREDENTIAL_PATTERNS)
 
 
+def is_label(value: object) -> bool:
+    """Return True for a valid label, such as an ``installation_id``, ``path``, ``config`` or ``destination``."""
+    return isinstance(value, str) and _LABEL.fullmatch(value) is not None
+
+
+def is_identifier(value: object) -> bool:
+    """Return True for a valid identifier, such as an ``execution`` field or one of ``selectors.ids``."""
+    return isinstance(value, str) and _IDENTIFIER.fullmatch(value) is not None
+
+
+def is_name(value: object) -> bool:
+    """Return True for a valid ``evidence_source`` or count name, such as ``node_metrics``."""
+    return isinstance(value, str) and _NAME.fullmatch(value) is not None
+
+
+def is_version(value: object) -> bool:
+    """Return True for a valid ``component_version``, such as ``1.2.3+build.7``."""
+    return isinstance(value, str) and _VERSION.fullmatch(value) is not None
+
+
 def is_timezone(name: object) -> bool:
     """Return True for an IANA time zone name, such as ``America/Los_Angeles``, in this system's time zone database.
 
