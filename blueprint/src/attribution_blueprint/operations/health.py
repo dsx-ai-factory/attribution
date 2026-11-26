@@ -5,9 +5,11 @@
 
 A check is one thing an operator expects to work, such as "passes of the
 hourly configuration on the production path" or "delivery to the results
-output". Producers only report facts (``operations.records``). A Hub
-evaluates each check with ``derive_health`` from the latest conclusive record
-for the check and the check's ``Expectation``, which the caller supplies.
+output". Producers only report facts (``operations.records``). The health
+rules supplied for the monitoring stack evaluate each check from the latest
+conclusive record for the check and the check's ``Expectation``.
+``derive_health`` is the reference implementation of those rules and the
+oracle for their tests; its caller supplies the record and the expectation.
 Health is never reported by producers, so changing an expectation never needs
 a producer release.
 
@@ -165,9 +167,9 @@ def derive_health(
     never reads healthy and none of its values reach the assessment.
 
     ``now`` must be timezone-aware. ``collection_error`` is a short, already
-    safe description of why the Hub could not collect this check's records.
-    Any string, even an empty one, is a collection error; None means that the
-    Hub could collect. ``idle_at`` is the time of the newest pass that found
+    safe description of why monitoring could not collect this check's
+    records. Any string, even an empty one, is a collection error; None means
+    that monitoring could collect them. ``idle_at`` is the time of the newest pass that found
     no work, for a connector or output check that such a pass keeps fresh; a
     value that is not a record timestamp is ignored.
 
@@ -299,7 +301,7 @@ class _HealthRules:
     ) -> Assessment:
         """Apply rule 5: assess a check that has no record yet.
 
-        It is unknown, or not_reporting once it is late and the Hub could collect.
+        It is unknown, or not_reporting once it is late and its records could be collected.
         """
         if self._collection_error is not None:
             return _assess(HealthState.UNKNOWN, self._noted(_collection_note(self._collection_error)), None)
@@ -331,7 +333,7 @@ class _HealthRules:
         return _assess(HealthState.NOT_REPORTING, self._noted(stale), self._latest)
 
     def _assess_collection_error(self) -> Assessment | None:
-        """Apply rule 7: give unknown for a fresh record when the Hub could not collect."""
+        """Apply rule 7: give unknown for a fresh record when the check's records could not be collected."""
         if self._collection_error is None:
             return None
         return _assess(HealthState.UNKNOWN, self._noted(_collection_note(self._collection_error)), self._latest)
@@ -350,7 +352,8 @@ class _HealthRules:
         if fact in FAILED_FACTS:
             return _assess(HealthState.FAILED, self._noted(f"latest {fact[0]} is {fact[1]}{detail}"), latest)
         if fact == _UNREACHABLE_PROBE:
-            return _assess(HealthState.UNKNOWN, self._noted(f"the Hub could not reach the component{detail}"), latest)
+            explanation = f"monitoring could not reach the component{detail}"
+            return _assess(HealthState.UNKNOWN, self._noted(explanation), latest)
         explanation = f"latest {fact[0]} status {fact[1]} does not establish health"
         return _assess(HealthState.UNKNOWN, self._noted(explanation), latest)
 

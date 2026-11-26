@@ -233,7 +233,7 @@ def test_a_probe_whose_kind_equals_only_a_plain_string_could_not_reach_the_compo
 
     assert derive_health(latest, NOW, HOURLY) == {
         "state": "unknown",
-        "explanation": "the Hub could not reach the component",
+        "explanation": "monitoring could not reach the component",
         "last_status": "unreachable",
         "last_observed_at": "2026-11-10T11:30:00.000Z",
     }
@@ -1173,7 +1173,7 @@ TRANSITIONS = [
             )
         ],
         [("unknown", "collection error: connection_failed", "ok")],
-        id="hub-cannot-reach-the-service",
+        id="monitoring-cannot-reach-the-service",
     ),
     pytest.param(
         [_check(_record("delivery", "uncertain", destination="events", counts={"uncertain": 1}), HOURLY)],

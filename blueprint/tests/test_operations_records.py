@@ -132,7 +132,7 @@ def test_examples_cover_every_kind_and_status():
     assert covered == {(kind, status) for kind, statuses in STATUSES_BY_KIND.items() for status in statuses}
 
 
-def test_examples_include_a_delivery_for_one_attempt_a_pass_summary_and_a_hub_read_back():
+def test_examples_include_a_delivery_for_one_attempt_a_pass_summary_and_a_monitoring_read_back():
     # Each example delivery as its source and whether it names an attempt.
     deliveries = {
         (record["source"], "execution" in record) for _name, record in _examples() if record["kind"] == "delivery"
@@ -611,7 +611,7 @@ def test_a_reported_delivery_without_its_pass_is_rejected():
     ]
 
 
-def test_a_hub_read_back_without_an_attempt_is_rejected():
+def test_a_monitoring_read_back_without_an_attempt_is_rejected():
     read_back = _delivery(source="probe", status="verified", counts={"checked": 1})
     for key in ("pass_id", "seq", "execution"):
         read_back.pop(key)

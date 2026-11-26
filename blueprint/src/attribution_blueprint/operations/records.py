@@ -5,9 +5,11 @@
 
 A record is one timestamped fact about operation: a pass or a workload attempt
 started or finished, an evidence connector or an output succeeded or failed,
-or a Hub checked a component. Producers report facts only. A Hub derives
-health from them with ``attribution_blueprint.operations.health``, so changing
-a threshold never needs a producer release.
+or monitoring checked a component. Producers report facts only, as
+structured log events. The health rules supplied for the monitoring stack
+derive health from them, and ``attribution_blueprint.operations.health`` is
+the reference implementation of those rules, so changing a threshold never
+needs a producer release.
 
 ``validate_record`` enforces the format: the fields each kind allows, value
 formats and limits, and a scan that rejects credential-like text. A reason is a
@@ -800,7 +802,7 @@ class _RecordValidator:
         record, kind = self._record, self._kind
         required = [*_REQUIRED, *_REQUIRED_BY_KIND[kind]]
         if kind == _DELIVERY_KIND:
-            # A Blueprint delivery belongs to a pass; a Hub read-back names the attempt it checked.
+            # A Blueprint delivery belongs to a pass; a monitoring read-back names the attempt it checked.
             required += ["pass_id", "seq"] if record.get("source") != _PROBE_SOURCE else ["execution"]
         if kind in _PASS_SUMMARY_KINDS and "execution" not in record and record.get("source") != _PROBE_SOURCE:
             required.append("counts")  # a pass summary for one connector or output
