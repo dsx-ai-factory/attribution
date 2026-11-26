@@ -20,7 +20,10 @@ from __future__ import annotations
 
 import os
 import tomllib
-from dataclasses import dataclass
+from dataclasses import (
+    dataclass,
+    field as dataclass_field,
+)
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
@@ -34,6 +37,7 @@ from attribution_blueprint.connectors.metrics import MetricsConnector
 from attribution_blueprint.connectors.outputs import OutputConnector
 from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.mca_registry import _PARAM
+from attribution_blueprint.reporting import ReportingSettings
 from attribution_blueprint.types import Source
 
 # --- Schema ------------------------------------------------------------------
@@ -51,6 +55,11 @@ if "attribution" not in _registry._FRAMEWORKS:
     )
 if "workload" not in _registry._FRAMEWORKS:
     _registry.register_framework(name="workload", direct_params={"gpus_per_node": _PARAM})
+if "reporting" not in _registry._FRAMEWORKS:
+    _registry.register_framework(
+        name="reporting",
+        direct_params={"installation_id": _PARAM, "path": _PARAM, "log_file": _PARAM},
+    )
 
 # Auto-discover every connector package under attribution_blueprint.connectors.
 # Each package registers its framework and/or component via side-effect imports
@@ -559,6 +568,9 @@ class Config:
     log_connectors: list[LogConnector]
     metrics_connectors: list[MetricsConnector]
     gpus_per_node: int | None = None
+    # Names of `outputs`, in the same order: the `<name>` of each `[output.<name>]`.
+    output_names: list[str] = dataclass_field(default_factory=list)
+    reporting: ReportingSettings | None = None
 
 
 def _coerce_int(value: Any, field: str) -> int:
@@ -641,6 +653,11 @@ def build_config(merged: dict) -> Config:
         if gpus_per_node <= 0:
             raise MCAError(f"workload.gpus_per_node must be positive, got {gpus_per_node}")
 
+    try:
+        reporting = ReportingSettings.from_section(merged.get("reporting"))
+    except ValueError as exc:
+        raise MCAError(str(exc)) from exc
+
     return Config(
         attribution=attribution,
         execution_context_adapters=[eca],
@@ -648,6 +665,8 @@ def build_config(merged: dict) -> Config:
         log_connectors=log_connectors,
         metrics_connectors=metrics_connectors,
         gpus_per_node=gpus_per_node,
+        output_names=list(merged.get("output") or {}) or ["default"],
+        reporting=reporting,
     )
 
 

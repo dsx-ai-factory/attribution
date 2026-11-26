@@ -15,8 +15,11 @@ Records describe operation, not workloads. They never carry attribution
 verdicts, and they do not measure attribution accuracy.
 
 This page defines the format and its rules. The code validates records and
-derives health. Blueprint does not report records yet, and nothing in this
-repository collects them. Where this page says what a producer, the collector,
+derives health. With reporting turned on (refer to
+[`[reporting]`](CONFIGURATION.md#reporting)), Blueprint writes each record of a
+pass as one JSON line, to a file or to standard error, for the deployment's log
+collector to pick up. It does not report `heartbeat` records yet, and nothing
+in this repository collects records. Where this page says what the collector,
 the log platform or the supplied rules do, it states what they must do once
 they exist.
 
@@ -556,8 +559,8 @@ Ordering is only as good as producer clocks:
 ## Mapping existing Blueprint results
 
 Blueprint's existing results already hold most of these facts. The table below
-is the planned mapping from those results to records; Blueprint does not emit
-records yet.
+is the mapping from those results to the records that Blueprint reports with
+reporting turned on.
 
 | Existing Blueprint result | Record |
 | --- | --- |
@@ -718,14 +721,13 @@ offers no stable external interfaces.
   as a supported Blueprint release sends the old one.
 - `evidence_source` is an open label, so a new evidence source needs no
   consumer change.
-- No Blueprint release reports records yet, and a release without reporting
-  sends nothing, so the pass, connector and output checks of an installation
-  that runs one are never `healthy`: checks with a reporting deadline become
+- A Blueprint release without reporting, or with reporting turned off, sends
+  nothing, so the pass, connector and output checks of an installation that
+  runs one are never `healthy`: checks with a reporting deadline become
   `not_reporting` once it passes, and checks without one, such as on-demand
   configurations, stay `unknown`.
-- Reporting must stay optional when it is added: Blueprint must never need a
-  monitoring stack to run, and a Blueprint deployment without reporting
-  settings must work as it did before.
+- Reporting is optional: Blueprint never needs a monitoring stack to run, and
+  a configuration without `[reporting]` works as it did before.
 
 Records are plain JSON and do not depend on a transport. Proposed: a transport
 that uses the [CloudEvents specification](https://github.com/cloudevents/spec)

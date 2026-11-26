@@ -85,7 +85,8 @@ Refer to the
 [operational status reference](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/operational_status.md)
 for proposed records that say whether attribution runs, where processing fails
 and whether results reach their outputs, and for the rules that derive health
-from those records. Blueprint does not send these records yet.
+from those records. With `[reporting]` set, Blueprint writes these records as
+structured log lines for the deployment's log collector to pick up.
 
 ## End-to-end flow for one workload
 

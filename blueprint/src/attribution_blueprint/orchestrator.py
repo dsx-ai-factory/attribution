@@ -19,6 +19,8 @@ from attribution_blueprint.connectors.logs import LogConnector
 from attribution_blueprint.connectors.metrics import MetricsConnector
 from attribution_blueprint.connectors.outputs import OutputConnector
 from attribution_blueprint.exceptions import PartialCollectionError
+from attribution_blueprint.operations import Stage
+from attribution_blueprint.reporting import NO_REPORTING, AttemptReporter, NoReporting, PassReporter
 from attribution_blueprint.result import ConnectorReport, IngestionReport, enrich_attribution_result, service_outcome
 from attribution_blueprint.taxonomy import taxonomy_for_service_value
 
@@ -99,6 +101,7 @@ class AttributionOrchestrator:
         outputs: list[OutputConnector],
         dump_observations_dir: Path | None = None,
         gpus_per_node: int | None = None,
+        reporter: PassReporter | NoReporting = NO_REPORTING,
     ):
         self.execution_context_adapters = execution_context_adapters
         self.log_connectors = log_connectors
@@ -107,6 +110,8 @@ class AttributionOrchestrator:
         self.outputs = outputs
         self.dump_observations_dir = dump_observations_dir
         self.gpus_per_node = gpus_per_node
+        # Observes the pass and never changes it; NO_REPORTING does nothing.
+        self.reporter = reporter
         # Per-run counters surfaced via `last_run_stats` so callers can decide
         # whether to exit non-zero. `succeeded` counts contexts whose verdict
         # reached at least one output sink. `conflicted` counts contexts rejected
@@ -130,6 +135,7 @@ class AttributionOrchestrator:
                 contexts.extend(eca.discover())
             else:
                 contexts.extend(eca.discover_by_time_range(since, until, nodelist))
+        self.reporter.discovered(len(contexts))
 
         collectors = [*self.log_connectors, *self.metrics_connectors]
         results: list[dict] = []
@@ -141,9 +147,11 @@ class AttributionOrchestrator:
         self.last_run_summaries = []
         try:
             for ctx in contexts:
+                attempt = self.reporter.attempt(ctx)
                 try:
-                    processed = self._process_one(ctx, collectors)
+                    processed = self._process_one(ctx, collectors, attempt)
                 except AttributorConflictError as e:
+                    attempt.conflicted()
                     summary = {
                         **_summarize_context(ctx),
                         "status": "conflicted",
@@ -155,10 +163,13 @@ class AttributionOrchestrator:
                     continue
                 except Exception as e:
                     logger.warning(f"processing failed for ctx {ctx.get('id', '?')}: {e}")
+                    attempt.raised(e)
                     continue
                 if processed is None:
+                    attempt.verdict_failed()
                     continue
                 result, output_succeeded = processed
+                attempt.attributed(output_succeeded)
                 results.append(result)
                 self.last_run_summaries.append(_summarize_result(ctx, result))
                 if output_succeeded:
@@ -168,8 +179,11 @@ class AttributionOrchestrator:
 
         return results
 
-    def _process_one(self, ctx: dict, collectors: list) -> tuple[dict, bool] | None:
+    def _process_one(
+        self, ctx: dict, collectors: list, attempt: AttemptReporter | None = None
+    ) -> tuple[dict, bool] | None:
         """Collect available evidence, report coverage, attribute it and deliver the result to outputs."""
+        attempt = attempt or NO_REPORTING.attempt(ctx)
         # Collect before opening a session so collection/dump failures cannot
         # strand a newly created handle. A duplicate may still do this work.
         connector_reports: list[ConnectorReport] = []
@@ -190,6 +204,7 @@ class AttributionOrchestrator:
             connector_reports.append(_connector_report(collector, status, reason, len(collected)))
             batches.append((connector_reports[-1], collected))
         observations = [obs for _, collected in batches for obs in collected]
+        attempt.stage(Stage.ATTRIBUTE)
 
         if self.dump_observations_dir is not None:
             self._dump_observations(ctx, observations)
@@ -239,6 +254,9 @@ class AttributionOrchestrator:
                 )
             )
 
+        for collector, report, ingestion in zip(collectors, connector_reports, ingestion_reports, strict=True):
+            attempt.evidence("metrics" if collector in self.metrics_connectors else "log", report, ingestion)
+
         # Get the verdict, then ALWAYS clean up via a finally so we don't
         # leave attributors behind on the service even when get_attribution
         # raises. (Real-world trigger: attribution_lib's checkpoint path
@@ -258,6 +276,7 @@ class AttributionOrchestrator:
             return None
 
         result = enrich_attribution_result(result, connector_reports, ingestion_reports)
+        attempt.stage(Stage.OUTPUT)
 
         # Per-sink try/except: a broken sqlite write must not skip the
         # other sinks for the same ctx.
@@ -268,7 +287,9 @@ class AttributionOrchestrator:
                 sink.write(output_ctx, result)
             except Exception as e:
                 logger.warning(f"{type(sink).__name__}.write failed for ctx {ctx['id']}: {e}")
+                attempt.delivered(sink, e)
                 continue
+            attempt.delivered(sink)
             output_succeeded = True
         return result, output_succeeded
 
@@ -278,6 +299,7 @@ class AttributionOrchestrator:
                 sink.close()
             except Exception as e:
                 logger.warning(f"{type(sink).__name__}.close failed: {e}")
+                self.reporter.output_closed(sink, e)
 
     def _dump_observations(self, ctx: dict, observations: list[dict]) -> None:
         """Write each observation body to disk as `<ctx_id>.<source>.json` for review."""

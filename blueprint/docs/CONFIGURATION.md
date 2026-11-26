@@ -685,6 +685,50 @@ gpus_per_node = 8
 For `nodes = ["node-a", "node-b"]`, the service v2 payload contains
 `{"node-a": [0, 1, 2, 3, 4, 5, 6, 7], "node-b": [8, 9, 10, 11, 12, 13, 14, 15]}`.
 
+### `[reporting]`
+
+Optional. With `installation_id` set, each pass writes
+[operational records](operational_status.md) that say what it did: when it
+started and finished, what became of each workload attempt, each evidence
+connector and each output, and how long each stage took. Each record is one
+JSON line, which the deployment's log collector picks up and sends to its log
+platform. Without this section, Blueprint reports nothing and runs as before.
+
+| Field             | Required                | Default         | Meaning |
+| ----------------- | ----------------------- | --------------- | ------- |
+| `installation_id` | Yes, to turn it on      | None            | Stable ID of this deployment, such as `example-slurm`. |
+| `path`            | No                      | None            | Processing-path label, such as `production` or `test`. Without it, passes are unlabeled, never assumed to be production. |
+| `log_file`        | No                      | Standard error  | File that records are appended to. Without it, records go to standard error, mixed with Blueprint's own log lines. |
+
+`installation_id` and `path` use letters, digits, `.`, `_` and `-`, start with
+a letter or digit, and have at most 64 characters. A value that breaks these
+rules or looks like a credential, such as a token, stops Blueprint before the
+pass starts, with exit code 2, as any invalid setting does. The message does
+not repeat the value.
+
+Records carry the configuration file name without `.toml`, the installed
+Blueprint version, and the window or job IDs that the pass was given. They
+carry the time zone that the launcher set in `TZ`, when it is an IANA time zone
+name such as `America/Los_Angeles`.
+
+Reporting never changes a pass: job selection, verdicts, outputs and exit
+codes are the same with it on or off. A record that cannot be built or written
+is dropped, Blueprint logs a warning, and the pass continues; at the end it
+logs how many records it dropped. A pass that is killed leaves its last records
+on disk, because each line is written as soon as it happens.
+
+Example:
+
+```toml
+[reporting]
+installation_id = "example-slurm"
+path = "production"
+log_file = "/var/log/attribution/records.jsonl"
+```
+
+Set it from the environment instead with `NVAB_REPORTING_INSTALLATION_ID`,
+`NVAB_REPORTING_PATH` and `NVAB_REPORTING_LOG_FILE`.
+
 ### `[output.<name>]`
 
 Outputs are named instances. The instance name is yours, such as `db`, `console`, or `primary`. The name `component` and names starting with `_` are reserved.

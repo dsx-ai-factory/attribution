@@ -4,6 +4,7 @@
 import argparse
 import os
 import sys
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from attribution_blueprint.mca import (
     settings_from_cli,
 )
 from attribution_blueprint.orchestrator import AttributionOrchestrator
+from attribution_blueprint.reporting import PassScope, RecordLogs, ReportingSettings, report_skipped, start_pass
 
 # The four keys that mark an ECA component as one of the "runtime-selectable"
 # kind (Slurm, Kueue, ...): a component is runtime-selectable if its schema
@@ -218,6 +220,8 @@ def _run_config(
     dump_observations: str | None,
     parser: argparse.ArgumentParser,
     aggregate_runs: list[tuple[dict[str, int], list[dict[str, str]]]] | None = None,
+    logs: RecordLogs | None = None,
+    producer_id: str | None = None,
 ) -> int:
     """Run attribution once for a resolved config path.
 
@@ -231,6 +235,8 @@ def _run_config(
         dump_observations: Optional directory for observation debug dumps.
         parser: Parser used to report configuration errors.
         aggregate_runs: Optional collector of per-config stats and summaries.
+        logs: Where operational records go when `[reporting]` is set.
+        producer_id: ID of this invocation, carried by its operational records.
 
     Returns:
         Process-style return code for this config run.
@@ -268,6 +274,18 @@ def _run_config(
         until: datetime | None = None
         nodelist: list[str] | None = None
 
+    scope = PassScope(
+        config=toml_path.stem if toml_path else None,
+        since=since,
+        until=until,
+        ids=effective_ids,
+        nodelist=nodelist,
+        # A runtime-selectable ECA given neither job IDs nor a window discovers nothing: the smoke-test path.
+        not_configured=component in _runtime_eca_components() and effective_ids is None and since is None,
+    )
+    reporter = start_pass(
+        config.reporting, logs or RecordLogs(), scope, zip(config.outputs, config.output_names), producer_id
+    )
     pipeline = AttributionOrchestrator(
         config.execution_context_adapters,
         config.log_connectors,
@@ -276,15 +294,21 @@ def _run_config(
         config.outputs,
         dump_observations_dir=Path(dump_observations) if dump_observations else None,
         gpus_per_node=config.gpus_per_node,
+        reporter=reporter,
     )
 
     try:
         pipeline.analyze(ids=effective_ids, since=since, until=until, nodelist=nodelist)
+    except KeyboardInterrupt as e:
+        reporter.finish_raised(e)
+        raise
     except FileNotFoundError as e:
+        reporter.finish_raised(e)
         missing = e.filename if e.filename is not None else str(e)
         print(f"error: file not found: {missing}", file=sys.stderr)
         return 1
     except Exception as e:
+        reporter.finish_raised(e)
         logger.exception(f"attribution run failed: {e}")
         return 1
     # Per-context failures are contained in the orchestrator; check the
@@ -300,12 +324,28 @@ def _run_config(
     # Kafka can return committed contexts despite a later commit/close failure.
     # Process those contexts, then surface the incomplete discovery.
     if any(getattr(adapter, "discovery_incomplete", False) is True for adapter in config.execution_context_adapters):
+        reporter.finish_incomplete_discovery()
         logger.error("attribution run incomplete: execution-context discovery did not complete cleanly")
         return 1
+    reporter.finish()
     if attempted > 0 and succeeded == 0:
         logger.error(f"attribution run failed: 0/{attempted} contexts succeeded")
         return 1
     return 0
+
+
+def _report_skipped(
+    toml_paths: list[Path | None], env_dict: dict, cli_dict: dict, logs: RecordLogs, producer_id: str
+) -> None:
+    """Report each configuration that will not run because an earlier one failed, when it sets `[reporting]`."""
+    for toml_path in toml_paths:
+        try:
+            merged = deep_merge(load_toml(toml_path) if toml_path else {}, env_dict, cli_dict)
+            settings = ReportingSettings.from_section(merged.get("reporting"))
+        except (MCAError, ValueError) as e:
+            logger.warning(f"cannot report skipped config {toml_path}: {e}")
+            continue
+        report_skipped(settings, logs, PassScope(config=toml_path.stem if toml_path else None), producer_id)
 
 
 def _write_aggregate_run_summary(run_results: list[tuple[dict[str, int], list[dict[str, str]]]]) -> None:
@@ -398,17 +438,25 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(e))
 
     run_results: list[tuple[dict[str, int], list[dict[str, str]]]] = []
-    for toml_path in config_paths:
-        rc = _run_config(
-            toml_path=toml_path,
-            env_dict=env_dict,
-            cli_dict=cli_dict,
-            dump_observations=args.dump_observations,
-            parser=parser,
-            aggregate_runs=run_results,
-        )
-        if rc != 0:
-            return rc
+    logs = RecordLogs()
+    producer_id = uuid.uuid4().hex
+    try:
+        for index, toml_path in enumerate(config_paths):
+            rc = _run_config(
+                toml_path=toml_path,
+                env_dict=env_dict,
+                cli_dict=cli_dict,
+                dump_observations=args.dump_observations,
+                parser=parser,
+                aggregate_runs=run_results,
+                logs=logs,
+                producer_id=producer_id,
+            )
+            if rc != 0:
+                _report_skipped(config_paths[index + 1 :], env_dict, cli_dict, logs, producer_id)
+                return rc
+    finally:
+        logs.close()
     if len(config_paths) > 1:
         _write_aggregate_run_summary(run_results)
     if args.strict and any(
