@@ -25,8 +25,16 @@ installations:
         deadline: 2h                 # a pass must finish within this time of the previous one
         stall_after: 30m             # pending work with no finished execution for this long is stalled
         catch_up_after: 3h           # discovery more than this behind is catching up (default: the deadline)
+      - config: ci-faults            # test jobs inject errors on purpose
+        path: test
+        deadline: 1d
+        alerts: none                 # page (default), ticket, or none
     required_outputs: [db]           # [output.<name>] names whose failures page
     required_sources: [syslog]       # evidence sources whose failures page
+    log_flood:                       # one host flooding the log store slows or cuts off evidence queries
+      selector: '{service_name="syslog"}'
+      host_label: host_name
+      max_lines_per_minute: 20000
     maintenance:
       - {start: "2026-12-01T00:00:00Z", end: "2026-12-01T06:00:00Z"}
 

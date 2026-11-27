@@ -11,6 +11,9 @@ route:
   group_interval: 5m
   repeat_interval: 4h
   routes:
+    # A check whose expectations set `alerts: ticket` never pages, whatever the alert's severity.
+    - matchers: ['alerts="ticket"']
+      receiver: ticket
     - matchers: ['severity="page"']
       receiver: page
     - matchers: ['severity="info"']

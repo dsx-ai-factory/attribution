@@ -27,6 +27,9 @@ from attribution_blueprint.operations import is_label, is_version
 _DURATION = re.compile(r"(\d+)([smhd])")
 _UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 SCHEDULES = ("scheduled", "continuous", "on_demand")
+# How a check's own alerts reach people: paged, as tickets, or not at all, such as for a test configuration whose
+# jobs inject errors on purpose.
+ALERT_LEVELS = ("page", "ticket", "none")
 COMPONENTS = ("blueprint", "attribution_service", "kubernetes_daemon")
 VERSIONED_COMPONENTS = ("blueprint", "attribution_service")
 
@@ -78,6 +81,7 @@ class Check:
     deadline_seconds: int | None
     stall_seconds: int
     catch_up_seconds: int | None = None
+    alerts: str = "page"
 
 
 @dataclass(frozen=True)
@@ -86,6 +90,15 @@ class Window:
 
     start: int
     end: int
+
+
+@dataclass(frozen=True)
+class LogFlood:
+    """A log stream whose per-host volume is watched, because one flooding host slows or cuts off evidence queries."""
+
+    selector: str
+    host_label: str
+    max_lines_per_minute: int
 
 
 @dataclass(frozen=True)
@@ -115,6 +128,7 @@ class Installation:
     latency_slo_seconds: int | None = None
     min_completeness: float | None = None
     kafka: Kafka | None = None
+    log_flood: LogFlood | None = None
 
 
 @dataclass(frozen=True)
@@ -236,6 +250,7 @@ class _Parser:
             latency_slo_seconds=None if slo is None else self._duration(slo, f"{where}.latency_slo"),
             min_completeness=self._fraction(entry.get("min_completeness"), f"{where}.min_completeness"),
             kafka=self._kafka(entry.get("kafka"), f"{where}.kafka"),
+            log_flood=self._log_flood(entry.get("log_flood"), f"{where}.log_flood"),
         )
 
     def _check(self, where: str, index: int, entry: Any) -> Check:
@@ -247,6 +262,10 @@ class _Parser:
         if schedule not in SCHEDULES:
             self.problems.append(f"{where}.schedule must be one of {', '.join(SCHEDULES)}")
             schedule = "scheduled"
+        alerts = entry.get("alerts", "page")
+        if alerts not in ALERT_LEVELS:
+            self.problems.append(f"{where}.alerts must be one of {', '.join(ALERT_LEVELS)}")
+            alerts = "page"
         deadline = entry.get("deadline")
         if schedule != "on_demand" and deadline is None:
             self.problems.append(f"{where}.deadline is required unless the schedule is on_demand")
@@ -258,6 +277,7 @@ class _Parser:
             if deadline is None or schedule == "on_demand"
             else self._duration(deadline, f"{where}.deadline"),
             stall_seconds=self._duration(entry.get("stall_after", f"{DEFAULT_STALL_SECONDS}s"), f"{where}.stall_after"),
+            alerts=alerts,
             catch_up_seconds=None
             if entry.get("catch_up_after", deadline) is None or schedule == "on_demand"
             else self._duration(entry.get("catch_up_after", deadline), f"{where}.catch_up_after"),
@@ -291,6 +311,26 @@ class _Parser:
 
     def _labels(self, value: Any, where: str) -> tuple[str, ...]:
         return tuple(self._label(item, f"{where}[{i}]") for i, item in enumerate(self._list(value, where)))
+
+    def _log_flood(self, value: Any, where: str) -> LogFlood | None:
+        if value is None:
+            return None
+        if not isinstance(value, Mapping):
+            self.problems.append(f"{where} must be a mapping with selector, host_label and max_lines_per_minute")
+            return None
+        selector = value.get("selector")
+        if not isinstance(selector, str) or not re.fullmatch(r"\{[^{}`]+\}", selector.strip()):
+            self.problems.append(f'{where}.selector must be one LogQL stream selector, such as {{job="syslog"}}')
+            selector = "{}"
+        host = value.get("host_label", "host_name")
+        if not isinstance(host, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", host):
+            self.problems.append(f"{where}.host_label must be a label name")
+            host = "host_name"
+        limit = value.get("max_lines_per_minute")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            self.problems.append(f"{where}.max_lines_per_minute must be a positive whole number")
+            limit = 1
+        return LogFlood(selector.strip(), host, limit)
 
     def _kafka(self, value: Any, where: str) -> Kafka | None:
         if value is None:

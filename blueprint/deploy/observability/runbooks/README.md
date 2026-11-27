@@ -23,6 +23,8 @@ recovery, and how maintenance and retirement affect it.
 | `AttributionKafkaErrors` | ticket | Prometheus | [kafka-errors](kafka-errors.md) |
 | `AttributionMaintenance` | info | Prometheus | [maintenance](maintenance.md) |
 | `AttributionReportingDropped` | ticket | Prometheus | [reporting-dropped](reporting-dropped.md) |
+| `AttributionAlertNoise` | ticket | Prometheus | [alert-noise](alert-noise.md) |
+| `AttributionEvidenceLogFlood` | ticket | Loki | [evidence-log-flood](evidence-log-flood.md) |
 | `AttributionCollectorDown` | page | Prometheus | [collector-down](collector-down.md) |
 | `AttributionExportFailing` | page | Prometheus | [export-failing](export-failing.md) |
 | `AttributionRequiredEvidenceFailing` | page | Loki | [required-evidence-failing](required-evidence-failing.md) |
@@ -117,7 +119,14 @@ the expectations file.
 
 Aim for at most three false pages in 24 hours per installation. A false page
 is a `severity="page"` notification that needed no action. Count them per
-`installation` label in your alert manager's notification history.
+`installation` label in your alert manager's notification history. The
+`AttributionAlertNoise` alert counts the different page alerts each
+installation fired in the last 24 hours and raises a ticket above three.
+
+A check's `alerts` field sets how its own alerts reach people: `page` (the
+default), `ticket`, or `none`. Use `ticket` or `none` for a test or CI
+configuration whose jobs inject errors on purpose; `none` also leaves its
+records out of the evidence and delivery alerts.
 
 When an installation exceeds the budget, tune its expectations rather than
 silencing the alert:

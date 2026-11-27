@@ -231,3 +231,13 @@ def test_the_configured_cluster_labels_executions_without_their_own(reader):
     _pipeline([_ctx("c1")], reporter=pass_metrics).analyze(since=WINDOW[0], until=WINDOW[1])
     pass_metrics.finish()
     assert _value(reader, "attribution.contexts", outcome="ok", cluster="cfg-c") == 1
+
+
+def test_evidence_settlement_is_measured_from_the_job_end_by_outcome(reader):
+    ended = {**_ctx("s1"), "end_time": datetime.now(UTC) - timedelta(minutes=30)}
+    _run("m-settle", [ended])
+    _run("m-settle-fail", [{**ended, "id": "s2"}], collectors=[_collector(raises=ConnectionError("refused"))])
+    complete = _points(reader, "attribution.evidence.settle", source="applog", outcome="complete", installation="site-m")
+    retryable = _points(reader, "attribution.evidence.settle", source="applog", outcome="retryable", installation="site-m")
+    assert complete and 1790 < complete[0].min < 1900
+    assert retryable

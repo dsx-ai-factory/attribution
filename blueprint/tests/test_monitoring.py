@@ -100,12 +100,21 @@ def test_alerts_carry_severity_runbook_dedup_key_and_tier_timing():
 def test_expectations_become_series_and_on_demand_has_no_deadline():
     prometheus, _loki = _rules()
     series = [r for r in prometheus["groups"][0]["rules"]]
-    deadlines = {r["labels"]["installation"]: r["expr"] for r in series if r["record"].endswith("deadline_seconds")}
-    assert deadlines == {
-        "example-slurm": "vector(7200)",
-        "example-events": "vector(900)",
-        "example-old": "vector(86400)",
+    deadlines = {
+        (r["labels"]["installation"], r["labels"]["config"]): r["expr"]
+        for r in series
+        if r["record"].endswith("deadline_seconds")
     }
+    assert deadlines == {
+        ("example-slurm", "hourly"): "vector(7200)",
+        ("example-slurm", "ci-faults"): "vector(86400)",
+        ("example-events", "events"): "vector(900)",
+        ("example-old", "nightly"): "vector(86400)",
+    }
+    alerting = {
+        r["labels"]["config"]: r["labels"]["alerts"] for r in series if r["record"] == "attribution:check_alerting"
+    }
+    assert alerting["ci-faults"] == "none" and alerting["hourly"] == "page"
     assert {"record": "attribution:retired", "expr": "vector(1)", "labels": {"installation": "example-old"}} in series
     (maintenance,) = [r for r in series if r["record"] == "attribution:maintenance"]
     assert "1796083200" in maintenance["expr"] and "1796104800" in maintenance["expr"]
@@ -265,3 +274,26 @@ def test_kafka_limits_are_checked(kafka, message):
     document = {"installations": [{"installation": "k", "owner": "o", "kafka": kafka}]}
     with pytest.raises(ExpectationsError, match=message):
         Expectations.parse(document)
+
+
+def test_silenced_checks_leave_the_record_alerts_and_floods_alert_per_host():
+    _prometheus, loki = _rules()
+    by_name = {(a["alert"], a["labels"]["installation"]): a for a in _all(loki)}
+    assert 'config!~"ci-faults"' in by_name[("AttributionRequiredEvidenceFailing", "example-slurm")]["expr"]
+    flood = by_name[("AttributionEvidenceLogFlood", "example-slurm")]
+    assert flood["expr"].startswith('topk(10, sum by (host_name) (rate({service_name="syslog"} [5m])))')
+    assert flood["expr"].endswith("> 20000")
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ({"checks": [{"config": "c", "deadline": "1h", "alerts": "sms"}]}, "alerts must be one of"),
+        ({"log_flood": {"selector": "syslog", "max_lines_per_minute": 1}}, "selector"),
+        ({"log_flood": {"selector": '{a="b"}', "host_label": "a-b", "max_lines_per_minute": 1}}, "host_label"),
+        ({"log_flood": {"selector": '{a="b"}', "max_lines_per_minute": 0}}, "max_lines_per_minute"),
+    ],
+)
+def test_alert_levels_and_log_flood_settings_are_checked(entry, message):
+    with pytest.raises(ExpectationsError, match=message):
+        Expectations.parse({"installations": [{"installation": "x", "owner": "o", **entry}]})

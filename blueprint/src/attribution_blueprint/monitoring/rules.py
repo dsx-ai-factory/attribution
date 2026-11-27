@@ -139,6 +139,7 @@ class RuleRenderer:
                 if check.deadline_seconds is not None:
                     yield _series("attribution:expected_pass_deadline_seconds", check.deadline_seconds, key)
                 yield _series("attribution:expected_stall_seconds", check.stall_seconds, key)
+                yield _series("attribution:check_alerting", 1, {**key, "alerts": check.alerts})
                 if check.catch_up_seconds is not None:
                     yield _series("attribution:expected_catch_up_seconds", check.catch_up_seconds, key)
             for output in inst.required_outputs:
@@ -166,9 +167,11 @@ class RuleRenderer:
         on_check = "on(installation, path, config)"
         yield self._alert(
             "AttributionNotReporting",
+            "("
             f"((time() - attribution:pass_last_report:timestamp) > {on_check} attribution:expected_pass_deadline_seconds"
             f" or (attribution:expected_pass_deadline_seconds unless {on_check} attribution:pass_last_report:timestamp))"
-            f" * {scope} {quiet}",
+            f" * {scope} {quiet}" + ") * on(installation, path, config) group_left(alerts)"
+            ' attribution:check_alerting{alerts!="none"}',
             tier,
             _PAGE,
             "No pass of {{ $labels.config }} on {{ $labels.installation }} finished within its reporting deadline.",
@@ -178,9 +181,12 @@ class RuleRenderer:
         )
         yield self._alert(
             "AttributionPassFailing",
+            "("
             f"(attribution:pass_last_failure:timestamp > {on_check} attribution:pass_last_success:timestamp"
             f" or (attribution:pass_last_failure:timestamp unless {on_check} attribution:pass_last_success:timestamp))"
-            f" * {scope} and {on_check} attribution:expected_stall_seconds {quiet}",
+            f" * {scope} and {on_check} attribution:expected_stall_seconds {quiet}"
+            + ") * on(installation, path, config) group_left(alerts)"
+            ' attribution:check_alerting{alerts!="none"}',
             tier,
             _PAGE,
             "The latest pass of {{ $labels.config }} on {{ $labels.installation }} failed or was partial.",
@@ -190,9 +196,11 @@ class RuleRenderer:
         )
         yield self._alert(
             "AttributionStalled",
+            "("
             f"(attribution_contexts_pending > 0) * {scope} and {on_check}"
             f" ((time() - attribution_last_progress_timestamp_seconds) > {on_check} attribution:expected_stall_seconds)"
-            f" {quiet}",
+            f" {quiet}" + ") * on(installation, path, config) group_left(alerts)"
+            ' attribution:check_alerting{alerts!="none"}',
             tier,
             _PAGE,
             "{{ $value }} executions of {{ $labels.config }} on {{ $labels.installation }} are pending and none has"
@@ -203,7 +211,10 @@ class RuleRenderer:
         )
         yield self._alert(
             "AttributionDiscoveryBehind",
-            f'attribution:progress_state{{state="catching_up"}} * {scope} {quiet}',
+            "("
+            f'attribution:progress_state{{state="catching_up"}} * {scope} {quiet}'
+            + ") * on(installation, path, config) group_left(alerts)"
+            ' attribution:check_alerting{alerts!="none"}',
             tier,
             _TICKET,
             "Discovery of {{ $labels.config }} on {{ $labels.installation }} has not completed a window recently;"
@@ -272,6 +283,16 @@ class RuleRenderer:
     def _global_alerts(self) -> Iterator[dict[str, Any]]:
         """Alerts on the monitoring path itself, which no installation label scopes."""
         tier = Tier(3600, 60, 5)
+        yield self._alert(
+            "AttributionAlertNoise",
+            'count by (installation) (max_over_time(ALERTS{severity="page", alertstate="firing", alerts!="ticket",'
+            ' installation!=""}[24h])) > 3',
+            tier,
+            _TICKET,
+            "{{ $labels.installation }} paged for {{ $value }} different problems in 24 hours, over the budget of 3.",
+            "alert-noise",
+            ("installation",),
+        )
         yield {
             "alert": "AttributionMaintenance",
             "expr": "attribution:maintenance",
@@ -315,6 +336,9 @@ class RuleRenderer:
     def _record_alerts(self, inst: Installation, tier: Tier) -> Iterator[dict[str, Any]]:
         window = f"{tier.window_seconds}s"
         records = f'{self._records} | json | installation_id="{inst.installation}"'
+        silenced = [check.config for check in inst.checks if check.alerts == "none"]
+        if silenced:
+            records += f' | config!~"{"|".join(silenced)}"'
         summary = 'execution_context_id=""'
         if inst.required_sources:
             sources = "|".join(inst.required_sources)
@@ -356,6 +380,20 @@ class RuleRenderer:
                 " {{ $labels.installation_id }} were attributed in the last window.",
                 "completeness-drop",
                 ("installation_id", "config"),
+                static={"installation": inst.installation, "owner": inst.owner},
+            )
+        if inst.log_flood is not None:
+            flood = inst.log_flood
+            yield self._alert(
+                "AttributionEvidenceLogFlood",
+                f"topk(10, sum by ({flood.host_label}) (rate({flood.selector} [5m]))) * 60"
+                f" > {flood.max_lines_per_minute}",
+                tier,
+                _TICKET,
+                f"Host {{{{ $labels.{flood.host_label} }}}} writes {{{{ $value | humanize }}}} log lines a minute;"
+                " evidence queries for its jobs can slow down or be cut off.",
+                "evidence-log-flood",
+                (flood.host_label,),
                 static={"installation": inst.installation, "owner": inst.owner},
             )
         yield self._alert(

@@ -69,6 +69,7 @@ def test_alertmanager_routes_every_severity_and_inhibits_during_maintenance():
     severities = {r["labels"]["severity"] for r in rules if "alert" in r}
     routed = {m.split('"')[1] for route in config["route"]["routes"] for m in route["matchers"]}
     assert severities - {"ticket"} <= routed  # ticket is the default receiver
+    assert config["route"]["routes"][0] == {"matchers": ['alerts="ticket"'], "receiver": "ticket"}
     (inhibit,) = config["inhibit_rules"]
     assert inhibit["source_matchers"] == ['alertname="AttributionMaintenance"']
     assert inhibit["equal"] == ["installation"]

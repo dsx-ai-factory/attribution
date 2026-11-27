@@ -71,7 +71,7 @@ def test_a_check_past_its_deadline_is_not_reporting_after_its_tier_wait(tmp_path
         _series("attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "succeeded"}, "0x400"),
         _fresh_events(),
     ]
-    labels = {**SLURM, "severity": "page", "owner": "example-team", "tier": "M3"}
+    labels = {**SLURM, "severity": "page", "alerts": "page", "owner": "example-team", "tier": "M3"}
     fired = _alert(
         "AttributionNotReporting",
         "not-reporting",
@@ -96,6 +96,7 @@ def test_an_expected_check_that_never_reported_alerts_and_a_retired_one_does_not
         "installation": "example-events",
         "config": "events",
         "severity": "page",
+        "alerts": "page",
         "owner": "example-team",
         "tier": "M4",
     }
@@ -115,7 +116,7 @@ def test_the_latest_pass_failing_alerts_and_a_later_success_clears_it(tmp_path, 
         _series("attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "failed"}, "_x10 600x400"),
         _fresh_events(),
     ]
-    labels = {**SLURM, "severity": "page", "owner": "example-team", "tier": "M3"}
+    labels = {**SLURM, "severity": "page", "alerts": "page", "owner": "example-team", "tier": "M3"}
     fired = _alert(
         "AttributionPassFailing",
         "pass-failing",
@@ -141,7 +142,7 @@ def test_pending_work_without_progress_is_stalled(tmp_path, rules):
         _series("attribution_last_progress_timestamp_seconds", SLURM, "0x200"),
         _fresh_events(),
     ]
-    labels = {**SLURM, "severity": "page", "owner": "example-team", "tier": "M3"}
+    labels = {**SLURM, "severity": "page", "alerts": "page", "owner": "example-team", "tier": "M3"}
     fired = _alert(
         "AttributionStalled",
         "stalled",

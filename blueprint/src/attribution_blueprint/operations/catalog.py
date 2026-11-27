@@ -562,6 +562,16 @@ _ADDED_BLUEPRINT = (
         "Acknowledged results looked up in their output, by result.",
     ),
     _added(
+        "attribution.evidence.settle",
+        Instrument.HISTOGRAM,
+        "s",
+        (INSTALLATION, SOURCE, _fixed("outcome", "complete", "retryable", "incomplete")),
+        Area.FRESHNESS,
+        "Time from a job's end to the collection of its evidence from one source: complete, retryable (the source"
+        " failed or could not be reached) or incomplete (partial, truncated or rejected).",
+        boundaries=_LATENCY,
+    ),
+    _added(
         "attribution.latency",
         Instrument.HISTOGRAM,
         "s",

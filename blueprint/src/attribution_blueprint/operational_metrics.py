@@ -116,6 +116,20 @@ _latency_skew = _meter.create_counter(
     unit="{context}",
     description="Jobs whose end time is later than their attribution time.",
 )
+_settle = _meter.create_histogram(
+    "attribution.evidence.settle",
+    unit="s",
+    description="Time from a job's end to the collection of its evidence from one source, by outcome.",
+    explicit_bucket_boundaries_advisory=[60, 300, 600, 900, 1800, 3600, 7200, 14400, 28800, 43200, 86400, 172800],
+)
+# Whether evidence collected this late was complete, or worth collecting again later.
+_SETTLE_OUTCOME = {
+    "ok": "complete",
+    "empty": "complete",
+    "unavailable": "retryable",
+    "collection_failed": "retryable",
+    "not_sent": "retryable",
+}
 _build_info = _meter.create_gauge("attribution.build.info", unit="1", description="The installed build.")
 _config_info = _meter.create_gauge("attribution.config.info", unit="1", description="Each configuration's fingerprint.")
 
@@ -289,7 +303,13 @@ class AttemptMetrics:
     ) -> None:
         source = str(report.get("source", "")).lower()
         labels = {"source": source if is_label(source) else "unknown", "framework": framework, **self._cluster}
-        _collections.add(1, {**labels, "result": evidence_status(report, ingestion, error)})
+        status = evidence_status(report, ingestion, error)
+        _collections.add(1, {**labels, "result": status})
+        if isinstance(self._end_time, datetime) and self._end_time.tzinfo is not None:
+            delay = time.time() - self._end_time.timestamp()
+            if delay >= 0:
+                outcome = _SETTLE_OUTCOME.get(status, "incomplete")
+                _settle.record(delay, {"source": labels["source"], "outcome": outcome, **self._pass.installation})
         if ingestion["failed"]:
             _ingest_failures.add(ingestion["failed"], {"source": labels["source"], **self._cluster})
 

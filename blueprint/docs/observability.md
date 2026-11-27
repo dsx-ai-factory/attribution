@@ -148,6 +148,17 @@ from the `pass_finished` records, falls below it. A pass killed before it
 finishes stops reporting; its check becomes `AttributionNotReporting` when
 its deadline passes.
 
+A check's `alerts` field sets how its own alerts reach people: `page` (the
+default), `ticket` or `none`, such as for a test configuration whose jobs
+inject errors on purpose. `AttributionAlertNoise` raises a ticket when an
+installation pages for more than three different problems in 24 hours. With
+`log_flood` set, the Loki ruler raises `AttributionEvidenceLogFlood` for a
+host that writes more log lines a minute than the limit, counting in Loki so
+that Blueprint adds no series per host. `attribution.evidence.settle` shows
+how long after a job's end its evidence was collected from each source, and
+whether it was complete, worth collecting again later (`retryable`), or
+`incomplete`.
+
 A retired installation never alerts. During a maintenance window, the
 `AttributionMaintenance` alert fires for the installation, so your
 Alertmanager can inhibit its other alerts, those from Loki included. An
@@ -333,6 +344,7 @@ Records: `delivery`.
 | Metric | Type | Unit | Labels | Component | Status | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
 | `attribution.pass.last_finished.timestamp` | gauge | `s` | `installation`, `path`, `config`, `status` | blueprint | existing | Unix time each configuration last finished a pass with this outcome. |
+| `attribution.evidence.settle` | histogram | `s` | `installation`, `source`, `outcome` | blueprint | existing | Time from a job's end to the collection of its evidence from one source: complete, retryable (the source failed or could not be reached) or incomplete (partial, truncated or rejected). |
 | `attribution.latency` | histogram | `s` | `installation`, `cluster` | blueprint | existing | Time from a job's end to its result being written. |
 | `attribution.latency.skew` | counter | `{context}` | `installation`, `cluster` | blueprint | existing | Jobs whose end time is later than their attribution time, so no latency was recorded. |
 
