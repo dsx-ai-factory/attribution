@@ -29,6 +29,7 @@ from typing import Any, TextIO
 import requests
 import urllib3
 from loguru import logger
+from opentelemetry import metrics
 
 from attribution_blueprint.build_info import installed_version
 from attribution_blueprint.operations import (
@@ -75,6 +76,9 @@ _EXECUTION_KEYS = (
     ("job_id", "job_id"),
     ("attempt_id", "attempt_id"),
     ("cluster", "cluster"),
+)
+_dropped = metrics.get_meter("attribution_blueprint").create_counter(
+    "attribution.reporting.dropped", unit="{record}", description="Operational records that could not be written."
 )
 _MAX_SELECTOR_IDS = 100
 _MAX_COUNTS = 32
@@ -186,6 +190,7 @@ class RecordLog:
 
     def _drop(self, error: BaseException) -> None:
         self.dropped += 1
+        _dropped.add(1)
         if self.dropped == 1:
             logger.warning(f"operational reporting failed, records are dropped: {redact_text(str(error))}")
 
@@ -299,18 +304,8 @@ class PassReporter:
     @_contained
     def finish(self) -> None:
         """Report the end of a pass that ran to completion, with the status its attempts give it."""
-        if self._scope.not_configured:
-            self._finish("failed", stage=Stage.DISCOVER, reason=safe_reason(ReasonCode.NOT_CONFIGURED))
-        elif self.counts["attempted"] == 0:
-            self._finish("no_work")
-        elif self.counts["succeeded"] and self.counts["failed"]:
-            self._finish("partial", reason=safe_reason(ReasonCode.CONTEXTS_FAILED))
-        elif self.counts["succeeded"]:
-            self._finish("succeeded")
-        elif self.counts["failed"]:
-            self._finish("failed", reason=safe_reason(ReasonCode.CONTEXTS_FAILED))
-        else:
-            self._finish("failed", reason=safe_reason(ReasonCode.SESSION_CONFLICT))
+        status, code, stage = pass_outcome(self.counts, not_configured=self._scope.not_configured)
+        self._finish(status, stage=stage, reason=None if code is None else safe_reason(code))
 
     @_contained
     def finish_incomplete_discovery(self) -> None:
@@ -385,7 +380,7 @@ class PassReporter:
             reason = None
             close_error = self._close_failures.get(destination)
             if close_error is not None:
-                statuses = statuses + Counter({_delivery_status(close_error): 1})
+                statuses = statuses + Counter({delivery_status(close_error): 1})
                 reason = safe_reason(ReasonCode.CLOSE_FAILED, close_error, operation=Operation.CLOSE)
             fields: dict[str, Any] = {"destination": destination, "counts": counts}
             if reason is not None:
@@ -420,7 +415,7 @@ class AttemptReporter:
     def evidence(self, framework: str, report: ConnectorReport, ingestion: IngestionReport) -> None:
         """Report one connector's evidence; ``framework`` is its configuration section, ``log`` or ``metrics``."""
         connector, evidence_source = _connector_names(framework, report)
-        status = _evidence_status(report, ingestion)
+        status = evidence_status(report, ingestion)
         self._pass.evidence_seen(connector, evidence_source, status)
         fields: dict[str, Any] = {"connector": connector, "counts": _evidence_counts(ingestion)}
         if evidence_source:
@@ -432,7 +427,7 @@ class AttemptReporter:
     @_contained
     def delivered(self, sink: object, error: BaseException | None = None) -> None:
         destination = self._pass.destination(sink)
-        status = "acknowledged" if error is None else _delivery_status(error)
+        status = "acknowledged" if error is None else delivery_status(error)
         self._pass.delivery_seen(destination, status)
         fields: dict[str, Any] = {"destination": destination}
         if error is not None:
@@ -568,12 +563,28 @@ def report_skipped(
         PassReporter(settings, logs.get(settings.log_file), scope, producer_id=producer_id).skipped()
 
 
+def pass_outcome(counts: Mapping[str, int], *, not_configured: bool) -> tuple[str, ReasonCode | None, Stage | None]:
+    """Return the status, reason code and stage of a pass that ran to completion, from its attempt counts."""
+    if not_configured:
+        return "failed", ReasonCode.NOT_CONFIGURED, Stage.DISCOVER
+    if counts.get("attempted", 0) == 0:
+        return "no_work", None, None
+    if counts.get("succeeded", 0) and counts.get("failed", 0):
+        return "partial", ReasonCode.CONTEXTS_FAILED, None
+    if counts.get("succeeded", 0):
+        return "succeeded", None, None
+    if counts.get("failed", 0):
+        return "failed", ReasonCode.CONTEXTS_FAILED, None
+    return "failed", ReasonCode.SESSION_CONFLICT, None
+
+
 def error_reason(error: BaseException, stage: Stage) -> Reason:
     """Return the reason for an error raised at ``stage``: its transport code when known, otherwise ``exception``."""
-    return safe_reason(_error_code(error), error, operation=_OPERATION_BY_STAGE[stage])
+    return safe_reason(error_code(error), error, operation=_OPERATION_BY_STAGE[stage])
 
 
-def _error_code(error: BaseException) -> ReasonCode:
+def error_code(error: BaseException) -> ReasonCode:
+    """Return the reason code for an error: its transport code when known, otherwise ``exception``."""
     if isinstance(error, KeyboardInterrupt):
         return ReasonCode.INTERRUPTED
     if isinstance(error, FileNotFoundError):
@@ -589,7 +600,7 @@ def _error_code(error: BaseException) -> ReasonCode:
     return ReasonCode.EXCEPTION
 
 
-def _delivery_status(error: BaseException) -> str:
+def delivery_status(error: BaseException) -> str:
     """An output marks an error whose outcome is unknown, such as a timeout, with ``uncertain_delivery``."""
     return "uncertain" if getattr(error, "uncertain_delivery", False) is True else "failed"
 
@@ -617,7 +628,8 @@ def _connector_names(framework: str, report: ConnectorReport) -> tuple[str, str 
     return connector, source if is_name(source) else None
 
 
-def _evidence_status(report: ConnectorReport, ingestion: IngestionReport) -> str:
+def evidence_status(report: ConnectorReport, ingestion: IngestionReport) -> str:
+    """Return the evidence status of one connector's collection and ingestion, as operational records report it."""
     if report["status"] == "error":
         return "collection_failed"
     status = _SENT_EVIDENCE.get(ingestion["status"], "partial") if ingestion["attempted"] else "empty"

@@ -187,7 +187,7 @@ ERROR_TYPE = Label("error.type", 16)  # HTTP status codes and exception class na
 INSTALLATION = Label("installation", 1)
 PATH = Label("path", 4)
 CONFIG = Label("config", 16)
-CLUSTER = Label("cluster", 32)
+CLUSTER = Label("cluster", 8)
 SOURCE = Label("source", 16)
 OUTPUT = Label("output", 8)
 TOPIC = Label("topic", 2)
@@ -196,10 +196,13 @@ CONSUMER_GROUP = Label("consumer_group", 2)
 STAGE = _fixed("stage", "discover", "collect", "attribute", "output")
 PASS_STATUS = _fixed("status", "succeeded", "partial", "failed", "no_work", "skipped")
 CONTEXT_OUTCOME = _fixed("outcome", "ok", "output_failed", "no_result", "conflicted", "error")
-COLLECTION_RESULT = _fixed("result", "ok", "partial", "empty", "error")
+EVIDENCE_RESULT = _fixed(
+    "result", "ok", "partial", "empty", "collection_failed", "not_sent", "rejected", "unavailable", "truncated"
+)
+FRAMEWORK = _fixed("framework", "log", "metrics")
 WRITE_RESULT = _fixed("result", "ok", "failed", "uncertain", "flush_failed")
 TRUNCATION = _fixed("reason", "page_limit", "missing_timestamp", "timestamp_tie", "window_start", "request_error")
-PASS_REASON = Label("reason", 28)  # The documented reason codes, plus no reason.
+PASS_REASON = Label("reason", 29)  # The documented reason codes, plus "none".
 
 _DURATION = (0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10, 30, 60, 120)
 _PASS_DURATION = (1, 5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200)
@@ -418,15 +421,22 @@ _EXISTING_SERVICE = (
 _PASS = (INSTALLATION, PATH, CONFIG)
 
 
-def _planned(
-    name: str, instrument: Instrument, unit: str, labels: tuple[Label, ...], area: Area, description: str, **kw: object
+def _added(
+    name: str,
+    instrument: Instrument,
+    unit: str,
+    labels: tuple[Label, ...],
+    area: Area,
+    description: str,
+    status: Status = Status.EXISTING,
+    **kw: object,
 ) -> Metric:
     """Return a Blueprint metric that the observability work adds."""
-    return Metric(name, instrument, unit, labels, area, "blueprint", description, Status.PLANNED, **kw)  # type: ignore[arg-type]
+    return Metric(name, instrument, unit, labels, area, "blueprint", description, status, **kw)  # type: ignore[arg-type]
 
 
-_PLANNED_BLUEPRINT = (
-    _planned(
+_ADDED_BLUEPRINT = (
+    _added(
         "attribution.passes",
         Instrument.COUNTER,
         "{pass}",
@@ -435,7 +445,7 @@ _PLANNED_BLUEPRINT = (
         "Passes that finished, by outcome and reason.",
         max_series=16 * 12,
     ),
-    _planned(
+    _added(
         "attribution.pass.duration",
         Instrument.HISTOGRAM,
         "s",
@@ -445,7 +455,7 @@ _PLANNED_BLUEPRINT = (
         boundaries=_PASS_DURATION,
         max_series=CONFIG.limit * 5,
     ),
-    _planned(
+    _added(
         "attribution.pass.last_finished.timestamp",
         Instrument.GAUGE,
         "s",
@@ -454,7 +464,7 @@ _PLANNED_BLUEPRINT = (
         "Unix time each configuration last finished a pass with this outcome.",
         max_series=CONFIG.limit * 5,
     ),
-    _planned(
+    _added(
         "attribution.last_progress.timestamp",
         Instrument.GAUGE,
         "s",
@@ -463,7 +473,7 @@ _PLANNED_BLUEPRINT = (
         "Unix time an execution last finished; a heartbeat never advances it.",
         max_series=CONFIG.limit,
     ),
-    _planned(
+    _added(
         "attribution.contexts",
         Instrument.COUNTER,
         "{context}",
@@ -471,7 +481,7 @@ _PLANNED_BLUEPRINT = (
         Area.PROGRESS,
         "Executions that finished, by outcome.",
     ),
-    _planned(
+    _added(
         "attribution.contexts.pending",
         Instrument.GAUGE,
         "{context}",
@@ -480,7 +490,7 @@ _PLANNED_BLUEPRINT = (
         "Executions discovered by the running pass and not yet finished.",
         max_series=CONFIG.limit,
     ),
-    _planned(
+    _added(
         "attribution.context.duration",
         Instrument.HISTOGRAM,
         "s",
@@ -490,7 +500,7 @@ _PLANNED_BLUEPRINT = (
         boundaries=_CONTEXT_DURATION,
         max_series=5 * 8,
     ),
-    _planned(
+    _added(
         "attribution.stage.duration",
         Instrument.HISTOGRAM,
         "s",
@@ -499,7 +509,7 @@ _PLANNED_BLUEPRINT = (
         "Time spent in each stage of an execution or pass.",
         boundaries=_CONTEXT_DURATION,
     ),
-    _planned(
+    _added(
         "attribution.discovery.watermark.timestamp",
         Instrument.GAUGE,
         "s",
@@ -508,25 +518,26 @@ _PLANNED_BLUEPRINT = (
         "End of the last window that every adapter discovered completely.",
         max_series=CONFIG.limit,
     ),
-    _planned(
+    _added(
         "attribution.source.collections",
         Instrument.COUNTER,
         "{context}",
-        (SOURCE, CONNECTOR, COLLECTION_RESULT, CLUSTER),
+        (SOURCE, FRAMEWORK, EVIDENCE_RESULT, CLUSTER),
         Area.EVIDENCE,
-        "Evidence collections per source and dependency, by result.",
-        max_series=16 * 4 * 8,
+        "Evidence collections per configured source, by result; each source belongs to one framework.",
+        max_series=SOURCE.limit * 8 * CLUSTER.limit,
     ),
-    _planned(
+    _added(
         "attribution.source.required_failures",
         Instrument.COUNTER,
         "{context}",
         (SOURCE, CLUSTER),
         Area.EVIDENCE,
         "Executions left unattributed because a required source failed.",
+        Status.PLANNED,
         max_series=16 * 8,
     ),
-    _planned(
+    _added(
         "attribution.evidence.ingest_failures",
         Instrument.COUNTER,
         "{observation}",
@@ -535,7 +546,7 @@ _PLANNED_BLUEPRINT = (
         "Observations that failed to reach the Attribution Service.",
         max_series=16 * 8,
     ),
-    _planned(
+    _added(
         "attribution.output.writes",
         Instrument.COUNTER,
         "{write}",
@@ -543,7 +554,7 @@ _PLANNED_BLUEPRINT = (
         Area.DELIVERY,
         "Writes to each output, by result; flush_failed counts failures when an output is closed.",
     ),
-    _planned(
+    _added(
         "attribution.output.write.duration",
         Instrument.HISTOGRAM,
         "s",
@@ -552,7 +563,7 @@ _PLANNED_BLUEPRINT = (
         "Time spent on each output write.",
         boundaries=_DURATION,
     ),
-    _planned(
+    _added(
         "attribution.latency",
         Instrument.HISTOGRAM,
         "s",
@@ -561,7 +572,7 @@ _PLANNED_BLUEPRINT = (
         "Time from a job's end to its result being written.",
         boundaries=_LATENCY,
     ),
-    _planned(
+    _added(
         "attribution.latency.skew",
         Instrument.COUNTER,
         "{context}",
@@ -569,7 +580,7 @@ _PLANNED_BLUEPRINT = (
         Area.FRESHNESS,
         "Jobs whose end time is later than their attribution time, so no latency was recorded.",
     ),
-    _planned(
+    _added(
         "attribution.build.info",
         Instrument.GAUGE,
         "1",
@@ -577,7 +588,7 @@ _PLANNED_BLUEPRINT = (
         Area.VERSIONS,
         "Always 1; labels name the installed build.",
     ),
-    _planned(
+    _added(
         "attribution.config.info",
         Instrument.GAUGE,
         "1",
@@ -586,44 +597,47 @@ _PLANNED_BLUEPRINT = (
         "Always 1; the fingerprint is a hash of each configuration's effective settings.",
         max_series=CONFIG.limit,
     ),
-    _planned(
+    _added(
         "attribution.reporting.dropped",
         Instrument.COUNTER,
         "{record}",
-        (INSTALLATION,),
+        (),
         Area.AVAILABILITY,
         "Operational records that could not be written.",
     ),
-    _planned(
+    _added(
         "attribution.daemon.ready",
         Instrument.GAUGE,
         "1",
         (CLUSTER,),
         Area.AVAILABILITY,
         "1 while the Kubernetes daemon is ready.",
+        Status.PLANNED,
         max_series=1,
     ),
-    _planned(
+    _added(
         "attribution.daemon.watches.disabled",
         Instrument.GAUGE,
         "{watch}",
         (CLUSTER,),
         Area.AVAILABILITY,
         "Watches the Kubernetes daemon has disabled.",
+        Status.PLANNED,
         max_series=1,
     ),
-    _planned(
+    _added(
         "attribution.daemon.coverage.gaps",
         Instrument.GAUGE,
         "{gap}",
         (CLUSTER,),
         Area.RECOVERY,
         "History gaps the Kubernetes daemon has detected and not yet recovered.",
+        Status.PLANNED,
         max_series=1,
     ),
 )
 
-CATALOG: tuple[Metric, ...] = (*_EXISTING_BLUEPRINT, *_EXISTING_KAFKA, *_EXISTING_SERVICE, *_PLANNED_BLUEPRINT)
+CATALOG: tuple[Metric, ...] = (*_EXISTING_BLUEPRINT, *_EXISTING_KAFKA, *_EXISTING_SERVICE, *_ADDED_BLUEPRINT)
 
 # Operational records that serve each area beside the metrics; see operational_status.md.
 RECORDS_BY_AREA: dict[Area, tuple[str, ...]] = {

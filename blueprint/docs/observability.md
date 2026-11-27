@@ -26,6 +26,30 @@ path exists, rely on the `pass_finished` record for the outcome of each short
 run. A run killed with `SIGKILL` leaves a `pass_started` record without a
 `pass_finished` record, which the rules show as unfinished.
 
+## Pass and execution metrics
+
+Every pass records its outcome, duration and progress as metrics, whether or
+not `[reporting]` is set. The metrics carry the same outcomes as the
+operational records, so a dashboard and a log query agree:
+
+- `attribution.passes` counts finished passes by `status` (`succeeded`,
+  `partial`, `failed`, `no_work`, `skipped`) and `reason`, the record's reason
+  code or `none`.
+- `attribution.contexts` counts finished executions by `outcome`: `ok`,
+  `output_failed` (no output accepted the verdict), `no_result` (no verdict),
+  `conflicted` or `error`.
+- `attribution.last_progress.timestamp` advances only when an execution
+  finishes, so a process that is alive but stuck does not look current.
+- `attribution.discovery.watermark.timestamp` is the end of the last window
+  that a pass discovered completely. A pass that fails discovery, or that has
+  no window, leaves it unchanged.
+- `attribution.build.info` names the installed build. Set
+  `ATTRIBUTION_BUILD_COMMIT` to the source commit, such as in a container
+  image, to add a `commit` label.
+- `attribution.config.info` carries a 12-character fingerprint of each
+  configuration's effective settings, without credentials. A new fingerprint
+  marks a configuration change.
+
 ## Conventions
 
 ### Names and units
@@ -116,7 +140,7 @@ are exported today; `planned` metrics are being added.
 | --- | --- | --- | --- | --- | --- | --- |
 | `http_requests_total` | counter | `{request}` | `handler`, `method`, `status` | attribution_service | existing | HTTP requests by handler, method and status class (instrumentation library default). |
 | `http_request_duration_seconds` | histogram | `s` | `handler`, `method` | attribution_service | existing | HTTP request latency by handler and method (instrumentation library default). |
-| `attribution.reporting.dropped` | counter | `{record}` | `installation` | blueprint | planned | Operational records that could not be written. |
+| `attribution.reporting.dropped` | counter | `{record}` | none | blueprint | existing | Operational records that could not be written. |
 | `attribution.daemon.ready` | gauge | `1` | `cluster` | blueprint | planned | 1 while the Kubernetes daemon is ready. |
 | `attribution.daemon.watches.disabled` | gauge | `{watch}` | `cluster` | blueprint | planned | Watches the Kubernetes daemon has disabled. |
 
@@ -126,8 +150,8 @@ Records: `probe`.
 
 | Metric | Type | Unit | Labels | Component | Status | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| `attribution.passes` | counter | `{pass}` | `installation`, `path`, `config`, `status`, `reason` | blueprint | planned | Passes that finished, by outcome and reason. |
-| `attribution.pass.duration` | histogram | `s` | `installation`, `path`, `config`, `status` | blueprint | planned | Time from a pass's start to its end. |
+| `attribution.passes` | counter | `{pass}` | `installation`, `path`, `config`, `status`, `reason` | blueprint | existing | Passes that finished, by outcome and reason. |
+| `attribution.pass.duration` | histogram | `s` | `installation`, `path`, `config`, `status` | blueprint | existing | Time from a pass's start to its end. |
 
 Records: `pass_started`, `pass_finished`.
 
@@ -135,10 +159,10 @@ Records: `pass_started`, `pass_finished`.
 
 | Metric | Type | Unit | Labels | Component | Status | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| `attribution.last_progress.timestamp` | gauge | `s` | `installation`, `path`, `config` | blueprint | planned | Unix time an execution last finished; a heartbeat never advances it. |
-| `attribution.contexts` | counter | `{context}` | `installation`, `outcome`, `cluster` | blueprint | planned | Executions that finished, by outcome. |
-| `attribution.context.duration` | histogram | `s` | `outcome`, `cluster` | blueprint | planned | Time spent on each execution. |
-| `attribution.stage.duration` | histogram | `s` | `stage` | blueprint | planned | Time spent in each stage of an execution or pass. |
+| `attribution.last_progress.timestamp` | gauge | `s` | `installation`, `path`, `config` | blueprint | existing | Unix time an execution last finished; a heartbeat never advances it. |
+| `attribution.contexts` | counter | `{context}` | `installation`, `outcome`, `cluster` | blueprint | existing | Executions that finished, by outcome. |
+| `attribution.context.duration` | histogram | `s` | `outcome`, `cluster` | blueprint | existing | Time spent on each execution. |
+| `attribution.stage.duration` | histogram | `s` | `stage` | blueprint | existing | Time spent in each stage of an execution or pass. |
 
 Records: `context_started`, `context_finished`, `heartbeat`.
 
@@ -146,7 +170,7 @@ Records: `context_started`, `context_finished`, `heartbeat`.
 
 | Metric | Type | Unit | Labels | Component | Status | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| `attribution.contexts.pending` | gauge | `{context}` | `installation`, `path`, `config` | blueprint | planned | Executions discovered by the running pass and not yet finished. |
+| `attribution.contexts.pending` | gauge | `{context}` | `installation`, `path`, `config` | blueprint | existing | Executions discovered by the running pass and not yet finished. |
 
 ### Evidence
 
@@ -161,9 +185,9 @@ Records: `context_started`, `context_finished`, `heartbeat`.
 | `attribution.connector.query.pages` | histogram | `{page}` | `connector`, `operation` | blueprint | existing | Pages fetched by each paginated query. |
 | `attribution.connector.query.truncations` | counter | `{query}` | `connector`, `operation`, `reason` | blueprint | existing | Paginated queries that may have left entries unread, by reason. |
 | `attribution.connector.query.series` | histogram | `{series}` | `connector`, `operation` | blueprint | existing | Series returned by each PromQL query. |
-| `attribution.source.collections` | counter | `{context}` | `source`, `connector`, `result`, `cluster` | blueprint | planned | Evidence collections per source and dependency, by result. |
+| `attribution.source.collections` | counter | `{context}` | `source`, `framework`, `result`, `cluster` | blueprint | existing | Evidence collections per configured source, by result; each source belongs to one framework. |
 | `attribution.source.required_failures` | counter | `{context}` | `source`, `cluster` | blueprint | planned | Executions left unattributed because a required source failed. |
-| `attribution.evidence.ingest_failures` | counter | `{observation}` | `source`, `cluster` | blueprint | planned | Observations that failed to reach the Attribution Service. |
+| `attribution.evidence.ingest_failures` | counter | `{observation}` | `source`, `cluster` | blueprint | existing | Observations that failed to reach the Attribution Service. |
 
 Records: `evidence`.
 
@@ -171,8 +195,8 @@ Records: `evidence`.
 
 | Metric | Type | Unit | Labels | Component | Status | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| `attribution.output.writes` | counter | `{write}` | `output`, `result` | blueprint | planned | Writes to each output, by result; flush_failed counts failures when an output is closed. |
-| `attribution.output.write.duration` | histogram | `s` | `output`, `result` | blueprint | planned | Time spent on each output write. |
+| `attribution.output.writes` | counter | `{write}` | `output`, `result` | blueprint | existing | Writes to each output, by result; flush_failed counts failures when an output is closed. |
+| `attribution.output.write.duration` | histogram | `s` | `output`, `result` | blueprint | existing | Time spent on each output write. |
 
 Records: `delivery`.
 
@@ -180,9 +204,9 @@ Records: `delivery`.
 
 | Metric | Type | Unit | Labels | Component | Status | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| `attribution.pass.last_finished.timestamp` | gauge | `s` | `installation`, `path`, `config`, `status` | blueprint | planned | Unix time each configuration last finished a pass with this outcome. |
-| `attribution.latency` | histogram | `s` | `cluster` | blueprint | planned | Time from a job's end to its result being written. |
-| `attribution.latency.skew` | counter | `{context}` | `cluster` | blueprint | planned | Jobs whose end time is later than their attribution time, so no latency was recorded. |
+| `attribution.pass.last_finished.timestamp` | gauge | `s` | `installation`, `path`, `config`, `status` | blueprint | existing | Unix time each configuration last finished a pass with this outcome. |
+| `attribution.latency` | histogram | `s` | `cluster` | blueprint | existing | Time from a job's end to its result being written. |
+| `attribution.latency.skew` | counter | `{context}` | `cluster` | blueprint | existing | Jobs whose end time is later than their attribution time, so no latency was recorded. |
 
 Records: `pass_finished`.
 
@@ -191,8 +215,8 @@ Records: `pass_finished`.
 | Metric | Type | Unit | Labels | Component | Status | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
 | `nvidia_attribution_service_version_info` | gauge | `1` | `version` | attribution_service | existing | Always 1; the version label is the installed Service build. |
-| `attribution.build.info` | gauge | `1` | `component`, `version`, `commit` | blueprint | planned | Always 1; labels name the installed build. |
-| `attribution.config.info` | gauge | `1` | `installation`, `path`, `config`, `fingerprint` | blueprint | planned | Always 1; the fingerprint is a hash of each configuration's effective settings. |
+| `attribution.build.info` | gauge | `1` | `component`, `version`, `commit` | blueprint | existing | Always 1; labels name the installed build. |
+| `attribution.config.info` | gauge | `1` | `installation`, `path`, `config`, `fingerprint` | blueprint | existing | Always 1; the fingerprint is a hash of each configuration's effective settings. |
 
 ### Kafka
 
@@ -216,7 +240,7 @@ Records: `pass_finished`.
 
 | Metric | Type | Unit | Labels | Component | Status | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| `attribution.discovery.watermark.timestamp` | gauge | `s` | `installation`, `path`, `config` | blueprint | planned | End of the last window that every adapter discovered completely. |
+| `attribution.discovery.watermark.timestamp` | gauge | `s` | `installation`, `path`, `config` | blueprint | existing | End of the last window that every adapter discovered completely. |
 | `attribution.daemon.coverage.gaps` | gauge | `{gap}` | `cluster` | blueprint | planned | History gaps the Kubernetes daemon has detected and not yet recovered. |
 
 Records: `pass_finished`.

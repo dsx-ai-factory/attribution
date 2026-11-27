@@ -22,6 +22,7 @@ from attribution_blueprint.mca import (
     parse_env,
     settings_from_cli,
 )
+from attribution_blueprint.operational_metrics import PassMetrics, PassObservers, config_fingerprint, start_pass_metrics
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.reporting import PassScope, RecordLogs, ReportingSettings, report_skipped, start_pass
 
@@ -283,8 +284,12 @@ def _run_config(
         # A runtime-selectable ECA given neither job IDs nor a window discovers nothing: the smoke-test path.
         not_configured=component in _runtime_eca_components() and effective_ids is None and since is None,
     )
-    reporter = start_pass(
-        config.reporting, logs or RecordLogs(), scope, zip(config.outputs, config.output_names), producer_id
+    outputs = list(zip(config.outputs, config.output_names, strict=False))
+    reporter = PassObservers(
+        (
+            start_pass(config.reporting, logs or RecordLogs(), scope, outputs, producer_id),
+            start_pass_metrics(scope, config.reporting, outputs, config_fingerprint(merged)),
+        )
     )
     pipeline = AttributionOrchestrator(
         config.execution_context_adapters,
@@ -337,7 +342,10 @@ def _run_config(
 def _report_skipped(
     toml_paths: list[Path | None], env_dict: dict, cli_dict: dict, logs: RecordLogs, producer_id: str
 ) -> None:
-    """Report each configuration that will not run because an earlier one failed, when it sets `[reporting]`."""
+    """Report each configuration that will not run because an earlier one failed.
+
+    Records are written when the configuration sets `[reporting]`; the skipped-pass metric is always recorded.
+    """
     for toml_path in toml_paths:
         try:
             merged = deep_merge(load_toml(toml_path) if toml_path else {}, env_dict, cli_dict)
@@ -345,7 +353,9 @@ def _report_skipped(
         except (MCAError, ValueError) as e:
             logger.warning(f"cannot report skipped config {toml_path}: {e}")
             continue
-        report_skipped(settings, logs, PassScope(config=toml_path.stem if toml_path else None), producer_id)
+        scope = PassScope(config=toml_path.stem if toml_path else None)
+        report_skipped(settings, logs, scope, producer_id)
+        PassMetrics(scope, settings).skipped()
 
 
 def _write_aggregate_run_summary(run_results: list[tuple[dict[str, int], list[dict[str, str]]]]) -> None:
