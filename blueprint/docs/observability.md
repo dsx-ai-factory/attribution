@@ -72,6 +72,27 @@ unreadable local file, reason `missing_file` or `permission_denied`).
 Which sources are required is a property of the deployment, so it is set in
 the alert rules, not in Blueprint.
 
+## Read-back
+
+An acknowledgement shows that an output accepted a write. To check that the
+result can be found there afterwards, run Blueprint in read-back mode with the
+operational records of earlier passes:
+
+```bash
+nvidia-attribution-blueprint --config ./attribution-blueprint.toml --read-back /var/log/attribution/records.jsonl
+```
+
+For each `acknowledged` delivery of this installation to an output that
+supports read-back, Blueprint looks the result up without writing to the
+output. It writes a `delivery` record with `source` `probe`: `verified`, or
+`failed` with reason `not_found` (no result for the attempt) or `mismatch`
+(only results older than the acknowledgement). It counts each lookup in
+`attribution.output.read_backs` and exits with code 1 when any result is not
+verified. Run it from a schedule after the passes, such as every hour.
+
+The SQLite output supports read-back. Other outputs are skipped; a Kafka
+acknowledgement already confirms that the broker stored the message.
+
 ## Conventions
 
 ### Names and units
@@ -218,6 +239,7 @@ Records: `evidence`.
 | --- | --- | --- | --- | --- | --- | --- |
 | `attribution.output.writes` | counter | `{write}` | `output`, `result` | blueprint | existing | Writes to each output, by result; flush_failed counts failures when an output is closed. |
 | `attribution.output.write.duration` | histogram | `s` | `output`, `result` | blueprint | existing | Time spent on each output write. |
+| `attribution.output.read_backs` | counter | `{result}` | `output`, `result` | blueprint | existing | Acknowledged results looked up in their output, by result. |
 
 Records: `delivery`.
 

@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 from attribution_blueprint import (
@@ -193,6 +194,29 @@ class SQLiteOutput:
         self._path = path
         self._scheduler_type_fallback = scheduler_type
         self._conn: sqlite3.Connection | None = None
+
+    def read_back(self, job_id: str, attempt_id: str, scheduler: str, written_at: datetime) -> str:
+        """Check that a result this output acknowledged is stored, without changing the database.
+
+        Args:
+            job_id: Job ID, as the write keyed it.
+            attempt_id: Attempt ID, empty when the context has none.
+            scheduler: Scheduler type, as the write keyed it.
+            written_at: When the write was acknowledged.
+
+        Returns:
+            ``verified`` when a result for the attempt completed at or after ``written_at``, less a minute for clock
+            differences; ``mismatch`` when only older results are stored; ``not_found`` when none is.
+        """
+        ec_id = _short_hash(job_id, attempt_id, scheduler or self._scheduler_type_fallback or "")
+        with closing(sqlite3.connect(f"file:{self._path}?mode=ro", uri=True)) as conn:
+            row = conn.execute(
+                "SELECT MAX(completed_at) FROM attribution_run WHERE execution_context_id = ?", (ec_id,)
+            ).fetchone()
+        if row is None or row[0] is None:
+            return "not_found"
+        completed = datetime.fromisoformat(row[0])
+        return "verified" if completed >= written_at - timedelta(minutes=1) else "mismatch"
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._path)

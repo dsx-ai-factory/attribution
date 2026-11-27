@@ -554,6 +554,14 @@ _ADDED_BLUEPRINT = (
         boundaries=_DURATION,
     ),
     _added(
+        "attribution.output.read_backs",
+        Instrument.COUNTER,
+        "{result}",
+        (OUTPUT, _fixed("result", "verified", "not_found", "mismatch", "error")),
+        Area.DELIVERY,
+        "Acknowledged results looked up in their output, by result.",
+    ),
+    _added(
         "attribution.latency",
         Instrument.HISTOGRAM,
         "s",

@@ -6,6 +6,7 @@ import os
 import signal
 import sys
 import uuid
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from attribution_blueprint import mca_registry, telemetry
 from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.mca import (
     ENV_PREFIX,
+    Config,
     build_config,
     deep_merge,
     format_mca_help,
@@ -25,6 +27,7 @@ from attribution_blueprint.mca import (
 )
 from attribution_blueprint.operational_metrics import PassMetrics, PassObservers, config_fingerprint, start_pass_metrics
 from attribution_blueprint.orchestrator import AttributionOrchestrator
+from attribution_blueprint.readback import ReadBack, read_records
 from attribution_blueprint.reporting import PassScope, RecordLogs, ReportingSettings, report_skipped, start_pass
 
 # The four keys that mark an ECA component as one of the "runtime-selectable"
@@ -102,6 +105,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--strict",
         action="store_true",
         help="Exit 1 when any verdict was issued with evidence_status other than complete.",
+    )
+    parser.add_argument(
+        "--read-back",
+        metavar="RECORDS",
+        help=(
+            "Instead of attributing, look up each result that the operational records in RECORDS say an output "
+            "acknowledged, report a verified or failed read-back record for each, and exit 1 if any is not verified."
+        ),
     )
     return parser
 
@@ -214,6 +225,49 @@ def _parse_dt(value) -> datetime:
     return dt
 
 
+def _load_config(
+    toml_path: Path | None, env_dict: dict, cli_dict: dict, parser: argparse.ArgumentParser
+) -> tuple[dict, Config]:
+    """Merge one configuration's TOML, environment and CLI settings, and build it; a bad setting exits 2."""
+    try:
+        toml_dict = load_toml(toml_path) if toml_path else {}
+    except MCAError as e:
+        parser.error(str(e))
+
+    merged = deep_merge(toml_dict, env_dict, cli_dict)
+
+    _validate_eca_runtime(merged, cli_dict, parser)
+
+    try:
+        return merged, build_config(merged)
+    except MCAError as e:
+        parser.error(str(e))
+
+
+def _read_back(
+    records_path: str,
+    config_paths: list[Path | None],
+    env_dict: dict,
+    cli_dict: dict,
+    parser: argparse.ArgumentParser,
+    logs: RecordLogs,
+) -> int:
+    """Verify acknowledged deliveries of each configuration's outputs; 1 when any is not verified."""
+    try:
+        records = list(read_records(records_path))
+    except OSError as e:
+        parser.error(f"cannot read records: {e.strerror or e}")
+    results: Counter[str] = Counter()
+    for toml_path in config_paths:
+        _merged, config = _load_config(toml_path, env_dict, cli_dict, parser)
+        if config.reporting is None:
+            parser.error(f"--read-back needs [reporting] installation_id in {toml_path or 'the configuration'}")
+        outputs = dict(zip(config.output_names, config.outputs, strict=False))
+        results += ReadBack(config.reporting, outputs, logs.get(config.reporting.log_file)).run(records)
+    logger.info(f"read-back: {dict(results) or 'no acknowledged results to check'}")
+    return 1 if set(results) - {"verified"} else 0
+
+
 def _run_config(
     *,
     toml_path: Path | None,
@@ -243,19 +297,7 @@ def _run_config(
     Returns:
         Process-style return code for this config run.
     """
-    try:
-        toml_dict = load_toml(toml_path) if toml_path else {}
-    except MCAError as e:
-        parser.error(str(e))
-
-    merged = deep_merge(toml_dict, env_dict, cli_dict)
-
-    _validate_eca_runtime(merged, cli_dict, parser)
-
-    try:
-        config = build_config(merged)
-    except MCAError as e:
-        parser.error(str(e))
+    merged, config = _load_config(toml_path, env_dict, cli_dict, parser)
 
     eca_spec = merged.get("eca") or {}
     component = eca_spec.get("component", "slurm")
@@ -465,6 +507,11 @@ def _main(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     run_results: list[tuple[dict[str, int], list[dict[str, str]]]] = []
     logs = RecordLogs()
     producer_id = uuid.uuid4().hex
+    if args.read_back:
+        try:
+            return _read_back(args.read_back, config_paths, env_dict, cli_dict, parser, logs)
+        finally:
+            logs.close()
     try:
         for index, toml_path in enumerate(config_paths):
             rc = _run_config(
