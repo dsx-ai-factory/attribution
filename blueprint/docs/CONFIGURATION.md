@@ -1385,12 +1385,35 @@ The Prometheus exporter also adds `otel_scope_name`, `otel_scope_version`, and
 | `attribution.connector.query.truncations` | `attribution_connector_query_truncations_total` |
 | `attribution.connector.query.series` | `attribution_connector_query_series_bucket`, `attribution_connector_query_series_sum`, `attribution_connector_query_series_count` |
 
+### Push to an OTLP Receiver
+
+Set `ATTRIBUTION_METRICS_OTLP_ENDPOINT` to the base URL of an OTLP/HTTP
+receiver, such as an OpenTelemetry Collector, to push metrics. Blueprint
+pushes every `OTEL_METRIC_EXPORT_INTERVAL` milliseconds (60,000 by default) and
+once more when it exits, so a run shorter than a scrape interval still reports
+its outcome. The exporter reads the standard `OTEL_EXPORTER_OTLP_HEADERS`,
+`OTEL_EXPORTER_OTLP_CERTIFICATE` and related settings. The final push waits at
+most five seconds, so an unavailable receiver cannot hold up a run. The push
+can run beside the scrape endpoint. Install the `metrics` extra.
+
+```bash
+ATTRIBUTION_METRICS_OTLP_ENDPOINT=http://127.0.0.1:4318 \
+  nvidia-attribution-blueprint --config ./attribution-blueprint.toml
+```
+
+A malformed URL stops the command with exit code 2. When the process receives
+`SIGTERM`, the running pass ends as `failed` with reason `interrupted`, its
+records and final metrics are written, and the command exits with code 143. A
+process killed with `SIGKILL` writes nothing more; its `pass_started` record
+without a `pass_finished` record shows it as unfinished.
+
 ### Other OpenTelemetry Exporters
 
 Install `opentelemetry-distro` and an exporter, such as
 `opentelemetry-exporter-otlp`. Run the Blueprint command with
 `opentelemetry-instrument`. Do not combine this setup with the built-in scrape
-endpoint. Leave `ATTRIBUTION_METRICS_ADDR` unset.
+endpoint or push. Leave `ATTRIBUTION_METRICS_ADDR` and
+`ATTRIBUTION_METRICS_OTLP_ENDPOINT` unset.
 
 ```bash
 uv pip install opentelemetry-distro opentelemetry-exporter-otlp

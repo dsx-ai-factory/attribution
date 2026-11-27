@@ -24,10 +24,12 @@ dependencies = [
 metrics = [
     "opentelemetry-sdk>=1.30,<2",
     "opentelemetry-exporter-prometheus>=0.51b0",
+    "opentelemetry-exporter-otlp-proto-http>=1.30,<2",  # pushes final metrics of short runs
 ]
 dev = [
     "opentelemetry-sdk>=1.30,<2",
     "opentelemetry-exporter-prometheus>=0.51b0",
+    "opentelemetry-exporter-otlp-proto-http>=1.30,<2",  # pushes final metrics of short runs
     "pytest>=8.0",
     "pytest-cov>=6.0.0",
     "pytest-mock>=3.12",

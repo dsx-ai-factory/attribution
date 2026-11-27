@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import signal
 import sys
 import uuid
 from datetime import datetime
@@ -411,16 +412,17 @@ def _write_run_summary(stats: dict[str, int], summaries: list[dict[str, str]]) -
             f"{incomplete} of {len(verdicts)} verdicts were issued with incomplete evidence; "
             "see connector_reports and ingestion_reports in the saved result."
         )
-    incomplete_history = sum(
-        1
-        for summary in verdicts
-        if summary.get("history_complete") == "false"
-    )
+    incomplete_history = sum(1 for summary in verdicts if summary.get("history_complete") == "false")
     if incomplete_history > 0:
-        logger.warning(
-            f"{incomplete_history} of {len(verdicts)} verdicts may have incomplete "
-            "scheduler history."
-        )
+        logger.warning(f"{incomplete_history} of {len(verdicts)} verdicts may have incomplete scheduler history.")
+
+
+class Terminated(KeyboardInterrupt):
+    """SIGTERM, raised where the pass is, so the pass ends as interrupted and its records and metrics are kept."""
+
+
+def _terminate(signum: int, frame: object) -> None:
+    raise Terminated
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -428,9 +430,21 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
-        telemetry.enable_prometheus_endpoint_from_env(os.environ)
+        export = telemetry.enable_metrics_from_env(os.environ)
     except (ValueError, RuntimeError) as e:
         parser.error(str(e))
+    previous = signal.signal(signal.SIGTERM, _terminate)
+    try:
+        return _main(args, parser)
+    except Terminated:
+        logger.error("attribution run terminated by SIGTERM")
+        return 128 + signal.SIGTERM
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        export.shutdown()
+
+
+def _main(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
     for tokens in args.connector or []:
         if is_help_request(tokens):

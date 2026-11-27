@@ -9,11 +9,14 @@ from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 from urllib.parse import urlsplit
 
 import requests
 from loguru import logger
 from opentelemetry import metrics
+
+from attribution_blueprint.build_info import installed_version
 
 _request_signature = inspect.signature(requests.Session.request)
 
@@ -119,6 +122,12 @@ def record_series(connector: str, operation: str, series: int) -> None:
     _query_series.record(series, {"connector": connector, "operation": operation})
 
 
+_MISSING_EXTRA = "The metrics extra is not installed; install nvidia-attribution-blueprint[metrics]"
+OTLP_ENDPOINT_VARIABLE = "ATTRIBUTION_METRICS_OTLP_ENDPOINT"
+# The longest a process waits at exit to push its final metrics, so a monitoring outage cannot hold up a run.
+EXIT_FLUSH_MILLIS = 5_000
+
+
 def enable_prometheus_endpoint(host: str, port: int) -> None:
     """Start a Prometheus scrape endpoint.
 
@@ -127,20 +136,10 @@ def enable_prometheus_endpoint(host: str, port: int) -> None:
         port: TCP port on which to listen.
     """
     try:
-        from opentelemetry.exporter.prometheus import PrometheusMetricReader
         from opentelemetry.sdk.metrics import MeterProvider
-        from prometheus_client import start_http_server
     except ImportError as error:
-        raise RuntimeError(
-            "The metrics extra is not installed; install nvidia-attribution-blueprint[metrics]"
-        ) from error
-    reader = PrometheusMetricReader()
-    try:
-        start_http_server(port, addr=host)
-    except OSError as error:
-        raise RuntimeError(f"Cannot start the metrics endpoint on {host}:{port}: {error.strerror or error}") from error
-    metrics.set_meter_provider(MeterProvider(metric_readers=[reader]))
-    logger.info("Connector metrics endpoint listening on {}:{}", host, port)
+        raise RuntimeError(_MISSING_EXTRA) from error
+    metrics.set_meter_provider(MeterProvider(metric_readers=[_prometheus_reader(host, port)]))
 
 
 def enable_prometheus_endpoint_from_env(environ: Mapping[str, str]) -> None:
@@ -152,6 +151,102 @@ def enable_prometheus_endpoint_from_env(environ: Mapping[str, str]) -> None:
     address = environ.get("ATTRIBUTION_METRICS_ADDR")
     if address is None or address == "":
         return
+    enable_prometheus_endpoint(*_parse_address(address))
+
+
+class MetricsExport:
+    """The metric export this process started; ``shutdown`` pushes the final values before the process exits."""
+
+    def __init__(self, provider: Any = None) -> None:
+        self._provider = provider
+
+    def shutdown(self) -> None:
+        """Push final metrics and stop, within ``EXIT_FLUSH_MILLIS``; a failure is logged, never raised."""
+        if self._provider is None:
+            return
+        provider, self._provider = self._provider, None
+        try:
+            provider.shutdown(timeout_millis=EXIT_FLUSH_MILLIS)
+        except Exception as error:
+            logger.warning(f"final metrics were not exported: {type(error).__name__}")
+
+
+def enable_metrics_from_env(environ: Mapping[str, str]) -> MetricsExport:
+    """Start the metric export that the environment asks for: a scrape endpoint, an OTLP push, both or neither.
+
+    ``ATTRIBUTION_METRICS_ADDR`` starts the scrape endpoint. ``ATTRIBUTION_METRICS_OTLP_ENDPOINT``, the base URL of
+    an OTLP/HTTP receiver, pushes metrics periodically and once more when the process exits, so a run shorter than
+    a scrape interval still reports. The exporter reads the standard ``OTEL_EXPORTER_OTLP_*`` settings, such as
+    headers and certificates, and ``OTEL_METRIC_EXPORT_INTERVAL``.
+
+    Args:
+        environ: Environment variables for this process.
+
+    Returns:
+        The export, to shut down before exit.
+
+    Raises:
+        ValueError: A setting is malformed.
+        RuntimeError: The metrics extra is missing or the endpoint cannot start.
+    """
+    address = environ.get("ATTRIBUTION_METRICS_ADDR") or ""
+    endpoint = environ.get(OTLP_ENDPOINT_VARIABLE) or ""
+    if not address and not endpoint:
+        return MetricsExport()
+    url = _metrics_url(endpoint) if endpoint else ""
+    try:
+        from opentelemetry.sdk.metrics import MeterProvider
+        from opentelemetry.sdk.resources import Resource
+    except ImportError as error:
+        raise RuntimeError(_MISSING_EXTRA) from error
+    readers = []
+    if address:
+        readers.append(_prometheus_reader(*_parse_address(address)))
+    if url:
+        readers.append(_otlp_reader(url))
+    resource = Resource.create({"service.name": "attribution-blueprint", "service.version": installed_version()})
+    provider = MeterProvider(metric_readers=readers, resource=resource)
+    metrics.set_meter_provider(provider)
+    return MetricsExport(provider)
+
+
+def _prometheus_reader(host: str, port: int) -> Any:
+    try:
+        from opentelemetry.exporter.prometheus import PrometheusMetricReader
+        from prometheus_client import start_http_server
+    except ImportError as error:
+        raise RuntimeError(_MISSING_EXTRA) from error
+    reader = PrometheusMetricReader()
+    try:
+        start_http_server(port, addr=host)
+    except OSError as error:
+        raise RuntimeError(f"Cannot start the metrics endpoint on {host}:{port}: {error.strerror or error}") from error
+    logger.info("Connector metrics endpoint listening on {}:{}", host, port)
+    return reader
+
+
+def _otlp_reader(url: str) -> Any:
+    try:
+        from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+        from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+    except ImportError as error:
+        raise RuntimeError(_MISSING_EXTRA) from error
+    logger.info("Pushing metrics to {}", url)
+    return PeriodicExportingMetricReader(OTLPMetricExporter(endpoint=url))
+
+
+def _metrics_url(endpoint: str) -> str:
+    """Return the OTLP/HTTP metrics URL for a receiver's base URL, such as ``http://collector:4318``."""
+    parts = urlsplit(endpoint)
+    if parts.scheme not in ("http", "https") or not parts.hostname or parts.query or parts.fragment:
+        raise ValueError(f"{OTLP_ENDPOINT_VARIABLE} must be an http or https URL with a host, such as http://host:4318")
+    path = parts.path.rstrip("/")
+    if not path.endswith("/v1/metrics"):
+        path += "/v1/metrics"
+    return f"{parts.scheme}://{parts.netloc}{path}"
+
+
+def _parse_address(address: str) -> tuple[str, int]:
     host, _, port_text = address.rpartition(":")
     host = host.strip("[]")
     try:
@@ -162,7 +257,7 @@ def enable_prometheus_endpoint_from_env(environ: Mapping[str, str]) -> None:
         raise ValueError(
             "ATTRIBUTION_METRICS_ADDR must use host:port with a non-empty host and port in 1..65535"
         ) from error
-    enable_prometheus_endpoint(host, port)
+    return host, port
 
 
 @dataclass

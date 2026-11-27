@@ -15,16 +15,23 @@ hosted service to report.
 | Signal | Path | Notes |
 | --- | --- | --- |
 | Blueprint metrics | Prometheus scrape endpoint at `ATTRIBUTION_METRICS_ADDR` (requires the `metrics` extra) | The endpoint exists only while the process runs. A short run can end before a scrape; refer to [Short runs](#short-runs). |
+| Blueprint metrics, pushed | OTLP/HTTP to `ATTRIBUTION_METRICS_OTLP_ENDPOINT` (requires the `metrics` extra) | Pushed periodically and once more at exit, so short runs report. |
 | Attribution Service metrics | `/metrics` on the Service | Always on. |
 | Operational records | JSON lines to standard error or `[reporting] log_file` | Collected by your log collector. Refer to [Operational Status Records](operational_status.md). |
 | Attribution Service logs | Standard output, or OTLP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set | |
 
 ### Short runs
 
-A run that ends before the next scrape leaves no metrics behind. Until a push
-path exists, rely on the `pass_finished` record for the outcome of each short
-run. A run killed with `SIGKILL` leaves a `pass_started` record without a
-`pass_finished` record, which the rules show as unfinished.
+A run that ends before the next scrape leaves no metrics on the scrape
+endpoint. Push metrics to an OTLP receiver instead, or as well: Blueprint
+pushes once more as it exits, waiting at most five seconds. The
+`pass_finished` record also carries the outcome of every run.
+
+A run stopped with `SIGTERM` ends its pass as `failed` with reason
+`interrupted`, writes its records and pushes its metrics, and exits with code
+143. A run killed with `SIGKILL` writes nothing more: its `pass_started`
+record without a `pass_finished` record shows it as unfinished, and its
+`attribution.pass.last_finished.timestamp` stops advancing.
 
 ## Pass and execution metrics
 

@@ -1,0 +1,172 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Check that a run shorter than a scrape interval, or one stopped with SIGTERM, still reports its outcome."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
+
+from attribution_blueprint import telemetry
+from attribution_blueprint.telemetry import EXIT_FLUSH_MILLIS, MetricsExport
+
+
+class _Receiver:
+    """A local OTLP/HTTP metrics receiver that keeps every request it gets."""
+
+    def __init__(self) -> None:
+        self.requests: list[ExportMetricsServiceRequest] = []
+        receiver = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802 - the handler interface names it
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                request = ExportMetricsServiceRequest()
+                request.ParseFromString(body)
+                receiver.requests.append(request)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-protobuf")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def points(self, name: str) -> list[dict]:
+        found = []
+        for request in self.requests:
+            for resource in request.resource_metrics:
+                for scope in resource.scope_metrics:
+                    for metric in scope.metrics:
+                        if metric.name != name:
+                            continue
+                        data = metric.sum if metric.HasField("sum") else metric.gauge
+                        for point in data.data_points:
+                            found.append({a.key: a.value.string_value for a in point.attributes})
+        return found
+
+    def resource(self) -> dict:
+        resource = self.requests[-1].resource_metrics[0].resource
+        return {a.key: a.value.string_value for a in resource.attributes}
+
+
+@pytest.fixture
+def receiver():
+    receiver = _Receiver()
+    yield receiver
+    receiver.server.shutdown()
+
+
+def _cli(script: str, env: dict, **kw) -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, "-c", textwrap.dedent(script)],
+        env={**os.environ, **env},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        **kw,
+    )
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "url"),
+    [
+        ("http://collector:4318", "http://collector:4318/v1/metrics"),
+        ("https://collector:4318/", "https://collector:4318/v1/metrics"),
+        ("http://collector/otlp", "http://collector/otlp/v1/metrics"),
+        ("http://collector:4318/v1/metrics", "http://collector:4318/v1/metrics"),
+    ],
+)
+def test_the_metrics_url_is_built_from_the_receiver_base_url(endpoint, url):
+    assert telemetry._metrics_url(endpoint) == url
+
+
+@pytest.mark.parametrize("endpoint", ["collector:4318", "ftp://collector", "http://", "http://c:4318/?a=1"])
+def test_a_malformed_receiver_url_is_rejected(endpoint):
+    with pytest.raises(ValueError, match=telemetry.OTLP_ENDPOINT_VARIABLE):
+        telemetry._metrics_url(endpoint)
+
+
+def test_nothing_is_exported_without_settings():
+    export = telemetry.enable_metrics_from_env({})
+    export.shutdown()  # Nothing to push.
+
+
+def test_the_final_push_is_bounded_and_never_raises():
+    calls = []
+
+    class Provider:
+        def shutdown(self, timeout_millis):
+            calls.append(timeout_millis)
+            raise RuntimeError("receiver down")
+
+    export = MetricsExport(Provider())
+    export.shutdown()
+    export.shutdown()  # A second shutdown does nothing.
+    assert calls == [EXIT_FLUSH_MILLIS]
+
+
+def test_a_malformed_receiver_url_stops_the_cli_with_exit_2(tmp_path):
+    process = _cli(
+        "import sys; from attribution_blueprint import cli; sys.exit(cli.main([]))",
+        {telemetry.OTLP_ENDPOINT_VARIABLE: "collector:4318"},
+        cwd=tmp_path,
+    )
+    _out, err = process.communicate(timeout=60)
+    assert process.returncode == 2
+    assert telemetry.OTLP_ENDPOINT_VARIABLE in err
+
+
+def test_a_short_run_pushes_its_outcome_before_it_exits(tmp_path, receiver):
+    config = tmp_path / "short.toml"
+    config.write_text("")
+    script = f"import sys; from attribution_blueprint import cli; sys.exit(cli.main(['--config', {str(config)!r}]))"
+    process = _cli(script, {telemetry.OTLP_ENDPOINT_VARIABLE: receiver.url}, cwd=tmp_path)
+    process.communicate(timeout=60)
+    assert process.returncode == 0
+    assert {"config": "short", "status": "failed", "reason": "not_configured"}.items() <= receiver.points(
+        "attribution.passes"
+    )[0].items()
+    assert receiver.points("attribution.build.info")
+    assert receiver.resource()["service.name"] == "attribution-blueprint"
+
+
+def test_sigterm_ends_the_pass_as_interrupted_and_keeps_its_records_and_metrics(tmp_path, receiver):
+    log_file = tmp_path / "records.jsonl"
+    config = tmp_path / "term.toml"
+    config.write_text(
+        f'[reporting]\ninstallation_id = "site-t"\nlog_file = "{log_file}"\n'
+        '[eca.slurm]\nstart_time = "2026-11-01T00:00:00Z"\nend_time = "2026-11-01T01:00:00Z"\n'
+    )
+    script = f"""
+        import sys, time
+        from attribution_blueprint import cli
+        from attribution_blueprint.orchestrator import AttributionOrchestrator
+
+        def analyze(self, **kwargs):
+            print("ready", flush=True)
+            time.sleep(60)
+
+        AttributionOrchestrator.analyze = analyze
+        sys.exit(cli.main(["--config", {str(config)!r}]))
+    """
+    process = _cli(script, {telemetry.OTLP_ENDPOINT_VARIABLE: receiver.url}, cwd=tmp_path)
+    assert process.stdout.readline().strip() == "ready"
+    process.send_signal(signal.SIGTERM)
+    _out, err = process.communicate(timeout=60)
+    assert process.returncode == 128 + signal.SIGTERM, err
+    last = json.loads(log_file.read_text().splitlines()[-1])
+    assert (last["kind"], last["status"], last["reason"]["code"]) == ("pass_finished", "failed", "interrupted")
+    passes = receiver.points("attribution.passes")
+    assert any(p.get("config") == "term" and p.get("reason") == "interrupted" for p in passes)
