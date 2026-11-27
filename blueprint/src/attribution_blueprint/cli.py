@@ -29,6 +29,7 @@ from attribution_blueprint.operational_metrics import PassMetrics, PassObservers
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.readback import ReadBack, read_records
 from attribution_blueprint.reporting import PassScope, RecordLogs, ReportingSettings, report_skipped, start_pass
+from attribution_blueprint.tracing import start_pass_tracing
 
 # The four keys that mark an ECA component as one of the "runtime-selectable"
 # kind (Slurm, Kueue, ...): a component is runtime-selectable if its schema
@@ -329,10 +330,12 @@ def _run_config(
     )
     outputs = list(zip(config.outputs, config.output_names, strict=False))
     fingerprint = config_fingerprint(merged)
+    tracing = start_pass_tracing(scope, config.reporting)
     reporter = PassObservers(
         (
             start_pass(config.reporting, logs or RecordLogs(), scope, outputs, producer_id, fingerprint),
             start_pass_metrics(scope, config.reporting, outputs, fingerprint),
+            *(() if tracing is None else (tracing,)),
         )
     )
     pipeline = AttributionOrchestrator(
@@ -400,6 +403,9 @@ def _report_skipped(
         scope = PassScope(config=toml_path.stem if toml_path else None)
         report_skipped(settings, logs, scope, producer_id)
         PassMetrics(scope, settings).skipped()
+        tracing = start_pass_tracing(scope, settings)
+        if tracing is not None:
+            tracing.skipped()
 
 
 def _write_aggregate_run_summary(run_results: list[tuple[dict[str, int], list[dict[str, str]]]]) -> None:
@@ -474,6 +480,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         export = telemetry.enable_metrics_from_env(os.environ)
+        traces = telemetry.enable_traces_from_env(os.environ)
     except (ValueError, RuntimeError) as e:
         parser.error(str(e))
     previous = signal.signal(signal.SIGTERM, _terminate)
@@ -485,6 +492,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         signal.signal(signal.SIGTERM, previous)
         export.shutdown()
+        traces.shutdown()
 
 
 def _main(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:

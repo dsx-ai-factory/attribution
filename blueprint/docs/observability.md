@@ -34,6 +34,17 @@ A run stopped with `SIGTERM` ends its pass as `failed` with reason
 record without a `pass_finished` record shows it as unfinished, and its
 `attribution.pass.last_finished.timestamp` stops advancing.
 
+## Traces
+
+Traces are optional. Set `ATTRIBUTION_TRACES_OTLP_ENDPOINT` to the base URL of
+an OTLP/HTTP receiver, and each pass sends one `attribution.pass` span, a child
+`attribution.execution` span for each execution, and a child
+`attribution.stage <stage>` span for each stage of both. Unlike metric labels,
+span attributes carry the job, attempt and context IDs, so you can follow one
+job through its stages. A failed pass or execution has an error status, and a
+pass that raises records the exception. Remaining spans are sent at exit
+within five seconds. Without the variable, Blueprint creates no spans.
+
 ## Pass and execution metrics
 
 Every pass records its outcome, duration and progress as metrics, whether or

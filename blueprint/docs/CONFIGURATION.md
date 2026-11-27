@@ -1538,6 +1538,8 @@ The stderr log level is controlled by the `ATTRIBUTION_LOG_LEVEL` environment va
 
 `ATTRIBUTION_METRICS_ADDR` enables the Blueprint CLI scrape endpoint at `host:port`; unset or empty keeps it off.
 
+`ATTRIBUTION_TRACES_OTLP_ENDPOINT` sends pass, execution and stage spans to an OTLP/HTTP receiver at that base URL; unset keeps traces off.
+
 `ATTRIBUTION_BUILD_COMMIT` adds the source commit, 7 to 40 hexadecimal characters, to `attribution.build.info`; other values are ignored.
 
 ## Config Checks

@@ -124,6 +124,7 @@ def record_series(connector: str, operation: str, series: int) -> None:
 
 _MISSING_EXTRA = "The metrics extra is not installed; install nvidia-attribution-blueprint[metrics]"
 OTLP_ENDPOINT_VARIABLE = "ATTRIBUTION_METRICS_OTLP_ENDPOINT"
+TRACES_ENDPOINT_VARIABLE = "ATTRIBUTION_TRACES_OTLP_ENDPOINT"
 # The longest a process waits at exit to push its final metrics, so a monitoring outage cannot hold up a run.
 EXIT_FLUSH_MILLIS = 5_000
 
@@ -210,6 +211,53 @@ def enable_metrics_from_env(environ: Mapping[str, str]) -> MetricsExport:
     return MetricsExport(provider)
 
 
+class TracesExport:
+    """The trace export this process started; ``shutdown`` sends the remaining spans before the process exits."""
+
+    def __init__(self, provider: Any = None) -> None:
+        self._provider = provider
+
+    def shutdown(self) -> None:
+        """Send remaining spans within ``EXIT_FLUSH_MILLIS`` and stop; a failure is logged, never raised."""
+        if self._provider is None:
+            return
+        provider, self._provider = self._provider, None
+        try:
+            provider.force_flush(timeout_millis=EXIT_FLUSH_MILLIS)
+            provider.shutdown()
+        except Exception as error:
+            logger.warning(f"final traces were not exported: {type(error).__name__}")
+
+
+def enable_traces_from_env(environ: Mapping[str, str]) -> TracesExport:
+    """Send pass, execution and stage spans to the OTLP/HTTP receiver at ``ATTRIBUTION_TRACES_OTLP_ENDPOINT``.
+
+    Traces are off when the variable is unset. The exporter reads the standard ``OTEL_EXPORTER_OTLP_*`` settings.
+
+    Raises:
+        ValueError: The URL is malformed.
+        RuntimeError: The metrics extra, which holds the exporter, is missing.
+    """
+    endpoint = environ.get(TRACES_ENDPOINT_VARIABLE) or ""
+    if not endpoint:
+        return TracesExport()
+    url = _signal_url(endpoint, "traces", TRACES_ENDPOINT_VARIABLE)
+    try:
+        from opentelemetry import trace
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        from opentelemetry.sdk.resources import Resource
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+    except ImportError as error:
+        raise RuntimeError(_MISSING_EXTRA) from error
+    resource = Resource.create({"service.name": "attribution-blueprint", "service.version": installed_version()})
+    provider = TracerProvider(resource=resource)
+    provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=url)))
+    trace.set_tracer_provider(provider)
+    logger.info("Sending traces to {}", url)
+    return TracesExport(provider)
+
+
 def _prometheus_reader(host: str, port: int) -> Any:
     try:
         from opentelemetry.exporter.prometheus import PrometheusMetricReader
@@ -237,12 +285,17 @@ def _otlp_reader(url: str) -> Any:
 
 def _metrics_url(endpoint: str) -> str:
     """Return the OTLP/HTTP metrics URL for a receiver's base URL, such as ``http://collector:4318``."""
+    return _signal_url(endpoint, "metrics", OTLP_ENDPOINT_VARIABLE)
+
+
+def _signal_url(endpoint: str, signal: str, variable: str) -> str:
+    """Return the OTLP/HTTP URL of one signal for a receiver's base URL."""
     parts = urlsplit(endpoint)
     if parts.scheme not in ("http", "https") or not parts.hostname or parts.query or parts.fragment:
-        raise ValueError(f"{OTLP_ENDPOINT_VARIABLE} must be an http or https URL with a host, such as http://host:4318")
+        raise ValueError(f"{variable} must be an http or https URL with a host, such as http://host:4318")
     path = parts.path.rstrip("/")
-    if not path.endswith("/v1/metrics"):
-        path += "/v1/metrics"
+    if not path.endswith(f"/v1/{signal}"):
+        path += f"/v1/{signal}"
     return f"{parts.scheme}://{parts.netloc}{path}"
 
 
