@@ -94,6 +94,43 @@ verified. Run it from a schedule after the passes, such as every hour.
 The SQLite output supports read-back. Other outputs are skipped; a Kafka
 acknowledgement already confirms that the broker stored the message.
 
+## Installation expectations
+
+Whether a fact is a problem depends on what the installation owner expects.
+Write the expectations in a YAML file, starting from
+[`deploy/observability/expectations.example.yaml`](../deploy/observability/expectations.example.yaml),
+and render them into rule files for Prometheus and for the Loki ruler:
+
+```bash
+nvidia-attribution-monitoring expectations.yaml --out-dir rules --runbook-url https://<your-host>/runbooks
+```
+
+For each installation, the file names its owner, maturity tier, components and
+target versions, and for each configuration its schedule (`scheduled`,
+`continuous` or `on_demand`), reporting deadline and stall threshold. It also
+lists the required outputs and evidence sources and the planned maintenance
+windows. The renderer turns them into `attribution:` series, so an installation
+that never reports still raises an alert, and into alerts timed by the tier.
+`--check` validates the file without writing. Every problem in the file is
+reported at once, and an invalid file exits with code 1.
+
+| Tier | Window | Interval | Failing checks before an alert |
+| --- | --- | --- | --- |
+| `M5` | 30 minutes | 1 minute | 3 |
+| `M4` | 30 minutes | 5 minutes | 3 |
+| `M3` (default) | 1 hour | 5 minutes | 4 |
+| `M2`, `M1` | 3 hours | 5 minutes | 5 |
+| `M0` | 3 days | 5 minutes | 5 |
+
+A retired installation never alerts. During a maintenance window, the
+`AttributionMaintenance` alert fires for the installation, so your
+Alertmanager can inhibit its other alerts, those from Loki included. An
+`on_demand` configuration has no deadline: an idle installation is not a
+failure. Liveness, freshness, progress and availability alerts read the
+metric gauges, which keep their last value however short a run is. Evidence,
+delivery and read-back alerts read the operational records, which hold every
+pass exactly.
+
 ## Conventions
 
 ### Names and units
@@ -249,8 +286,8 @@ Records: `delivery`.
 | Metric | Type | Unit | Labels | Component | Status | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
 | `attribution.pass.last_finished.timestamp` | gauge | `s` | `installation`, `path`, `config`, `status` | blueprint | existing | Unix time each configuration last finished a pass with this outcome. |
-| `attribution.latency` | histogram | `s` | `cluster` | blueprint | existing | Time from a job's end to its result being written. |
-| `attribution.latency.skew` | counter | `{context}` | `cluster` | blueprint | existing | Jobs whose end time is later than their attribution time, so no latency was recorded. |
+| `attribution.latency` | histogram | `s` | `installation`, `cluster` | blueprint | existing | Time from a job's end to its result being written. |
+| `attribution.latency.skew` | counter | `{context}` | `installation`, `cluster` | blueprint | existing | Jobs whose end time is later than their attribution time, so no latency was recorded. |
 
 Records: `pass_finished`.
 
@@ -259,7 +296,7 @@ Records: `pass_finished`.
 | Metric | Type | Unit | Labels | Component | Status | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
 | `nvidia_attribution_service_version_info` | gauge | `1` | `version` | attribution_service | existing | Always 1; the version label is the installed Service build. |
-| `attribution.build.info` | gauge | `1` | `component`, `version`, `commit` | blueprint | existing | Always 1; labels name the installed build. |
+| `attribution.build.info` | gauge | `1` | `installation`, `component`, `version`, `commit` | blueprint | existing | Always 1; labels name the installed build. |
 | `attribution.config.info` | gauge | `1` | `installation`, `path`, `config`, `fingerprint` | blueprint | existing | Always 1; the fingerprint is a hash of each configuration's effective settings. |
 
 ### Kafka

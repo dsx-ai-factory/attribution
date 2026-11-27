@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# What the owner expects of each installation. Render it into rule files with:
+#   nvidia-attribution-monitoring expectations.yaml --out-dir rules --runbook-url https://<your-host>/runbooks
+# Durations use s, m, h or d. Times need a time zone.
+
+# Optional: change or add maturity tiers. Newer installations use a higher tier, so their alerts fire sooner.
+tiers:
+  M3: {window: 1h, interval: 5m, consecutive_checks: 4}
+
+installations:
+  - installation: example-slurm      # [reporting] installation_id
+    owner: example-team              # routing label for alerts
+    environment: production
+    tier: M3
+    components: [blueprint, attribution_service]
+    target_versions: {blueprint: 0.2.0}
+    latency_slo: 2h                  # 95% of results within this time of the job's end
+    checks:
+      - config: hourly               # configuration file name without .toml
+        path: production             # [reporting] path, if set
+        schedule: scheduled          # scheduled, continuous or on_demand
+        deadline: 2h                 # a pass must finish within this time of the previous one
+        stall_after: 30m             # pending work with no finished execution for this long is stalled
+    required_outputs: [db]           # [output.<name>] names whose failures page
+    required_sources: [syslog]       # evidence sources whose failures page
+    maintenance:
+      - {start: "2026-12-01T00:00:00Z", end: "2026-12-01T06:00:00Z"}
+
+  - installation: example-adhoc
+    owner: example-team
+    tier: M1
+    checks:
+      - config: investigate
+        schedule: on_demand          # no deadline: an idle on-demand installation is not a failure
+
+  - installation: example-old
+    owner: example-team
+    retired: true                    # kept for history; never alerts
+    checks:
+      - config: nightly
+        deadline: 1d

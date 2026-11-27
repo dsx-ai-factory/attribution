@@ -1,0 +1,367 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Render installation expectations into Prometheus and Loki rule files.
+
+Liveness, freshness, progress and availability come from metric gauges, which
+keep their last value however short a run is. Per-pass outcomes of evidence
+and delivery come from the operational records in the log platform, which hold
+every pass exactly. Each alert names its runbook, carries a stable
+deduplication key, waits for the installation's tier, and is silenced during
+planned maintenance and for retired installations.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
+from typing import Any
+
+from attribution_blueprint.monitoring.expectations import Check, Expectations, Installation, Tier
+
+# Gauges are read over a week, so a pass that ran days ago still counts as the latest report.
+LOOKBACK = "7d"
+DEFAULT_RECORDS_SELECTOR = '{service_name="attribution-records"}'
+_CHECK_KEYS = ("installation", "path", "config")
+_PAGE = "page"
+_TICKET = "ticket"
+_INFO_METRIC = '{{__name__=~"{name}(_ratio)?"}}'
+
+
+class RuleRenderer:
+    """Turn expectations into rule groups for Prometheus and for the Loki ruler."""
+
+    def __init__(
+        self, expectations: Expectations, runbook_url: str, records_selector: str = DEFAULT_RECORDS_SELECTOR
+    ) -> None:
+        """Keep what every rule needs.
+
+        Args:
+            expectations: What each installation is expected to do.
+            runbook_url: Base URL of the runbooks; each alert links ``<runbook_url>/<alert>.md``.
+            records_selector: LogQL stream selector of the operational records.
+        """
+        self._expectations = expectations
+        self._runbook_url = runbook_url.rstrip("/")
+        self._records = records_selector
+
+    def prometheus(self) -> dict[str, Any]:
+        """Return the Prometheus rule file: expectation series, shared state and alerts per tier."""
+        groups = [
+            {"name": "attribution-expectations", "interval": "1m", "rules": list(self._expectation_series())},
+            {"name": "attribution-state", "interval": "1m", "rules": _STATE_RULES},
+        ]
+        groups.append({"name": "attribution-alerts-global", "interval": "1m", "rules": list(self._global_alerts())})
+        for tier_name, tier in self._tiers_in_use():
+            groups.append(
+                {
+                    "name": f"attribution-alerts-{tier_name}",
+                    "interval": f"{tier.interval_seconds}s",
+                    "rules": list(self._metric_alerts(tier_name, tier)),
+                }
+            )
+        return {"groups": groups}
+
+    def loki(self) -> dict[str, Any]:
+        """Return the Loki ruler file: alerts on evidence and delivery outcomes of required sources and outputs."""
+        groups = []
+        for tier_name, tier in self._tiers_in_use():
+            rules = [
+                rule for installation in self._active(tier_name) for rule in self._record_alerts(installation, tier)
+            ]
+            if rules:
+                groups.append(
+                    {
+                        "name": f"attribution-records-{tier_name}",
+                        "interval": f"{tier.interval_seconds}s",
+                        "rules": rules,
+                    }
+                )
+        return {"groups": groups}
+
+    # --- expectation series ------------------------------------------------
+
+    def _expectation_series(self) -> Iterator[dict[str, Any]]:
+        for inst in self._expectations.installations:
+            base = {"installation": inst.installation}
+            yield _series(
+                "attribution:expected_installation",
+                1,
+                {**base, "owner": inst.owner, "tier": inst.tier, **_opt("environment", inst.environment)},
+            )
+            if inst.retired:
+                yield _series("attribution:retired", 1, base)
+            for check in inst.checks:
+                key = {**base, **_check_labels(check)}
+                if check.deadline_seconds is not None:
+                    yield _series("attribution:expected_pass_deadline_seconds", check.deadline_seconds, key)
+                yield _series("attribution:expected_stall_seconds", check.stall_seconds, key)
+            for output in inst.required_outputs:
+                yield _series("attribution:required_output", 1, {**base, "output": output})
+            for source in inst.required_sources:
+                yield _series("attribution:required_source", 1, {**base, "source": source})
+            for component in inst.components:
+                yield _series("attribution:expected_component", 1, {**base, "component": component})
+            for component, version in inst.target_versions.items():
+                yield _series("attribution:target_version", 1, {**base, "component": component, "version": version})
+            if inst.latency_slo_seconds is not None:
+                yield _series("attribution:latency_slo_seconds", inst.latency_slo_seconds, base)
+            for window in inst.maintenance:
+                yield {
+                    "record": "attribution:maintenance",
+                    "expr": f"vector(1) and on() (vector(time()) >= {window.start}) and on() (vector(time()) < {window.end})",
+                    "labels": dict(base),
+                }
+
+    # --- metric alerts -----------------------------------------------------
+
+    def _metric_alerts(self, tier_name: str, tier: Tier) -> Iterator[dict[str, Any]]:
+        scope = f'on(installation) group_left(owner, tier) attribution:expected_installation{{tier="{tier_name}"}}'
+        quiet = "unless on(installation) attribution:maintenance unless on(installation) attribution:retired"
+        on_check = "on(installation, path, config)"
+        yield self._alert(
+            "AttributionNotReporting",
+            f"((time() - attribution:pass_last_report:timestamp) > {on_check} attribution:expected_pass_deadline_seconds"
+            f" or (attribution:expected_pass_deadline_seconds unless {on_check} attribution:pass_last_report:timestamp))"
+            f" * {scope} {quiet}",
+            tier,
+            _PAGE,
+            "No pass of {{ $labels.config }} on {{ $labels.installation }} finished within its reporting deadline.",
+            "not-reporting",
+            ("installation", "path", "config"),
+        )
+        yield self._alert(
+            "AttributionPassFailing",
+            f"(attribution:pass_last_failure:timestamp > {on_check} attribution:pass_last_success:timestamp"
+            f" or (attribution:pass_last_failure:timestamp unless {on_check} attribution:pass_last_success:timestamp))"
+            f" * {scope} and {on_check} attribution:expected_stall_seconds {quiet}",
+            tier,
+            _PAGE,
+            "The latest pass of {{ $labels.config }} on {{ $labels.installation }} failed or was partial.",
+            "pass-failing",
+            ("installation", "path", "config"),
+        )
+        yield self._alert(
+            "AttributionStalled",
+            f"(attribution_contexts_pending > 0) * {scope} and {on_check}"
+            f" ((time() - attribution_last_progress_timestamp_seconds) > {on_check} attribution:expected_stall_seconds)"
+            f" {quiet}",
+            tier,
+            _PAGE,
+            "{{ $value }} executions of {{ $labels.config }} on {{ $labels.installation }} are pending and none has"
+            " finished within the stall threshold.",
+            "stalled",
+            ("installation", "path", "config"),
+        )
+        yield self._alert(
+            "AttributionComponentDown",
+            f'(max by (installation, component) (up{{component=~".+"}}) == 0) * {scope}'
+            f" and on(installation, component) attribution:expected_component {quiet}",
+            tier,
+            _PAGE,
+            "{{ $labels.component }} of {{ $labels.installation }} cannot be scraped.",
+            "component-down",
+            ("installation", "component"),
+        )
+        yield self._alert(
+            "AttributionDaemonNotReady",
+            f"(max by (installation, cluster) (attribution_daemon_ready) == 0) * {scope} {quiet}",
+            tier,
+            _PAGE,
+            "The Kubernetes daemon of {{ $labels.installation }} is not ready.",
+            "daemon-not-ready",
+            ("installation", "cluster"),
+        )
+        yield self._alert(
+            "AttributionVersionMismatch",
+            "(attribution:target_version unless on(installation, component, version) attribution:running_version)"
+            f" * {scope} {quiet}",
+            tier,
+            _TICKET,
+            "{{ $labels.component }} of {{ $labels.installation }} does not run target version {{ $labels.version }}.",
+            "version-mismatch",
+            ("installation", "component"),
+        )
+        yield self._alert(
+            "AttributionLatencyAboveObjective",
+            "(histogram_quantile(0.95, sum by (installation, le) (rate(attribution_latency_seconds_bucket["
+            f"{tier.window_seconds}s]))) > on(installation) attribution:latency_slo_seconds) * {scope} {quiet}",
+            tier,
+            _TICKET,
+            "Over the last window, 5% of results on {{ $labels.installation }} took more than the objective from job"
+            " end to output.",
+            "latency-above-objective",
+            ("installation",),
+        )
+        yield self._alert(
+            "AttributionComponentNotMonitored",
+            f'(attribution:expected_component{{component!="blueprint"}} unless on(installation, component)'
+            f' up{{component=~".+"}}) * {scope} {quiet}',
+            tier,
+            _TICKET,
+            "{{ $labels.component }} of {{ $labels.installation }} is expected but no scrape of it is configured or"
+            " seen.",
+            "component-not-monitored",
+            ("installation", "component"),
+        )
+
+    def _global_alerts(self) -> Iterator[dict[str, Any]]:
+        """Alerts on the monitoring path itself, which no installation label scopes."""
+        tier = Tier(3600, 60, 5)
+        yield {
+            "alert": "AttributionMaintenance",
+            "expr": "attribution:maintenance",
+            "labels": {"severity": "info"},
+            "annotations": {
+                "summary": "{{ $labels.installation }} is in planned maintenance; inhibit its other alerts.",
+                "runbook_url": f"{self._runbook_url}/maintenance.md",
+            },
+        }
+        yield self._alert(
+            "AttributionReportingDropped",
+            "sum(increase(attribution_reporting_dropped_total[1h])) > 0",
+            tier,
+            _TICKET,
+            "Operational records were dropped in the last hour; their history is incomplete.",
+            "reporting-dropped",
+            (),
+        )
+        yield self._alert(
+            "AttributionCollectorDown",
+            'up{job="attribution-collector"} == 0 or absent(up{job="attribution-collector"})',
+            tier,
+            _PAGE,
+            "The collector that forwards attribution metrics and records cannot be scraped.",
+            "collector-down",
+            (),
+        )
+        yield self._alert(
+            "AttributionExportFailing",
+            'sum(increase({__name__=~"otelcol_exporter_send_failed_(metric_points|log_records|spans)(_total)?"}[15m]))'
+            " > 0",
+            tier,
+            _PAGE,
+            "The collector failed to export metrics, records or traces in the last 15 minutes.",
+            "export-failing",
+            (),
+        )
+
+    # --- record alerts -----------------------------------------------------
+
+    def _record_alerts(self, inst: Installation, tier: Tier) -> Iterator[dict[str, Any]]:
+        window = f"{tier.window_seconds}s"
+        records = f'{self._records} | json | installation_id="{inst.installation}"'
+        summary = 'execution_context_id=""'
+        if inst.required_sources:
+            sources = "|".join(inst.required_sources)
+            yield self._alert(
+                "AttributionRequiredEvidenceFailing",
+                f'sum by (installation_id, evidence_source) (count_over_time({records} | kind="evidence" | {summary}'
+                f' | evidence_source=~"{sources}" | status=~"collection_failed|unavailable|not_sent" [{window}])) > 0',
+                tier,
+                _PAGE,
+                "Required evidence {{ $labels.evidence_source }} of {{ $labels.installation_id }} could not be"
+                " collected or sent.",
+                "required-evidence-failing",
+                ("installation_id", "evidence_source"),
+                static={"installation": inst.installation, "owner": inst.owner},
+            )
+        if inst.required_outputs:
+            outputs = "|".join(inst.required_outputs)
+            yield self._alert(
+                "AttributionRequiredOutputFailing",
+                f'sum by (installation_id, destination) (count_over_time({records} | kind="delivery" | source="report"'
+                f' | {summary} | destination=~"{outputs}" | status=~"failed|uncertain" [{window}])) > 0',
+                tier,
+                _PAGE,
+                "Results did not reach required output {{ $labels.destination }} of {{ $labels.installation_id }}.",
+                "required-output-failing",
+                ("installation_id", "destination"),
+                static={"installation": inst.installation, "owner": inst.owner},
+            )
+        yield self._alert(
+            "AttributionReadBackFailing",
+            f'sum by (installation_id, destination) (count_over_time({records} | kind="delivery" | source="probe"'
+            f' | status="failed" [{window}])) > 0',
+            tier,
+            _TICKET,
+            "Acknowledged results could not be found in {{ $labels.destination }} of {{ $labels.installation_id }}.",
+            "read-back-failing",
+            ("installation_id", "destination"),
+            static={"installation": inst.installation, "owner": inst.owner},
+        )
+
+    # --- helpers -----------------------------------------------------------
+
+    def _alert(
+        self,
+        name: str,
+        expr: str,
+        tier: Tier,
+        severity: str,
+        summary: str,
+        runbook: str,
+        dedup: tuple[str, ...],
+        static: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        key = ":".join(["attribution", *(f"{{{{ $labels.{label} }}}}" for label in dedup), runbook])
+        return {
+            "alert": name,
+            "expr": expr,
+            "for": f"{tier.for_seconds}s",
+            "labels": {"severity": severity, **(static or {})},
+            "annotations": {
+                "summary": summary,
+                "runbook_url": f"{self._runbook_url}/{runbook}.md",
+                "dedup_key": key,
+            },
+        }
+
+    def _tiers_in_use(self) -> Iterator[tuple[str, Tier]]:
+        used = sorted({inst.tier for inst in self._expectations.installations})
+        for name in used:
+            yield name, self._expectations.tiers[name]
+
+    def _active(self, tier_name: str) -> Iterable[Installation]:
+        return (i for i in self._expectations.installations if i.tier == tier_name and not i.retired)
+
+
+# State derived from the metrics, shared by every alert and dashboard.
+_STATE_RULES: list[dict[str, Any]] = [
+    {
+        "record": "attribution:pass_last_finished:timestamp",
+        "expr": "max by (installation, path, config, status) "
+        f"(last_over_time(attribution_pass_last_finished_timestamp_seconds[{LOOKBACK}]))",
+    },
+    {
+        "record": "attribution:pass_last_report:timestamp",
+        "expr": "max by (installation, path, config) (attribution:pass_last_finished:timestamp)",
+    },
+    {
+        "record": "attribution:pass_last_success:timestamp",
+        "expr": 'max by (installation, path, config) (attribution:pass_last_finished:timestamp{status=~"succeeded|no_work"})',
+    },
+    {
+        "record": "attribution:pass_last_failure:timestamp",
+        "expr": 'max by (installation, path, config) (attribution:pass_last_finished:timestamp{status=~"failed|partial"})',
+    },
+    {
+        "record": "attribution:running_version",
+        "expr": "max by (installation, component, version) (last_over_time("
+        + _INFO_METRIC.format(name="attribution_build_info")
+        + f"[{LOOKBACK}])) or max by (installation, component, version) (label_replace("
+        + _INFO_METRIC.format(name="nvidia_attribution_service_version_info")
+        + ', "component", "attribution_service", "", ""))',
+    },
+]
+
+
+def _series(record: str, value: int, labels: dict[str, str]) -> dict[str, Any]:
+    return {"record": record, "expr": f"vector({value})", "labels": dict(labels)}
+
+
+def _opt(key: str, value: str | None) -> dict[str, str]:
+    return {} if value is None else {key: value}
+
+
+def _check_labels(check: Check) -> dict[str, str]:
+    return {"config": check.config, **_opt("path", check.path)}

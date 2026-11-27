@@ -54,6 +54,7 @@ kafka-aws = [
 nvidia-attribution-blueprint = "attribution_blueprint.cli:main"
 nvidia-attribution-blueprint-web = "attribution_blueprint.webui.cli:main"
 kubernetes-daemon = "attribution_blueprint.kubernetes.daemon.cli:main"
+nvidia-attribution-monitoring = "attribution_blueprint.monitoring.cli:main"
 
 [tool.uv.sources]
 nvidia-attribution-client = { path = "../service/service-app/nvidia_attribution_client", editable = false }

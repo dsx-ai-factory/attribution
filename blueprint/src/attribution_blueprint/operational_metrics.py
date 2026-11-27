@@ -189,7 +189,7 @@ class PassMetrics:
 
     @_contained
     def started(self) -> None:
-        _build_info.set(1, build_labels())
+        _build_info.set(1, {**self.installation, **build_labels()})
         if self._fingerprint is not None:
             _config_info.set(1, {**self.labels, "fingerprint": self._fingerprint})
 
@@ -336,11 +336,12 @@ class AttemptMetrics:
     def _record_latency(self) -> None:
         if not isinstance(self._end_time, datetime) or self._end_time.tzinfo is None:
             return
+        labels = {**self._pass.installation, **self._cluster}
         latency = time.time() - self._end_time.timestamp()
         if latency < 0:
-            _latency_skew.add(1, self._cluster)
+            _latency_skew.add(1, labels)
         else:
-            _latency.record(latency, self._cluster)
+            _latency.record(latency, labels)
 
 
 class _NoAttemptMetrics:

@@ -1,0 +1,286 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Installation expectations: what an operator expects of each installation, kept in monitoring configuration.
+
+Components report facts; whether a fact is a problem depends on what the
+installation owner expects, such as how often a configuration runs, which
+outputs and evidence sources are required, and when maintenance is planned.
+The expectations file says so, and ``render_rules`` turns it into Prometheus
+and Loki rules. No registration service is involved, and an installation that
+never reports stays visible because its expectation exists.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from attribution_blueprint.operations import is_label, is_version
+
+_DURATION = re.compile(r"(\d+)([smhd])")
+_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+SCHEDULES = ("scheduled", "continuous", "on_demand")
+COMPONENTS = ("blueprint", "attribution_service", "kubernetes_daemon")
+
+
+class ExpectationsError(ValueError):
+    """The expectations file breaks the format; the message lists every problem."""
+
+
+@dataclass(frozen=True)
+class Tier:
+    """How quickly alerts for installations of one maturity tier fire.
+
+    Attributes:
+        window_seconds: How far back a rule looks for failures.
+        interval_seconds: How often the rules evaluate.
+        consecutive_checks: Failing evaluations in a row before an alert fires.
+    """
+
+    window_seconds: int
+    interval_seconds: int
+    consecutive_checks: int
+
+    @property
+    def for_seconds(self) -> int:
+        """Return how long a condition must hold before the alert fires."""
+        return (self.consecutive_checks - 1) * self.interval_seconds
+
+
+# Newer, less proven installations page sooner; mature ones tolerate longer windows.
+DEFAULT_TIERS: dict[str, Tier] = {
+    "M5": Tier(1800, 60, 3),
+    "M4": Tier(1800, 300, 3),
+    "M3": Tier(3600, 300, 4),
+    "M2": Tier(10800, 300, 5),
+    "M1": Tier(10800, 300, 5),
+    "M0": Tier(259200, 300, 5),
+}
+DEFAULT_TIER = "M3"
+DEFAULT_STALL_SECONDS = 1800
+
+
+@dataclass(frozen=True)
+class Check:
+    """One configuration of an installation and how often it must report."""
+
+    config: str
+    path: str | None
+    schedule: str
+    deadline_seconds: int | None
+    stall_seconds: int
+
+
+@dataclass(frozen=True)
+class Window:
+    """A planned maintenance window, in Unix seconds."""
+
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class Installation:
+    """What the owner expects of one installation."""
+
+    installation: str
+    owner: str
+    tier: str
+    environment: str | None = None
+    retired: bool = False
+    checks: tuple[Check, ...] = ()
+    required_outputs: tuple[str, ...] = ()
+    required_sources: tuple[str, ...] = ()
+    components: tuple[str, ...] = ()
+    target_versions: Mapping[str, str] = field(default_factory=dict)
+    maintenance: tuple[Window, ...] = ()
+    latency_slo_seconds: int | None = None
+
+
+@dataclass(frozen=True)
+class Expectations:
+    """Every installation's expectations and the alert timing of each maturity tier."""
+
+    installations: tuple[Installation, ...]
+    tiers: Mapping[str, Tier]
+
+    @classmethod
+    def load(cls, path: str | Path) -> Expectations:
+        """Read and check an expectations file. Raises ExpectationsError listing every problem."""
+        with open(path, encoding="utf-8") as stream:
+            try:
+                document = yaml.safe_load(stream)
+            except yaml.YAMLError as error:
+                raise ExpectationsError(f"not valid YAML: {error}") from error
+        return cls.parse(document)
+
+    @classmethod
+    def parse(cls, document: Any) -> Expectations:
+        """Check a parsed expectations document. Raises ExpectationsError listing every problem."""
+        parser = _Parser()
+        expectations = parser.expectations(document)
+        if parser.problems:
+            raise ExpectationsError("; ".join(parser.problems))
+        return expectations
+
+
+class _Parser:
+    """Collect every problem in one pass, so an operator fixes the file once."""
+
+    def __init__(self) -> None:
+        self.problems: list[str] = []
+
+    def expectations(self, document: Any) -> Expectations:
+        if not isinstance(document, Mapping):
+            self.problems.append("the file must be a mapping with an installations list")
+            return Expectations((), DEFAULT_TIERS)
+        tiers = {**DEFAULT_TIERS, **self._tiers(document.get("tiers") or {})}
+        entries = document.get("installations")
+        if not isinstance(entries, list) or not entries:
+            self.problems.append("installations must be a non-empty list")
+            entries = []
+        installations = tuple(self._installation(i, entry, tiers) for i, entry in enumerate(entries))
+        names = [inst.installation for inst in installations]
+        for name in sorted({n for n in names if names.count(n) > 1}):
+            self.problems.append(f"installation {name!r} is listed twice")
+        return Expectations(installations, tiers)
+
+    def _tiers(self, value: Any) -> dict[str, Tier]:
+        if not isinstance(value, Mapping):
+            self.problems.append("tiers must be a mapping of tier name to timing")
+            return {}
+        tiers = {}
+        for name, timing in value.items():
+            where = f"tier {name!r}"
+            if not is_label(name) or not isinstance(timing, Mapping):
+                self.problems.append(f"{where} needs a label name and window, interval and consecutive_checks")
+                continue
+            checks = timing.get("consecutive_checks")
+            if not isinstance(checks, int) or checks < 1:
+                self.problems.append(f"{where}: consecutive_checks must be a positive whole number")
+                checks = 1
+            tiers[name] = Tier(
+                self._duration(timing.get("window"), f"{where}: window"),
+                self._duration(timing.get("interval"), f"{where}: interval"),
+                checks,
+            )
+        return tiers
+
+    def _installation(self, index: int, entry: Any, tiers: Mapping[str, Tier]) -> Installation:
+        where = f"installations[{index}]"
+        if not isinstance(entry, Mapping):
+            self.problems.append(f"{where} must be a mapping")
+            return Installation(f"invalid-{index}", "unknown", DEFAULT_TIER)
+        name = self._label(entry.get("installation"), f"{where}.installation")
+        where = f"installation {name!r}"
+        tier = entry.get("tier", DEFAULT_TIER)
+        if tier not in tiers:
+            self.problems.append(f"{where}: tier must be one of {', '.join(sorted(tiers))}")
+            tier = DEFAULT_TIER
+        components = self._labels(entry.get("components", ["blueprint"]), f"{where}.components")
+        for component in components:
+            if component not in COMPONENTS:
+                self.problems.append(f"{where}: component {component!r} must be one of {', '.join(COMPONENTS)}")
+        versions = entry.get("target_versions") or {}
+        if not isinstance(versions, Mapping) or not all(
+            c in COMPONENTS and is_version(str(v)) for c, v in versions.items()
+        ):
+            self.problems.append(f"{where}: target_versions must map components to versions")
+            versions = {}
+        retired = entry.get("retired", False)
+        if not isinstance(retired, bool):
+            self.problems.append(f"{where}: retired must be true or false")
+        slo = entry.get("latency_slo")
+        return Installation(
+            installation=name,
+            owner=self._label(entry.get("owner"), f"{where}.owner"),
+            tier=tier,
+            environment=None
+            if entry.get("environment") is None
+            else self._label(entry["environment"], f"{where}.environment"),
+            retired=retired is True,
+            checks=tuple(
+                self._check(where, i, c) for i, c in enumerate(self._list(entry.get("checks"), f"{where}.checks"))
+            ),
+            required_outputs=self._labels(entry.get("required_outputs", []), f"{where}.required_outputs"),
+            required_sources=self._labels(entry.get("required_sources", []), f"{where}.required_sources"),
+            components=components,
+            target_versions={str(c): str(v) for c, v in versions.items()},
+            maintenance=tuple(
+                self._window(where, i, w)
+                for i, w in enumerate(self._list(entry.get("maintenance"), f"{where}.maintenance"))
+            ),
+            latency_slo_seconds=None if slo is None else self._duration(slo, f"{where}.latency_slo"),
+        )
+
+    def _check(self, where: str, index: int, entry: Any) -> Check:
+        where = f"{where}.checks[{index}]"
+        if not isinstance(entry, Mapping):
+            self.problems.append(f"{where} must be a mapping")
+            return Check("invalid", None, "on_demand", None, DEFAULT_STALL_SECONDS)
+        schedule = entry.get("schedule", "scheduled")
+        if schedule not in SCHEDULES:
+            self.problems.append(f"{where}.schedule must be one of {', '.join(SCHEDULES)}")
+            schedule = "scheduled"
+        deadline = entry.get("deadline")
+        if schedule != "on_demand" and deadline is None:
+            self.problems.append(f"{where}.deadline is required unless the schedule is on_demand")
+        return Check(
+            config=self._label(entry.get("config"), f"{where}.config"),
+            path=None if entry.get("path") is None else self._label(entry["path"], f"{where}.path"),
+            schedule=schedule,
+            deadline_seconds=None
+            if deadline is None or schedule == "on_demand"
+            else self._duration(deadline, f"{where}.deadline"),
+            stall_seconds=self._duration(entry.get("stall_after", f"{DEFAULT_STALL_SECONDS}s"), f"{where}.stall_after"),
+        )
+
+    def _window(self, where: str, index: int, entry: Any) -> Window:
+        where = f"{where}.maintenance[{index}]"
+        try:
+            start = _moment(entry["start"])
+            end = _moment(entry["end"])
+        except (KeyError, TypeError, ValueError):
+            self.problems.append(f"{where} needs start and end times with a time zone, such as 2026-12-01T00:00:00Z")
+            return Window(0, 0)
+        if end <= start:
+            self.problems.append(f"{where}: end must be after start")
+        return Window(start, end)
+
+    def _list(self, value: Any, where: str) -> list[Any]:
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            self.problems.append(f"{where} must be a list")
+            return []
+        return value
+
+    def _label(self, value: Any, where: str) -> str:
+        if not is_label(value):
+            self.problems.append(f"{where} must be a label of letters, digits, '.', '_' and '-', at most 64 characters")
+            return "invalid"
+        return str(value)
+
+    def _labels(self, value: Any, where: str) -> tuple[str, ...]:
+        return tuple(self._label(item, f"{where}[{i}]") for i, item in enumerate(self._list(value, where)))
+
+    def _duration(self, value: Any, where: str) -> int:
+        match = _DURATION.fullmatch(str(value)) if value is not None else None
+        if match is None or int(match.group(1)) == 0:
+            self.problems.append(f"{where} must be a duration such as 90s, 30m, 2h or 1d")
+            return 60
+        return int(match.group(1)) * _UNITS[match.group(2)]
+
+
+def _moment(value: Any) -> int:
+    moment = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if moment.tzinfo is None:
+        raise ValueError("no time zone")
+    return int(moment.timestamp())

@@ -210,7 +210,7 @@ def test_the_cli_records_pass_metrics_with_reporting_off(reader, tmp_path, monke
     mocker.patch("attribution_blueprint.connectors.attribution.AttributionConnector.create_attributor")
     assert cli.main(["--config", str(config)]) == 0
     assert _value(reader, "attribution.passes", config="m-cli", status="failed", reason="not_configured") == 1
-    assert _value(reader, "attribution.build.info", component="blueprint") == 1
+    assert _value(reader, "attribution.build.info", component="blueprint", installation=None) == 1
 
 
 def test_the_cli_records_skipped_configurations(reader, tmp_path, monkeypatch, mocker):
