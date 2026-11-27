@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import threading
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
@@ -80,6 +81,8 @@ _EXECUTION_KEYS = (
 _dropped = metrics.get_meter("attribution_blueprint").create_counter(
     "attribution.reporting.dropped", unit="{record}", description="Operational records that could not be written."
 )
+DEFAULT_HEARTBEAT_SECONDS = 60
+MAX_HEARTBEAT_SECONDS = 3600
 _MAX_SELECTOR_IDS = 100
 _MAX_COUNTS = 32
 _NOT_A_NAME = re.compile(r"[^a-z0-9_]+")
@@ -105,6 +108,9 @@ class ReportingSettings:
     installation_id: str
     path: str | None = None
     log_file: str | None = None
+    environment: str | None = None
+    cluster: str | None = None
+    heartbeat_seconds: int = DEFAULT_HEARTBEAT_SECONDS
 
     @classmethod
     def from_section(cls, section: Mapping[str, Any] | None) -> ReportingSettings | None:
@@ -121,8 +127,11 @@ class ReportingSettings:
             raise ValueError("reporting.installation_id is required when any reporting setting is set")
         settings = cls(
             installation_id=str(installation_id),
-            path=None if section.get("path") is None else str(section["path"]),
-            log_file=None if section.get("log_file") is None else str(section["log_file"]),
+            path=_optional_text(section, "path"),
+            log_file=_optional_text(section, "log_file"),
+            environment=_optional_text(section, "environment"),
+            cluster=_optional_text(section, "cluster"),
+            heartbeat_seconds=_heartbeat_seconds(section.get("heartbeat_seconds")),
         )
         probe = {
             "schema_version": "1",
@@ -136,13 +145,33 @@ class ReportingSettings:
             "pass_id": "settings-check",
             "seq": 0,
             **({} if settings.path is None else {"path": settings.path}),
+            **({} if settings.environment is None else {"environment": settings.environment}),
         }
         problems = validate_record(probe)
+        if settings.cluster is not None and not is_label(settings.cluster):
+            problems.append("cluster must be a label of letters, digits, '.', '_' and '-', at most 64 characters")
         if problems:
             raise ValueError("invalid [reporting] settings: " + "; ".join(problems))
         if settings.log_file == "":
             raise ValueError("reporting.log_file must not be empty; leave it out to report to stderr")
         return settings
+
+
+def _optional_text(section: Mapping[str, Any], key: str) -> str | None:
+    return None if section.get(key) is None else str(section[key])
+
+
+def _heartbeat_seconds(value: Any) -> int:
+    """Return the heartbeat interval; 0 turns heartbeats off."""
+    if value is None:
+        return DEFAULT_HEARTBEAT_SECONDS
+    try:
+        seconds = int(str(value))
+    except ValueError:
+        seconds = -1
+    if not 0 <= seconds <= MAX_HEARTBEAT_SECONDS:
+        raise ValueError(f"reporting.heartbeat_seconds must be a whole number from 0 to {MAX_HEARTBEAT_SECONDS}")
+    return seconds
 
 
 class RecordLog:
@@ -250,6 +279,7 @@ class PassReporter:
         scope: PassScope,
         destinations: Mapping[int, str] | None = None,
         producer_id: str | None = None,
+        config_fingerprint: str | None = None,
     ) -> None:
         self._log = log
         self._scope = scope
@@ -260,6 +290,7 @@ class PassReporter:
             "component": Component.BLUEPRINT,
             "pass_id": uuid.uuid4().hex,
             **({} if settings.path is None else {"path": settings.path}),
+            **({} if settings.environment is None else {"environment": settings.environment}),
             **({"config": scope.config} if is_label(scope.config) else {}),
             **({"producer_id": producer_id} if is_identifier(producer_id) else {}),
             **({"component_version": installed_version()} if is_version(installed_version()) else {}),
@@ -272,12 +303,21 @@ class PassReporter:
         self._delivery: dict[str, Counter[str]] = {}
         self._close_failures: dict[str, BaseException] = {}
         self._finished = False
+        self.cluster = settings.cluster
+        self._fingerprint = {"config_fingerprint": config_fingerprint} if is_label(config_fingerprint) else {}
+        self._lock = threading.Lock()
+        self._heartbeat = _Heartbeat(self, settings.heartbeat_seconds)
 
     # --- the pass ----------------------------------------------------------
 
     @_contained
     def started(self) -> None:
-        self.emit(Kind.PASS_STARTED, "started", **self._scope.fields())
+        self.emit(Kind.PASS_STARTED, "started", **self._scope.fields(), **self._fingerprint)
+        self._heartbeat.start()
+
+    def beat(self) -> None:
+        """Report that the pass is still running, with its cumulative counts. Proves liveness, not progress."""
+        self.emit(Kind.HEARTBEAT, "running", stage=self.stage, counts={n: self.counts[n] for n in _PASS_COUNTS})
 
     @_contained
     def discovered(self, count: int) -> None:
@@ -338,15 +378,19 @@ class PassReporter:
         self._delivery.setdefault(destination, Counter())[status] += 1
 
     def emit(self, kind: Kind, status: str, **fields: Any) -> None:
-        """Build and write one record of this pass. A record that breaks the format is dropped, never raised."""
-        try:
-            record = new_record(kind, status=status, seq=self._seq, **self._common, **fields)
-        except InvalidRecordError as error:
-            self._log.drop(error)
-        else:
-            self._log.write(record)
-        # A dropped record still takes its sequence number, so the gap shows that a record was lost.
-        self._seq += 1
+        """Build and write one record of this pass. A record that breaks the format is dropped, never raised.
+
+        The heartbeat thread also emits, so building, writing and numbering a record happen under one lock.
+        """
+        with self._lock:
+            try:
+                record = new_record(kind, status=status, seq=self._seq, **self._common, **fields)
+            except InvalidRecordError as error:
+                self._log.drop(error)
+            else:
+                self._log.write(record)
+            # A dropped record still takes its sequence number, so the gap shows that a record was lost.
+            self._seq += 1
 
     # --- internals ---------------------------------------------------------
 
@@ -356,6 +400,7 @@ class PassReporter:
         if self._finished:
             return
         self._finished = True
+        self._heartbeat.stop()
         if summaries:
             self._report_summaries()
         fields: dict[str, Any] = {**self._scope.fields(), "duration_ms": _elapsed_ms(self._started_ns)}
@@ -388,12 +433,39 @@ class PassReporter:
             self.emit(Kind.DELIVERY, _most_severe(statuses, _DELIVERY_SEVERITY), **fields)
 
 
+class _Heartbeat:
+    """Emit a heartbeat record every interval while a pass runs, from a daemon thread that never blocks exit."""
+
+    def __init__(self, pass_reporter: PassReporter, seconds: int) -> None:
+        self._pass = pass_reporter
+        self._seconds = seconds
+        self._stopped = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._seconds > 0 and self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="reporting-heartbeat", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stopped.set()
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=1)
+
+    def _run(self) -> None:
+        while not self._stopped.wait(self._seconds):
+            try:
+                self._pass.beat()
+            except Exception as error:  # reporting never stops attribution
+                self._pass.contain(error)
+
+
 class AttemptReporter:
     """Report the processing of one workload attempt: its start, evidence, deliveries and end."""
 
     def __init__(self, pass_reporter: PassReporter, ctx: Mapping[str, Any]) -> None:
         self._pass = pass_reporter
-        self._execution = _execution_identity(ctx)
+        self._execution = _execution_identity(ctx, pass_reporter.cluster)
         self._started_ns = monotonic_ns()
         self._mark_ns = self._started_ns
         self._stage = Stage.COLLECT
@@ -540,6 +612,7 @@ def start_pass(
     scope: PassScope,
     outputs: Iterable[tuple[object, str]] = (),
     producer_id: str | None = None,
+    config_fingerprint: str | None = None,
 ) -> PassReporter | NoReporting:
     """Return the reporter for one pass, after reporting its start; ``NO_REPORTING`` when reporting is off."""
     if settings is None:
@@ -550,6 +623,7 @@ def start_pass(
         scope,
         destinations={id(sink): name for sink, name in outputs},
         producer_id=producer_id,
+        config_fingerprint=config_fingerprint,
     )
     reporter.started()
     return reporter
@@ -613,9 +687,14 @@ def _elapsed_ms(started_ns: int) -> int:
     return (monotonic_ns() - started_ns) // 1_000_000
 
 
-def _execution_identity(ctx: Mapping[str, Any]) -> dict[str, str]:
-    """Copy the attempt's existing identity, leaving out values that the format cannot hold."""
+def _execution_identity(ctx: Mapping[str, Any], cluster: str | None = None) -> dict[str, str]:
+    """Copy the attempt's existing identity, leaving out values that the format cannot hold.
+
+    A context that does not name its cluster takes the configured ``[reporting] cluster``.
+    """
     identity = {key: str(ctx[name]) for key, name in _EXECUTION_KEYS if ctx.get(name) not in (None, "")}
+    if "cluster" not in identity and cluster is not None:
+        identity["cluster"] = cluster
     return {key: value for key, value in identity.items() if is_identifier(value)}
 
 

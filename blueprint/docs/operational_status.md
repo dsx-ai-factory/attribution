@@ -18,8 +18,9 @@ This page defines the format and its rules. The code validates records and
 derives health. With reporting turned on (refer to
 [`[reporting]`](CONFIGURATION.md#reporting)), Blueprint writes each record of a
 pass as one JSON line, to a file or to standard error, for the deployment's log
-collector to pick up. It does not report `heartbeat` records yet, and nothing
-in this repository collects records. Where this page says what the collector,
+collector to pick up, and a `heartbeat` record every
+`[reporting] heartbeat_seconds` while a pass runs. Nothing in this repository
+collects records. Where this page says what the collector,
 the log platform or the supplied rules do, it states what they must do once
 they exist.
 
@@ -52,7 +53,7 @@ replays each case and expects that assessment.
 
 Every record has `schema_version`, `record_id`, `kind`, `installation_id`,
 `component`, `source`, `status` and `observed_at`. Any record can also have
-`path`, `producer_id`, `collected_at`, `component_instance` and
+`path`, `environment`, `producer_id`, `collected_at`, `component_instance` and
 `component_version`. Which other fields a record needs depends on its kind;
 refer to [Fields by kind](#fields-by-kind).
 
@@ -66,13 +67,15 @@ refer to [Fields by kind](#fields-by-kind).
 | `component_instance` | Operator-chosen name for one instance of the component, such as `service-a`. Never a URL. |
 | `component_version` | Version the component reports. |
 | `path` | Optional processing-path label from the deployment's configuration, such as `production` or `test`. It is metadata: Blueprint has no processing modes behind it. Records without a label are assessed together as unlabeled. There is no default, so an unlabeled pass is never reported as production. |
+| `environment` | Optional deployment environment label from `[reporting] environment`, such as `production` or `staging`. It names where the installation runs, while `path` names a processing path within it. |
 | `producer_id` | Optional ID of the producer instance that built the record, such as an ID the reporting process generates when it starts. A restart gets a new one. That it is optional is a proposal pending review. |
 | `source` | How the observation was made: `report` (Blueprint reported it), `probe` (monitoring checked something itself, such as with an HTTP availability check, a blackbox check or a read-back of a stored result) or `scrape` (monitoring read the component's metrics). Blueprint's records are `report`. A `delivery` can also be a monitoring read-back (`probe`), and a `probe` record is `probe` or `scrape`. That monitoring reports its checks as `probe` and `scrape` records is a proposal pending review. |
 | `config` | Name of the Blueprint configuration, normally the configuration file name without `.toml`. |
+| `config_fingerprint` | On `pass_started`: a 12-character hash of the configuration's effective settings, without credentials. A new value marks a configuration change. |
 | `pass_id` | Identifies one pass: Blueprint's processing of one configuration, from discovery to output. This format says pass, not run, because Blueprint already uses run for other things, such as a stored attribution result. That `pass_id` serves as the run ID is a proposal pending review. Every record of a pass carries the same `path` and `config`. |
 | `seq` | Order of the record within its pass, starting at 0. A gap means records were lost. |
 | `stage` | `discover`, `collect`, `attribute` or `output`: the current stage, or the stage that failed. |
-| `execution` | The existing workload-attempt identity: `context_id`, and when known `scheduler`, `job_id`, `attempt_id` and `cluster`. No other execution-context field is allowed. |
+| `execution` | The existing workload-attempt identity: `context_id`, and when known `scheduler`, `job_id`, `attempt_id` and `cluster`. Blueprint takes `cluster` from the context, or from `[reporting] cluster` when the context does not name one. No other execution-context field is allowed. |
 | `connector` | The evidence connector, named by its configuration section: `log.<source>` or `metrics.<source>`, such as `log.applog`. |
 | `evidence_source` | Evidence source the connector reads, such as `applog`, `syslog` or `node_metrics`. |
 | `destination` | Name of the configured output: the `<name>` in `[output.<name>]`. |
@@ -89,8 +92,8 @@ refer to [Fields by kind](#fields-by-kind).
 
 Value formats:
 
-- Labels (`installation_id`, `path`, `config`, `connector`, `destination`,
-  `component_instance`) use letters, digits, `.`, `_` and `-`, start with a
+- Labels (`installation_id`, `path`, `environment`, `config`,
+  `config_fingerprint`, `connector`, `destination`, `component_instance`) use letters, digits, `.`, `_` and `-`, start with a
   letter or digit, and have at most 64 characters.
 - `component_version` uses letters, digits, `.`, `+`, `_` and `-`, starts with
   a letter or digit, and has at most 64 characters, such as `1.2.3` or
@@ -124,7 +127,7 @@ Every limit in this list is a proposal pending review.
 
 | Kind | Required | Optional |
 | --- | --- | --- |
-| `pass_started` | `pass_id`, `seq` | `config`, `window`, `timezone`, `selectors` |
+| `pass_started` | `pass_id`, `seq` | `config`, `config_fingerprint`, `window`, `timezone`, `selectors` |
 | `heartbeat` | `pass_id`, `seq` | `config`, `stage`, `execution`, `counts` |
 | `context_started` | `pass_id`, `seq`, `execution` | `config`, `stage` |
 | `context_finished` | `pass_id`, `seq`, `execution` | `config`, `stage`, `stage_ms`, `duration_ms`, `reason` |

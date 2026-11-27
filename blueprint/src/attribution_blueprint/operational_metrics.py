@@ -180,6 +180,7 @@ class PassMetrics:
         self._fingerprint = fingerprint
         self._clock = clock
         self.labels = _pass_labels(scope, settings)
+        self.cluster = None if settings is None else settings.cluster
         self.installation = {k: v for k, v in self.labels.items() if k == "installation"}
         self.counts: dict[str, int] = {"attempted": 0, "succeeded": 0, "failed": 0, "conflicted": 0, "finished": 0}
         self._discovered = 0
@@ -268,7 +269,7 @@ class AttemptMetrics:
 
     def __init__(self, pass_metrics: PassMetrics, ctx: Mapping[str, Any]) -> None:
         self._pass = pass_metrics
-        cluster = ctx.get("cluster")
+        cluster = ctx.get("cluster") or pass_metrics.cluster
         self._cluster = {"cluster": cluster} if is_label(cluster) else {}
         self._end_time = ctx.get("end_time")
         self._started = self._mark = time.monotonic()

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -144,6 +145,16 @@ def test_settings_are_read_from_the_reporting_section():
         pytest.param({"installation_id": "site-a", "path": SYNTHETIC_TOKEN}, "credential", id="credential-path"),
         pytest.param({"installation_id": SYNTHETIC_TOKEN}, "credential", id="credential-installation-id"),
         pytest.param({"installation_id": "site-a", "log_file": ""}, "log_file", id="empty-log-file"),
+        pytest.param({"installation_id": "site-a", "environment": SYNTHETIC_TOKEN}, "credential", id="credential-env"),
+        pytest.param({"installation_id": "site-a", "environment": "a b"}, "environment", id="environment-not-label"),
+        pytest.param({"installation_id": "site-a", "cluster": "a b"}, "cluster", id="cluster-not-label"),
+        pytest.param({"installation_id": "site-a", "heartbeat_seconds": "x"}, "heartbeat_seconds", id="heartbeat-text"),
+        pytest.param(
+            {"installation_id": "site-a", "heartbeat_seconds": 3601}, "heartbeat_seconds", id="heartbeat-long"
+        ),
+        pytest.param(
+            {"installation_id": "site-a", "heartbeat_seconds": -1}, "heartbeat_seconds", id="heartbeat-negative"
+        ),
     ],
 )
 def test_invalid_settings_are_rejected_without_quoting_the_value(section, message):
@@ -505,3 +516,83 @@ def test_a_cluster_that_the_context_carries_is_copied_into_the_identity(tmp_path
         "attempt_id": "0",
         "cluster": "cluster-a",
     }
+
+
+# --- environment, cluster, configuration fingerprint and heartbeats ------------
+
+
+def test_new_settings_are_read_from_the_section_and_the_environment(monkeypatch):
+    section = {"installation_id": "site-a", "environment": "staging", "cluster": "c-1", "heartbeat_seconds": "0"}
+    assert build_config({"reporting": section}).reporting == ReportingSettings(
+        "site-a", environment="staging", cluster="c-1", heartbeat_seconds=0
+    )
+    assert ReportingSettings.from_section({"installation_id": "site-a"}).heartbeat_seconds == 60
+
+
+def test_environment_is_on_every_record_and_the_fingerprint_on_the_start(tmp_path):
+    log_file = tmp_path / "records.jsonl"
+    logs = RecordLogs()
+    settings = ReportingSettings("site-a", log_file=str(log_file), environment="staging", heartbeat_seconds=0)
+    reporter = start_pass(settings, logs, PassScope(config="hourly"), config_fingerprint="0123456789ab")
+    _pipeline([_ctx("1")], reporter=reporter).analyze(since=WINDOW[0], until=WINDOW[1])
+    reporter.finish()
+    logs.close()
+    records = [json.loads(line) for line in log_file.read_text().splitlines()]
+    assert {r["environment"] for r in records} == {"staging"}
+    assert records[0]["config_fingerprint"] == "0123456789ab"
+    assert all("config_fingerprint" not in r for r in records[1:])
+    assert all(validate_record(r) == [] for r in records)
+
+
+def test_the_configured_cluster_fills_in_for_contexts_that_do_not_name_one(tmp_path):
+    log_file = tmp_path / "records.jsonl"
+    logs = RecordLogs()
+    settings = ReportingSettings("site-a", log_file=str(log_file), cluster="cfg-cluster", heartbeat_seconds=0)
+    reporter = start_pass(settings, logs, PassScope(config="hourly"))
+    contexts = [_ctx("1"), {**_ctx("2"), "cluster": "own-cluster"}]
+    _pipeline(contexts, reporter=reporter).analyze(since=WINDOW[0], until=WINDOW[1])
+    reporter.finish()
+    logs.close()
+    records = [json.loads(line) for line in log_file.read_text().splitlines()]
+    clusters = {r["execution"]["context_id"]: r["execution"]["cluster"] for r in _of(records, "context_finished")}
+    assert clusters == {"1": "cfg-cluster", "2": "own-cluster"}
+
+
+def test_heartbeats_report_liveness_during_a_pass_and_stop_at_its_end(tmp_path):
+    log_file = tmp_path / "records.jsonl"
+    logs = RecordLogs()
+    reporter = start_pass(ReportingSettings("site-a", log_file=str(log_file), heartbeat_seconds=1), logs, PassScope())
+    reporter.discovered(3)
+    time.sleep(2.3)
+    reporter.finish()
+    time.sleep(1.2)
+    logs.close()
+    records = [json.loads(line) for line in log_file.read_text().splitlines()]
+    beats = _of(records, "heartbeat")
+    assert len(beats) >= 2
+    assert beats[0]["status"] == "running" and beats[0]["counts"]["discovered"] == 3
+    assert records[-1]["kind"] == "pass_finished"
+    assert [r["seq"] for r in records] == list(range(len(records)))
+    assert all(validate_record(r) == [] for r in records)
+
+
+def test_heartbeats_are_off_with_zero_seconds(tmp_path):
+    log_file = tmp_path / "records.jsonl"
+    logs = RecordLogs()
+    reporter = start_pass(ReportingSettings("site-a", log_file=str(log_file), heartbeat_seconds=0), logs, PassScope())
+    reporter.finish()
+    logs.close()
+    assert not _of([json.loads(line) for line in log_file.read_text().splitlines()], "heartbeat")
+
+
+def test_a_failing_heartbeat_is_contained(tmp_path, monkeypatch):
+    logs = RecordLogs()
+    log = logs.get(str(tmp_path / "records.jsonl"))
+    reporter = start_pass(
+        ReportingSettings("site-a", log_file=str(tmp_path / "records.jsonl"), heartbeat_seconds=1), logs, PassScope()
+    )
+    monkeypatch.setattr(reporter, "beat", lambda: (_ for _ in ()).throw(RuntimeError("beat failed")))
+    time.sleep(1.3)
+    reporter.finish()
+    logs.close()
+    assert log.dropped >= 1

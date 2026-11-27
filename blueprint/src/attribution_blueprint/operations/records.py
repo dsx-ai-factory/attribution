@@ -243,11 +243,13 @@ class OperationalRecord(TypedDict):
     status: str
     observed_at: str
     path: NotRequired[str]
+    environment: NotRequired[str]
     producer_id: NotRequired[str]
     collected_at: NotRequired[str]
     component_instance: NotRequired[str]
     component_version: NotRequired[str]
     config: NotRequired[str]
+    config_fingerprint: NotRequired[str]
     timezone: NotRequired[str]
     selectors: NotRequired[Selectors]
     pass_id: NotRequired[str]
@@ -295,11 +297,13 @@ _REQUIRED = (
     "status",
     "observed_at",
 )
-_COMMON_OPTIONAL = frozenset({"path", "producer_id", "collected_at", "component_instance", "component_version"})
+_COMMON_OPTIONAL = frozenset(
+    {"path", "environment", "producer_id", "collected_at", "component_instance", "component_version"}
+)
 _PASS_FIELDS = frozenset({"config", "pass_id", "seq"})
 _SCOPE_FIELDS = frozenset({"window", "timezone", "selectors"})
 _OPTIONAL_BY_KIND: Mapping[str, frozenset[str]] = {
-    Kind.PASS_STARTED.value: _PASS_FIELDS | _SCOPE_FIELDS,
+    Kind.PASS_STARTED.value: _PASS_FIELDS | _SCOPE_FIELDS | {"config_fingerprint"},
     Kind.HEARTBEAT.value: _PASS_FIELDS | {"stage", "execution", "counts"},
     Kind.CONTEXT_STARTED.value: _PASS_FIELDS | {"execution", "stage"},
     Kind.CONTEXT_FINISHED.value: _PASS_FIELDS | {"execution", "stage", "stage_ms", "duration_ms", "reason"},
@@ -777,7 +781,16 @@ class _RecordValidator:
     def _check_formats(self) -> None:
         """Check the formats of labels, identifiers, names, the time zone, selectors, timestamps and integers."""
         record = self._record
-        for key in ("installation_id", "path", "config", "connector", "destination", "component_instance"):
+        for key in (
+            "installation_id",
+            "path",
+            "environment",
+            "config",
+            "config_fingerprint",
+            "connector",
+            "destination",
+            "component_instance",
+        ):
             self._check_pattern(key, _LABEL)
         for key in ("record_id", "pass_id", "producer_id"):
             self._check_pattern(key, _IDENTIFIER)

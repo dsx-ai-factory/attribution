@@ -699,8 +699,11 @@ platform. Without this section, Blueprint reports nothing and runs as before.
 | `installation_id` | Yes, to turn it on      | None            | Stable ID of this deployment, such as `example-slurm`. |
 | `path`            | No                      | None            | Processing-path label, such as `production` or `test`. Without it, passes are unlabeled, never assumed to be production. |
 | `log_file`        | No                      | Standard error  | File that records are appended to. Without it, records go to standard error, mixed with Blueprint's own log lines. |
+| `environment`     | No                      | None            | Deployment environment label carried by every record, such as `production` or `staging`. |
+| `cluster`         | No                      | None            | Cluster whose jobs this configuration attributes. Records and metrics use it for executions that do not name their cluster themselves. |
+| `heartbeat_seconds` | No                    | `60`            | Seconds between `heartbeat` records while a pass runs, from 0 to 3600. `0` turns heartbeats off. A heartbeat shows that the process is alive, not that it makes progress. |
 
-`installation_id` and `path` use letters, digits, `.`, `_` and `-`, start with
+`installation_id`, `path`, `environment` and `cluster` use letters, digits, `.`, `_` and `-`, start with
 a letter or digit, and have at most 64 characters. A value that breaks these
 rules or looks like a credential, such as a token, stops Blueprint before the
 pass starts, with exit code 2, as any invalid setting does. The message does
@@ -723,11 +726,14 @@ Example:
 [reporting]
 installation_id = "example-slurm"
 path = "production"
+environment = "production"
+cluster = "example-cluster"
 log_file = "/var/log/attribution/records.jsonl"
 ```
 
 Set it from the environment instead with `NVAB_REPORTING_INSTALLATION_ID`,
-`NVAB_REPORTING_PATH` and `NVAB_REPORTING_LOG_FILE`.
+`NVAB_REPORTING_PATH`, `NVAB_REPORTING_LOG_FILE`, `NVAB_REPORTING_ENVIRONMENT`,
+`NVAB_REPORTING_CLUSTER` and `NVAB_REPORTING_HEARTBEAT_SECONDS`.
 
 ### `[output.<name>]`
 

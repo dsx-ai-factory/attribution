@@ -223,3 +223,11 @@ def test_the_cli_records_skipped_configurations(reader, tmp_path, monkeypatch, m
     assert cli.main(["--configs", str(configs)]) == 1
     assert _value(reader, "attribution.passes", config="m-a", status="failed", reason="exception") == 1
     assert _value(reader, "attribution.passes", config="m-b", status="skipped") == 1
+
+
+def test_the_configured_cluster_labels_executions_without_their_own(reader):
+    scope = PassScope(config="m-cluster", since=WINDOW[0], until=WINDOW[1])
+    pass_metrics = start_pass_metrics(scope, ReportingSettings("site-m", cluster="cfg-c", heartbeat_seconds=0))
+    _pipeline([_ctx("c1")], reporter=pass_metrics).analyze(since=WINDOW[0], until=WINDOW[1])
+    pass_metrics.finish()
+    assert _value(reader, "attribution.contexts", outcome="ok", cluster="cfg-c") == 1

@@ -286,10 +286,11 @@ def _run_config(
         not_configured=component in _runtime_eca_components() and effective_ids is None and since is None,
     )
     outputs = list(zip(config.outputs, config.output_names, strict=False))
+    fingerprint = config_fingerprint(merged)
     reporter = PassObservers(
         (
-            start_pass(config.reporting, logs or RecordLogs(), scope, outputs, producer_id),
-            start_pass_metrics(scope, config.reporting, outputs, config_fingerprint(merged)),
+            start_pass(config.reporting, logs or RecordLogs(), scope, outputs, producer_id, fingerprint),
+            start_pass_metrics(scope, config.reporting, outputs, fingerprint),
         )
     )
     pipeline = AttributionOrchestrator(
