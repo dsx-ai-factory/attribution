@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Replace the receivers with your paging and ticketing integrations. Grouping uses the alert's identity, so a
+# routing change never splits one problem into new incidents.
+
+route:
+  receiver: ticket
+  group_by: [alertname, installation, config, destination, evidence_source]
+  group_wait: 1m
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity="page"']
+      receiver: page
+    - matchers: ['severity="info"']
+      receiver: none
+
+# Planned maintenance silences every other alert of the same installation, from Prometheus and from Loki.
+inhibit_rules:
+  - source_matchers: ['alertname="AttributionMaintenance"']
+    target_matchers: ['severity=~"page|ticket"']
+    equal: [installation]
+
+receivers:
+  - name: page
+    webhook_configs: [{url: "http://127.0.0.1:9/replace-with-your-paging-webhook", send_resolved: true}]
+  - name: ticket
+    webhook_configs: [{url: "http://127.0.0.1:9/replace-with-your-ticket-webhook", send_resolved: true}]
+  - name: none

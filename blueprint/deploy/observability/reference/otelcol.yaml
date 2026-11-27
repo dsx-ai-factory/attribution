@@ -1,0 +1,93 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# One collector for metrics and operational records. Blueprint pushes metrics over OTLP; the Service and the
+# Kubernetes daemon are scraped; the records file is tailed. Queues and retries are bounded, so an outage of
+# Prometheus or Loki loses data after the queue fills instead of exhausting memory; the collector's own
+# metrics show sends that failed.
+
+receivers:
+  otlp:
+    protocols:
+      grpc: {endpoint: 0.0.0.0:4317}
+      http: {endpoint: 0.0.0.0:4318}
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: attribution-service
+          scrape_interval: 30s
+          sample_limit: 10000
+          static_configs:
+            - targets: ["${env:ATTRIBUTION_SERVICE_TARGET}"]
+              labels: {installation: "${env:ATTRIBUTION_INSTALLATION}", component: attribution_service}
+        - job_name: attribution-daemon
+          scrape_interval: 30s
+          sample_limit: 10000
+          static_configs:
+            - targets: ["${env:ATTRIBUTION_DAEMON_TARGET}"]
+              labels: {installation: "${env:ATTRIBUTION_INSTALLATION}", component: kubernetes_daemon}
+  filelog/records:
+    include: [/var/log/attribution/*.jsonl]
+    start_at: beginning
+    storage: null
+    operators:
+      - type: json_parser
+        parse_from: body
+        parse_to: attributes
+        timestamp:
+          parse_from: attributes.observed_at
+          layout_type: gotime
+          layout: "2006-01-02T15:04:05.000Z"
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 200
+    spike_limit_mib: 40
+  batch: {}
+  resource/records:
+    attributes:
+      - {key: service.name, value: attribution-records, action: upsert}
+  # The collector, not the producer, says when it received a record.
+  transform/collected_at:
+    log_statements:
+      - context: log
+        statements:
+          - set(log.attributes["collected_at"], FormatTime(Now(), "%Y-%m-%dT%H:%M:%S.%LZ"))
+
+exporters:
+  prometheusremotewrite:
+    endpoint: http://prometheus:9090/api/v1/write
+    resource_to_telemetry_conversion: {enabled: true}
+    remote_write_queue: {enabled: true, queue_size: 10000, num_consumers: 2}
+    retry_on_failure: {enabled: true, max_elapsed_time: 300s}
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls: {insecure: true}
+    sending_queue: {enabled: true, queue_size: 5000}
+    retry_on_failure: {enabled: true, max_elapsed_time: 300s}
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+    sending_queue: {enabled: true, queue_size: 5000}
+    retry_on_failure: {enabled: true, max_elapsed_time: 300s}
+
+service:
+  telemetry:
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus: {host: 0.0.0.0, port: 8888}
+  pipelines:
+    metrics:
+      receivers: [otlp, prometheus]
+      processors: [memory_limiter, batch]
+      exporters: [prometheusremotewrite]
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/tempo]
+    logs/records:
+      receivers: [filelog/records]
+      processors: [memory_limiter, resource/records, transform/collected_at, batch]
+      exporters: [otlphttp/loki]
