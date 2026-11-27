@@ -163,6 +163,23 @@ Check the service:
 curl -fsS "http://127.0.0.1:${ATTRIBUTION_SERVICE_PORT}/v2/healthz"
 ```
 
+`/v2/healthz` shows only that the service answers HTTP. For probes and
+monitoring, use the two endpoints outside the versioned API:
+
+| Endpoint | Answers |
+| --- | --- |
+| `/livez` | `200` while the process serves requests. Use it as the liveness probe. |
+| `/readyz` | `200` when the service can attribute, otherwise `503`. The JSON body names each check: `rules` (attribution rules are loaded), `startup` (startup validated the event storage configuration, and shutdown has not begun) and `cleanup` (the task that removes expired attributors still runs). Use it as the readiness probe. |
+
+```bash
+curl -sS "http://127.0.0.1:${ATTRIBUTION_SERVICE_PORT}/readyz"
+```
+
+`/metrics` exports the same checks: `nvidia_attribution_service_ready` (1 or
+0), `nvidia_attribution_service_readiness_check{check}`, and the attributors
+the service holds, `nvidia_attribution_service_attributors` and
+`nvidia_attribution_service_pending_cleanups`.
+
 Check the web UI:
 
 ```bash

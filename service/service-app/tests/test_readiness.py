@@ -1,0 +1,70 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Check the liveness and readiness probes and their metrics."""
+
+import attribution_lib
+import pytest
+from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
+
+from app.factory import create_app
+
+
+@pytest.fixture
+def running():
+    """An application whose startup has run, as a deployed service's has."""
+    with TestClient(create_app()) as client:
+        yield client
+
+
+def test_a_started_service_is_live_and_ready(running):
+    assert running.get("/livez").json() == {"status": "live"}
+    response = running.get("/readyz")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ready"
+    assert body["checks"] == {"rules": "ok", "startup": "ok", "cleanup": "ok"}
+    assert body["version"]
+
+
+def test_healthz_is_unchanged(running):
+    response = running.get("/v2/healthz")
+    assert (response.status_code, response.json()) == (200, None)
+
+
+def test_a_service_whose_startup_has_not_run_is_not_ready():
+    client = TestClient(create_app())  # without the context manager, startup does not run
+    response = client.get("/readyz")
+    assert response.status_code == 503
+    assert response.json()["checks"]["startup"].startswith("startup has not validated")
+    assert response.json()["checks"]["cleanup"].startswith("the expired-attributor cleanup task has not started")
+
+
+def test_a_stopped_cleanup_task_makes_the_service_not_ready(running):
+    running.app.state.cleanup_task.cancel()
+    running.get("/livez")  # let the event loop process the cancellation
+    response = running.get("/readyz")
+    assert response.status_code == 503
+    assert "cleanup task stopped" in response.json()["checks"]["cleanup"]
+
+
+def test_missing_rules_make_the_service_not_ready(running, monkeypatch):
+    monkeypatch.setattr(attribution_lib, "_rules_engine", None)
+    response = running.get("/readyz")
+    assert response.status_code == 503
+    assert response.json()["checks"]["rules"] == "no attribution rules are loaded"
+
+
+def test_the_probes_are_not_part_of_the_versioned_api(running):
+    paths = running.app.openapi()["paths"]
+    assert "/readyz" not in paths and "/livez" not in paths
+
+
+def test_readiness_and_attributors_are_exported_as_metrics(running):
+    running.get("/readyz")
+    assert REGISTRY.get_sample_value("nvidia_attribution_service_ready") == 1.0
+    assert REGISTRY.get_sample_value("nvidia_attribution_service_readiness_check", {"check": "cleanup"}) == 1.0
+    assert REGISTRY.get_sample_value("nvidia_attribution_service_attributors") == 0.0
+    text = running.get("/metrics").text
+    assert "nvidia_attribution_service_ready 1.0" in text
