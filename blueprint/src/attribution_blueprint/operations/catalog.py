@@ -528,16 +528,6 @@ _ADDED_BLUEPRINT = (
         max_series=SOURCE.limit * 8 * CLUSTER.limit,
     ),
     _added(
-        "attribution.source.required_failures",
-        Instrument.COUNTER,
-        "{context}",
-        (SOURCE, CLUSTER),
-        Area.EVIDENCE,
-        "Executions left unattributed because a required source failed.",
-        Status.PLANNED,
-        max_series=16 * 8,
-    ),
-    _added(
         "attribution.evidence.ingest_failures",
         Instrument.COUNTER,
         "{observation}",

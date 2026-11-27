@@ -33,6 +33,7 @@ from loguru import logger
 from opentelemetry import metrics
 
 from attribution_blueprint.build_info import installed_version
+from attribution_blueprint.exceptions import TruncatedCollectionError
 from attribution_blueprint.operations import (
     Component,
     InvalidRecordError,
@@ -484,16 +485,19 @@ class AttemptReporter:
         self._pass.stage = stage
 
     @_contained
-    def evidence(self, framework: str, report: ConnectorReport, ingestion: IngestionReport) -> None:
+    def evidence(
+        self, framework: str, report: ConnectorReport, ingestion: IngestionReport, error: BaseException | None = None
+    ) -> None:
         """Report one connector's evidence; ``framework`` is its configuration section, ``log`` or ``metrics``."""
         connector, evidence_source = _connector_names(framework, report)
-        status = evidence_status(report, ingestion)
+        status = evidence_status(report, ingestion, error)
         self._pass.evidence_seen(connector, evidence_source, status)
         fields: dict[str, Any] = {"connector": connector, "counts": _evidence_counts(ingestion)}
         if evidence_source:
             fields["evidence_source"] = evidence_source
-        if status in _EVIDENCE_REASONS:
-            fields["reason"] = safe_reason(_EVIDENCE_REASONS[status])
+        reason = evidence_reason(status, error)
+        if reason is not None:
+            fields["reason"] = reason
         self._pass.emit(Kind.EVIDENCE, status, execution=self._execution, **fields)
 
     @_contained
@@ -554,7 +558,9 @@ class _NoAttempt:
     def stage(self, stage: Stage) -> None:
         pass
 
-    def evidence(self, framework: str, report: ConnectorReport, ingestion: IngestionReport) -> None:
+    def evidence(
+        self, framework: str, report: ConnectorReport, ingestion: IngestionReport, error: BaseException | None = None
+    ) -> None:
         pass
 
     def delivered(self, sink: object, error: BaseException | None = None) -> None:
@@ -707,14 +713,43 @@ def _connector_names(framework: str, report: ConnectorReport) -> tuple[str, str 
     return connector, source if is_name(source) else None
 
 
-def evidence_status(report: ConnectorReport, ingestion: IngestionReport) -> str:
-    """Return the evidence status of one connector's collection and ingestion, as operational records report it."""
+def evidence_status(report: ConnectorReport, ingestion: IngestionReport, error: BaseException | None = None) -> str:
+    """Return the evidence status of one connector's collection and ingestion, as operational records report it.
+
+    ``error`` is what collection raised, if anything: an unreachable backend is ``unavailable`` rather than
+    ``collection_failed``, and a query stopped at a limit is ``truncated`` rather than ``partial``.
+    """
     if report["status"] == "error":
-        return "collection_failed"
+        return "unavailable" if _backend_unavailable(error) else "collection_failed"
     status = _SENT_EVIDENCE.get(ingestion["status"], "partial") if ingestion["attempted"] else "empty"
     if report["status"] == "partial":
-        return _most_severe({status: 1, "partial": 1}, _EVIDENCE_SEVERITY)
+        limit = "truncated" if isinstance(error, TruncatedCollectionError) else "partial"
+        return _most_severe({status: 1, limit: 1}, _EVIDENCE_SEVERITY)
     return status
+
+
+def _backend_unavailable(error: BaseException | None) -> bool:
+    """Return whether a collection error means the evidence backend could not be reached or served the query."""
+    if error is None:
+        return False
+    code = error_code(error)
+    if code in (ReasonCode.TIMEOUT, ReasonCode.CONNECTION_FAILED):
+        return True
+    response = getattr(error, "response", None)
+    status = getattr(response, "status_code", None)
+    return code is ReasonCode.HTTP_ERROR and isinstance(status, int) and (status >= 500 or status == 429)
+
+
+def evidence_reason(status: str, error: BaseException | None) -> Reason | None:
+    """Return the reason for an evidence status, naming the collection error's transport code when there is one."""
+    if status in ("collection_failed", "unavailable") and error is not None:
+        return safe_reason(error_code(error), error, operation=Operation.COLLECT)
+    if status == "truncated":
+        return safe_reason(ReasonCode.TRUNCATED)
+    if status == "unavailable":
+        return safe_reason(ReasonCode.BACKEND_UNAVAILABLE)
+    code = _EVIDENCE_REASONS.get(status)
+    return None if code is None else safe_reason(code)
 
 
 def _evidence_counts(ingestion: IngestionReport) -> dict[str, int]:

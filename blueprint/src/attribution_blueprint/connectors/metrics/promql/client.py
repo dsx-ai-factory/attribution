@@ -27,6 +27,10 @@ def promql_string(value: str) -> str:
     return f'"{escaped}"'
 
 
+class PromQLStatusError(RuntimeError):
+    """The API answered a query with a status other than ``success``."""
+
+
 class PrometheusClient:
     """Small synchronous client for Prometheus-compatible query APIs."""
 
@@ -76,14 +80,19 @@ class PrometheusClient:
         start: int,
         end: int,
         step: int,
+        raise_on_status: bool = False,
     ) -> list[dict[str, Any]]:
+        """Run a range query; with ``raise_on_status``, an API error status raises PromQLStatusError."""
         return self._post_result(
             name=name,
             path="/api/v1/query_range",
             data={"query": query, "start": start, "end": end, "step": step},
+            raise_on_status=raise_on_status,
         )
 
-    def _post_result(self, *, name: str, path: str, data: dict[str, Any]) -> list[dict[str, Any]]:
+    def _post_result(
+        self, *, name: str, path: str, data: dict[str, Any], raise_on_status: bool = False
+    ) -> list[dict[str, Any]]:
         response = self.session.post(
             f"{self.endpoint}{path}",
             data=data,
@@ -92,6 +101,8 @@ class PrometheusClient:
         response.raise_for_status()
         payload = response.json() or {}
         if payload.get("status") != "success":
+            if raise_on_status:
+                raise PromQLStatusError(f"promql query {name!r} returned status={payload.get('status')!r}")
             logger.warning(
                 f"promql query {name!r} returned status={payload.get('status')!r}: "
                 f"{payload.get('error') or payload.get('errorType') or '<no detail>'}"

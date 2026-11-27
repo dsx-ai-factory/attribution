@@ -8,6 +8,8 @@ import pytest
 
 from attribution_blueprint.connectors.auth import MTLSAuth, TokenAuth
 from attribution_blueprint.connectors.metrics.promql import PromQLMetricsConnector
+from attribution_blueprint.connectors.metrics.promql.client import PromQLStatusError
+from attribution_blueprint.exceptions import PartialCollectionError
 from attribution_blueprint.types import Source
 
 
@@ -30,10 +32,9 @@ def _mock_response(mocker, result, status: str = "success", error: str | None = 
     return mocker.patch("requests.Session.post", return_value=fake)
 
 
-def test_status_error_returns_empty_and_warns(mocker, caplog):
-    """Prometheus error JSON (HTTP 200 with status:"error") must be surfaced as
-    a warning and produce no observations - silently treating it as zero-results
-    masks misconfigured queries and Mimir resource limits."""
+def test_status_error_of_every_query_fails_the_collection(mocker):
+    """Prometheus error JSON (HTTP 200 with status:"error") must not look like zero results:
+    that masks misconfigured queries and Mimir resource limits. When every query fails, collection fails."""
     _mock_response(mocker, [], status="error", error="query timeout")
     conn = PromQLMetricsConnector(
         endpoint="https://prom.example",
@@ -42,8 +43,29 @@ def test_status_error_returns_empty_and_warns(mocker, caplog):
         source=Source.NODE_METRICS,
         templates={Source.NODE_METRICS: {"m": "{name}"}},
     )
-    observations = conn.collect(_ctx())
-    assert observations == []
+    with pytest.raises(PromQLStatusError):
+        conn.collect(_ctx())
+
+
+def test_one_failed_query_makes_the_collection_partial_and_keeps_the_rest(mocker):
+    good = mocker.Mock(raise_for_status=mocker.Mock())
+    good.json.return_value = {
+        "status": "success",
+        "data": {"resultType": "matrix", "result": [{"metric": {"net_host_name": "n1"}, "values": [[1, "2"]]}]},
+    }
+    bad = mocker.Mock(raise_for_status=mocker.Mock())
+    bad.json.return_value = {"status": "error", "error": "query timeout"}
+    mocker.patch("requests.Session.post", side_effect=[good, bad])
+    conn = PromQLMetricsConnector(
+        endpoint="https://prom.example",
+        auth=TokenAuth("tok"),
+        cluster="c",
+        source=Source.NODE_METRICS,
+        templates={Source.NODE_METRICS: {"a": "{name}", "b": "{name}"}},
+    )
+    with pytest.raises(PartialCollectionError, match="'b' failed") as error:
+        conn.collect(_ctx(nodes=("n1",)))
+    assert len(error.value.observations) == 1
 
 
 def test_substitutes_name_cluster_and_nodes(mocker):

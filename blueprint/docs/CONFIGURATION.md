@@ -999,6 +999,14 @@ The bundled Loki templates are examples. If your labels are not `service_name`, 
 
 Custom templates may use `{job_id}` (the provider `run_id`, falling back to the execution context `id`) and any `{key}` supplied in `query_kwargs`. Literal `{` and `}` in LogQL label selectors must be doubled (`{{`, `}}`).
 
+Each configured query runs even when another fails. The collector report is
+`partial` with a reason when a template argument is missing or a query fails
+while another returns; the entries of the queries that returned are kept. If
+every attempted query fails, the first error propagates and collection fails.
+A query that reaches the page limit before the start of the window keeps the
+entries it read and reports `partial`; operational records and metrics show it
+as `truncated`.
+
 ### VictoriaLogs SYSLOG Or APPLOG
 
 Use VictoriaLogs to collect system or application logs with LogsQL. Authentication
@@ -1212,6 +1220,11 @@ Both `node_label` and `cluster_label` must match `^[a-zA-Z_][a-zA-Z0-9_]*$` (unq
 The bundled PromQL templates use the configured node and cluster labels. Returned
 series must retain the node label. If an aggregation drops the cluster label,
 the connector uses the queried cluster value for the observation.
+
+Each configured query runs even when another fails. A query whose API status
+is not `success`, or whose request fails, makes the collector report `partial`
+with a reason when another query returns, and the returned series are kept. If
+every attempted query fails, the first error propagates and collection fails.
 
 When one deployment receives execution contexts from several clusters, for
 example through [`[eca.kafka]`](#ecakafka) events that carry `data.cluster`, set

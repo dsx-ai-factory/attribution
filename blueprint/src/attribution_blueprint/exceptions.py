@@ -42,3 +42,7 @@ class PartialCollectionError(RuntimeError):
 
 
 __all__ = ["BlueprintComponentError", "MCAError", "RegistryError", "PartialCollectionError"]
+
+
+class TruncatedCollectionError(PartialCollectionError):
+    """A query stopped at a limit before reading its whole window; the entries read can still be ingested."""

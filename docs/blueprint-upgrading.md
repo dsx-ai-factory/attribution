@@ -52,3 +52,31 @@ evidence into a complete collection or prevent later queries from running.
 Missing template arguments, malformed response records, and rows with invalid
 `_time` or non-string `_msg` also report partial coverage. Blank response lines
 are ignored. When no valid entries remain, partial collection carries no observations.
+
+## Loki and PromQL partial collection reporting
+
+This change affects callers upgrading from versions where Loki and PromQL
+returned observations as complete when a query failed or a Loki query stopped at
+its page limit.
+
+### Direct connector callers
+
+`LokiConnector.collect()` and `PromQLMetricsConnector.collect()` now raise
+`PartialCollectionError` when one configured query fails while another
+returns, or when a template argument is missing, and keep the observations of
+the queries that returned. A PromQL response whose API status is not `success`
+counts as a failed query. `LokiConnector.collect()` raises
+`TruncatedCollectionError`, a subclass of `PartialCollectionError`, when a
+query reaches the page limit before the start of its window. Handle both as
+the VictoriaLogs section above shows. If every attempted query fails, the
+first error propagates, as before.
+
+`PrometheusClient.query_range()` gains `raise_on_status`. It defaults to
+`False`, which keeps the previous behavior of logging an API error status and
+returning no series.
+
+### Report consumers
+
+The Blueprint orchestrator records these collections as `partial` in
+`connector_reports`. Operational records and metrics show a page-limit stop as
+`truncated`, and a backend that cannot be reached as `unavailable`.

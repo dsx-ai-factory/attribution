@@ -7,6 +7,7 @@ from attribution_blueprint.connectors.auth import Auth
 from attribution_blueprint.connectors.logs import DEFAULT_TIME_INTERVAL, log_observation
 from attribution_blueprint.connectors.logs.envelope import extract_body_and_node as _extract_body_and_node
 from attribution_blueprint.connectors.logs.loki.templates import TEMPLATES
+from attribution_blueprint.exceptions import PartialCollectionError, TruncatedCollectionError
 from attribution_blueprint.telemetry import MeteredSession, QueryTruncation, record_paginated_query
 from attribution_blueprint.types import (
     ExecutionContext,
@@ -107,7 +108,11 @@ class LokiConnector:
         nodes = context.get("nodes") or []
 
         all_streams: list[dict] = []
-        for tmpl in self._templates:
+        issues: list[str] = []
+        first_error: Exception | None = None
+        answered = 0
+        truncated = False
+        for index, tmpl in enumerate(self._templates):
             try:
                 query = tmpl.format(
                     job_id=context_run_id(context),
@@ -115,16 +120,34 @@ class LokiConnector:
                 )
             except KeyError as e:
                 logger.warning(f"loki template missing kwarg {e}; skipping query")
+                issues.append(f"query {index} is missing {e}")
                 continue
 
             query = self._inject_node_filter(query, nodes)
-            all_streams.extend(self._query_paginated(query, start_ns, end_ns))
+            # One failed query leaves the others' evidence usable; the collection is then partial, not ok.
+            try:
+                streams, hit_limit = self._query_paginated(query, start_ns, end_ns)
+            except Exception as e:
+                logger.warning(f"loki query {index} failed: {type(e).__name__}")
+                issues.append(f"query {index} failed: {type(e).__name__}")
+                first_error = first_error or e
+                continue
+            answered += 1
+            truncated = truncated or hit_limit
+            all_streams.extend(streams)
 
-        if not all_streams:
-            return []
-
-        entries = self._entries(all_streams)
-        return [log_observation(source=self._source, entries=entries, context=context)]
+        if first_error is not None and answered == 0:
+            raise first_error
+        observations = (
+            [log_observation(source=self._source, entries=self._entries(all_streams), context=context)]
+            if all_streams
+            else []
+        )
+        if issues:
+            raise PartialCollectionError("; ".join(issues), observations)
+        if truncated:
+            raise TruncatedCollectionError(f"a query reached MAX_PAGES={MAX_PAGES}", observations)
+        return observations
 
     def _entries(self, streams: list[dict]) -> list[TimeseriesEntry]:
         # Multi-template runs and pagination can produce duplicate streams
@@ -176,7 +199,7 @@ class LokiConnector:
                 merged[key]["values"].append(entry)
         return list(merged.values())
 
-    def _query_paginated(self, query: str, start_ns: int, end_ns: int) -> list[dict]:
+    def _query_paginated(self, query: str, start_ns: int, end_ns: int) -> tuple[list[dict], bool]:
         """Walk Loki's query_range backward in time until the result is unsaturated.
 
         Loki returns entries newest-first and caps at `limit` per response, so a
@@ -186,6 +209,8 @@ class LokiConnector:
 
         POST keeps the LogQL out of the URL (Loki's GET path caps at ~8 KiB and
         a long `host_name=~"n1|n2|..."` regex for multi-node attempts blows past it).
+
+        Returns the streams, and whether MAX_PAGES stopped the walk before it read the whole window.
         """
         out: list[dict] = []
         cur_end = end_ns
@@ -218,7 +243,7 @@ class LokiConnector:
             )
             truncations.add(QueryTruncation.PAGE_LIMIT)
         record_paginated_query("loki", QUERY_PATH, entries=entries, pages=pages, truncations=truncations)
-        return out
+        return out, QueryTruncation.PAGE_LIMIT in truncations
 
     def _inject_node_filter(self, query: str, nodes: list[str]) -> str:
         """Inject `<node_label>=~"<n1|n2|...>"` into every top-level stream

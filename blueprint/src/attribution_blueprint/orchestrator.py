@@ -188,18 +188,24 @@ class AttributionOrchestrator:
         # strand a newly created handle. A duplicate may still do this work.
         connector_reports: list[ConnectorReport] = []
         batches: list[tuple[ConnectorReport, list[dict]]] = []
+        # Kept beside the reports, which stay unchanged, so reporting can tell an unreachable backend or a truncated
+        # query from other failures.
+        collection_errors: list[Exception | None] = []
         for collector in collectors:
             status, reason = "ok", ""
+            collection_errors.append(None)
             try:
                 collected = collector.collect(ctx)
             except PartialCollectionError as error:
                 collected = error.observations
                 status, reason = "partial", str(error)
+                collection_errors[-1] = error
                 logger.warning(f"collector {getattr(collector, 'source', '?')} incomplete for ctx {ctx['id']}: {error}")
             except Exception as e:
                 logger.warning(f"collector {getattr(collector, 'source', '?')} failed for ctx {ctx['id']}: {e}")
                 connector_reports.append(_connector_report(collector, "error", str(e), 0))
                 batches.append((connector_reports[-1], []))
+                collection_errors[-1] = e
                 continue
             connector_reports.append(_connector_report(collector, status, reason, len(collected)))
             batches.append((connector_reports[-1], collected))
@@ -254,8 +260,10 @@ class AttributionOrchestrator:
                 )
             )
 
-        for collector, report, ingestion in zip(collectors, connector_reports, ingestion_reports, strict=True):
-            attempt.evidence("metrics" if collector in self.metrics_connectors else "log", report, ingestion)
+        for collector, report, ingestion, error in zip(
+            collectors, connector_reports, ingestion_reports, collection_errors, strict=True
+        ):
+            attempt.evidence("metrics" if collector in self.metrics_connectors else "log", report, ingestion, error)
 
         # Get the verdict, then ALWAYS clean up via a finally so we don't
         # leave attributors behind on the service even when get_attribution

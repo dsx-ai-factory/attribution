@@ -57,6 +57,21 @@ operational records, so a dashboard and a log query agree:
   configuration's effective settings, without credentials. A new fingerprint
   marks a configuration change.
 
+## Evidence outcomes
+
+`attribution.source.collections` and the `evidence` records share one
+`result`, from best to worst: `ok`, `empty` (the source had nothing for the
+job, which is not a failure), `partial` (a query failed while another
+returned), `truncated` (a query stopped at a limit before reading its whole
+window), `rejected` (the Attribution Service accepted no entries), `not_sent`
+(no observation reached the Service), `unavailable` (the backend could not be
+reached, timed out, or returned an HTTP 5xx or 429 status) and
+`collection_failed` (any other collection error, such as a missing or
+unreadable local file, reason `missing_file` or `permission_denied`).
+
+Which sources are required is a property of the deployment, so it is set in
+the alert rules, not in Blueprint.
+
 ## Conventions
 
 ### Names and units
@@ -193,7 +208,6 @@ Records: `context_started`, `context_finished`, `heartbeat`.
 | `attribution.connector.query.truncations` | counter | `{query}` | `connector`, `operation`, `reason` | blueprint | existing | Paginated queries that may have left entries unread, by reason. |
 | `attribution.connector.query.series` | histogram | `{series}` | `connector`, `operation` | blueprint | existing | Series returned by each PromQL query. |
 | `attribution.source.collections` | counter | `{context}` | `source`, `framework`, `result`, `cluster` | blueprint | existing | Evidence collections per configured source, by result; each source belongs to one framework. |
-| `attribution.source.required_failures` | counter | `{context}` | `source`, `cluster` | blueprint | planned | Executions left unattributed because a required source failed. |
 | `attribution.evidence.ingest_failures` | counter | `{observation}` | `source`, `cluster` | blueprint | existing | Observations that failed to reach the Attribution Service. |
 
 Records: `evidence`.

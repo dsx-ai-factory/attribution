@@ -8,13 +8,14 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+import requests
 from nvidia_attribution_client import IngestSummaryV2, ObservationResponseV2
 
 from attribution_blueprint import cli, reporting
 from attribution_blueprint.build_info import installed_version
 from attribution_blueprint.connectors.attribution import AttributorConflictError
 from attribution_blueprint.connectors.outputs.kafka.connector import KafkaDeliveryUncertainError, KafkaOutputError
-from attribution_blueprint.exceptions import MCAError
+from attribution_blueprint.exceptions import MCAError, PartialCollectionError, TruncatedCollectionError
 from attribution_blueprint.mca import build_config
 from attribution_blueprint.operations import is_version, validate_record
 from attribution_blueprint.orchestrator import AttributionOrchestrator
@@ -315,7 +316,31 @@ def test_every_attempt_conflicting_fails_the_pass_with_session_conflict(tmp_path
     ("collector", "attribution", "status", "code"),
     [
         pytest.param(_collector(), _attribution(), "ok", None, id="ok"),
-        pytest.param(_collector(raises=OSError("down")), _attribution(), "collection_failed", None, id="raised"),
+        pytest.param(_collector(raises=OSError("down")), _attribution(), "collection_failed", "exception", id="raised"),
+        pytest.param(
+            _collector(raises=FileNotFoundError("gone")), _attribution(), "collection_failed", "missing_file", id="file"
+        ),
+        pytest.param(
+            _collector(raises=requests.ConnectionError("refused")),
+            _attribution(),
+            "unavailable",
+            "connection_failed",
+            id="unreachable",
+        ),
+        pytest.param(
+            _collector(raises=PartialCollectionError("one query failed", [_obs()])),
+            _attribution(),
+            "partial",
+            None,
+            id="partial",
+        ),
+        pytest.param(
+            _collector(raises=TruncatedCollectionError("page limit", [_obs()])),
+            _attribution(),
+            "truncated",
+            "truncated",
+            id="truncated",
+        ),
         pytest.param(_collector(returns=[]), _attribution(), "empty", "no_observations", id="no-observations"),
         pytest.param(
             _collector(), _attribution(accepted=0, dropped={"unknown node": 3}), "rejected", "entries_dropped"

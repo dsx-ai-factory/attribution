@@ -5,11 +5,13 @@ import json
 from datetime import datetime, timezone
 
 import pytest
+import requests
 from pytest_mock import MockerFixture
 
 from attribution_blueprint.connectors.auth import MTLSAuth, TokenAuth
 from attribution_blueprint.connectors.logs import HEALTH_CHECK_GRACE
 from attribution_blueprint.connectors.logs.loki import LokiConnector
+from attribution_blueprint.exceptions import PartialCollectionError, TruncatedCollectionError
 from attribution_blueprint.types import Source
 
 
@@ -465,3 +467,47 @@ def test_custom_node_label_filters_and_decodes(mocker):
     obs = conn.collect(_ctx())
     body = json.loads(obs[0]["body"])
     assert body[0]["resources"] == [{"kind": "node", "hostname": "n1"}]
+
+
+def _loki(mocker: MockerFixture, responses, templates) -> LokiConnector:
+    mocker.patch("requests.Session.post", side_effect=responses)
+    return LokiConnector(
+        endpoint="https://loki.example/",
+        auth=TokenAuth("tok"),
+        source=Source.SYSLOG,
+        query_kwargs={},
+        templates={Source.SYSLOG: templates},
+    )
+
+
+def _page(mocker: MockerFixture, values):
+    page = mocker.Mock(raise_for_status=mocker.Mock())
+    page.json.return_value = {"data": {"result": [{"stream": {"host_name": "node001"}, "values": values}]}}
+    return page
+
+
+def test_one_failed_query_makes_the_collection_partial_and_keeps_the_rest(mocker):
+    good = _page(mocker, [["1777636800000000000", "line"]])
+    conn = _loki(mocker, [good, requests.ConnectionError("refused")], ['{{job="a"}}', '{{job="b"}}'])
+    with pytest.raises(PartialCollectionError, match="query 1 failed") as error:
+        conn.collect(_ctx())
+    assert not isinstance(error.value, TruncatedCollectionError)
+    assert len(error.value.observations) == 1
+
+
+def test_every_query_failing_fails_the_collection(mocker):
+    conn = _loki(mocker, [requests.Timeout("slow"), requests.Timeout("slow")], ['{{job="a"}}', '{{job="b"}}'])
+    with pytest.raises(requests.Timeout):
+        conn.collect(_ctx())
+
+
+def test_a_query_stopped_at_the_page_limit_is_truncated(mocker, monkeypatch):
+    from attribution_blueprint.connectors.logs.loki import connector
+
+    monkeypatch.setattr(connector, "MAX_PAGES", 1)
+    full = _page(mocker, [["1777637000000000000", "a"], ["1777636900000000000", "b"]])
+    conn = _loki(mocker, [full], ['{{job="a"}}'])
+    conn._limit = 2
+    with pytest.raises(TruncatedCollectionError) as error:
+        conn.collect(_ctx())
+    assert len(error.value.observations) == 1

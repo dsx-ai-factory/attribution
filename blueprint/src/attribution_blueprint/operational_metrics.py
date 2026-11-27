@@ -282,10 +282,12 @@ class AttemptMetrics:
         self._stage = stage
 
     @_contained
-    def evidence(self, framework: str, report: ConnectorReport, ingestion: IngestionReport) -> None:
+    def evidence(
+        self, framework: str, report: ConnectorReport, ingestion: IngestionReport, error: BaseException | None = None
+    ) -> None:
         source = str(report.get("source", "")).lower()
         labels = {"source": source if is_label(source) else "unknown", "framework": framework, **self._cluster}
-        _collections.add(1, {**labels, "result": evidence_status(report, ingestion)})
+        _collections.add(1, {**labels, "result": evidence_status(report, ingestion, error)})
         if ingestion["failed"]:
             _ingest_failures.add(ingestion["failed"], {"source": labels["source"], **self._cluster})
 
@@ -347,7 +349,9 @@ class _NoAttemptMetrics:
     def stage(self, stage: Stage) -> None:
         pass
 
-    def evidence(self, framework: str, report: ConnectorReport, ingestion: IngestionReport) -> None:
+    def evidence(
+        self, framework: str, report: ConnectorReport, ingestion: IngestionReport, error: BaseException | None = None
+    ) -> None:
         pass
 
     def delivered(self, sink: object, error: BaseException | None = None) -> None:
