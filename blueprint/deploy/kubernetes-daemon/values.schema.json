@@ -34,6 +34,14 @@
         }
       }
     },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
     "storage": {
       "type": "object",
       "required": ["sqlite"],

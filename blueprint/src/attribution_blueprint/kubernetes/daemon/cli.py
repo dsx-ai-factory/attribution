@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import argparse
+import os
 import signal
 
 from loguru import logger
 
+from attribution_blueprint import telemetry
+from attribution_blueprint.kubernetes.daemon.metrics import DaemonMetrics
 from attribution_blueprint.kubernetes.daemon.resolvers import KubernetesOwnershipResolver
 from attribution_blueprint.kubernetes.daemon.runtime import KubernetesDaemon
 from attribution_blueprint.kubernetes.daemon.server import serve_api
@@ -66,6 +69,10 @@ def main() -> None:
     parser = _parser()
     args = parser.parse_args()
     _validate_watch_configuration(parser, args)
+    try:
+        export = telemetry.enable_metrics_from_env(os.environ)
+    except (ValueError, RuntimeError) as error:
+        parser.error(str(error))
     configuration = client.Configuration()
     if args.kubeconfig or args.context:
         config.load_kube_config(
@@ -172,6 +179,7 @@ def main() -> None:
         cluster_id=args.cluster_id,
         watch_sources=tuple(watch_sources),
     )
+    DaemonMetrics(daemon.health, placement_store, args.cluster_id, args.namespace).register()
     api_server = serve_api(
         daemon.health,
         placement_store,
@@ -184,6 +192,7 @@ def main() -> None:
         logger.info("stopping KubernetesDaemon")
         daemon.stop()
         api_server.shutdown()
+        export.shutdown()
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)

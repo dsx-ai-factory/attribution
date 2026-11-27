@@ -34,6 +34,13 @@ storage:
       - ReadWriteOnce
     storageClassName: ""
 
+# Scrape endpoint for readiness, disabled watches and unrecovered history gaps.
+metrics:
+  enabled: false
+  port: 9464
+  # Annotations your scraper uses to discover the endpoint, if any.
+  podAnnotations: {}
+
 nodeSelector: {}
 tolerations: []
 

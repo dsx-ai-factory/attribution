@@ -610,7 +610,6 @@ _ADDED_BLUEPRINT = (
         (CLUSTER,),
         Area.AVAILABILITY,
         "1 while the Kubernetes daemon is ready.",
-        Status.PLANNED,
         max_series=1,
     ),
     _added(
@@ -620,7 +619,6 @@ _ADDED_BLUEPRINT = (
         (CLUSTER,),
         Area.AVAILABILITY,
         "Watches the Kubernetes daemon has disabled.",
-        Status.PLANNED,
         max_series=1,
     ),
     _added(
@@ -630,7 +628,6 @@ _ADDED_BLUEPRINT = (
         (CLUSTER,),
         Area.RECOVERY,
         "History gaps the Kubernetes daemon has detected and not yet recovered.",
-        Status.PLANNED,
         max_series=1,
     ),
 )

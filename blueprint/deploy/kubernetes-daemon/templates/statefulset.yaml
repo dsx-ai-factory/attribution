@@ -18,6 +18,10 @@ spec:
       labels:
         app.kubernetes.io/name: kubernetes-daemon
         app.kubernetes.io/instance: {{ .Release.Name }}
+{{- with .Values.metrics.podAnnotations }}
+      annotations:
+{{ toYaml . | indent 8 }}
+{{- end }}
     spec:
       serviceAccountName: {{ .Release.Name }}-kubernetes-daemon
       terminationGracePeriodSeconds: 30
@@ -76,9 +80,18 @@ spec:
             - --enable-kai
             - --kai-pod-group-version={{ .Values.integrations.kai.podGroupVersion }}
 {{- end }}
+{{- if .Values.metrics.enabled }}
+          env:
+            - name: ATTRIBUTION_METRICS_ADDR
+              value: "0.0.0.0:{{ .Values.metrics.port }}"
+{{- end }}
           ports:
             - name: health
               containerPort: 8080
+{{- if .Values.metrics.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+{{- end }}
           readinessProbe:
             httpGet:
               path: /readyz

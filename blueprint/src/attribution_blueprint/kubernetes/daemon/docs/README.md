@@ -178,6 +178,23 @@ resource `kind`, accepts an optional `name`, and returns matching retained
 controller histories with resource snapshots, Pod placements, and watch
 coverage. Each history item exposes snapshots under the `snapshots` key.
 
+### Metrics
+
+Set `metrics.enabled=true` in the chart, or `ATTRIBUTION_METRICS_ADDR` when you
+run the daemon yourself, to serve a Prometheus scrape endpoint on port 9464.
+`ATTRIBUTION_METRICS_OTLP_ENDPOINT` pushes the same metrics to an OTLP/HTTP
+receiver instead or as well. The image includes the `metrics` extra. Each
+gauge carries the `cluster` label from `--cluster-id`:
+
+| Metric | Meaning |
+| --- | --- |
+| `attribution.daemon.ready` | 1 while `/readyz` would report ready, otherwise 0. |
+| `attribution.daemon.watches.disabled` | Optional watches the daemon has disabled, such as for a missing API. |
+| `attribution.daemon.coverage.gaps` | History gaps detected and not yet recovered. Left out of a scrape when the store cannot be read. |
+
+Set `metrics.podAnnotations` to the annotations your scraper uses to discover
+the endpoint.
+
 ## Troubleshooting
 
 **The daemon is not ready**
