@@ -77,6 +77,13 @@ Run `./up.sh` again after you change the expectations.
 - **Retention:** Prometheus keeps 15 days of metrics, Loki 15 days of
   records and Tempo 3 days of traces. The rules read gauges over 7 days, so keep at least that.
 
+## Running without Docker
+
+Run the same programs with the same files, replacing the container hostnames
+with your hosts. Start the collector with `TZ=UTC`: it formats `collected_at`
+in its local time and marks it as UTC, so any other zone shifts every
+collection time.
+
 ## Failure behavior
 
 - Monitoring never blocks attribution. Blueprint waits at most five seconds

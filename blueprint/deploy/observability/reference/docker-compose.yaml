@@ -14,6 +14,8 @@ services:
       - ./otelcol.yaml:/etc/otelcol/otelcol.yaml:ro
       - ${ATTRIBUTION_RECORDS_DIR:-./records}:/var/log/attribution:ro
     environment:
+      # collected_at is formatted in the collector's local time with a "Z" suffix, so the collector must run in UTC.
+      TZ: UTC
       ATTRIBUTION_INSTALLATION: ${ATTRIBUTION_INSTALLATION:-example-slurm}
       ATTRIBUTION_SERVICE_TARGET: ${ATTRIBUTION_SERVICE_TARGET:-host.docker.internal:8000}
       ATTRIBUTION_DAEMON_TARGET: ${ATTRIBUTION_DAEMON_TARGET:-host.docker.internal:9464}

@@ -49,6 +49,11 @@ def test_compose_mounts_existing_files_pins_images_and_listens_on_localhost_only
                 assert (REFERENCE / source).exists(), (name, source)
 
 
+def test_the_collector_runs_in_utc_so_collected_at_is_utc():
+    assert _load("docker-compose.yaml")["services"]["collector"]["environment"]["TZ"] == "UTC"
+    assert "TZ=UTC" in (REFERENCE / "otelcol.yaml").read_text()
+
+
 def test_rule_files_mounted_are_those_the_renderer_writes():
     prometheus = _load("prometheus.yml")
     assert prometheus["rule_files"] == [f"/etc/prometheus/rules/{monitoring_cli.PROMETHEUS_RULES}"]

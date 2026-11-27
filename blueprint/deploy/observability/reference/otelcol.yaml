@@ -54,7 +54,8 @@ processors:
   resource/records:
     attributes:
       - {key: service.name, value: attribution-records, action: upsert}
-  # The collector, not the producer, says when it received a record.
+  # The collector, not the producer, says when it received a record. FormatTime uses the collector's local time and
+  # the format writes a "Z", so run the collector with TZ=UTC, as docker-compose.yaml does.
   transform/collected_at:
     log_statements:
       - context: log
