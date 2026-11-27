@@ -54,7 +54,12 @@ def test_metric_panels_read_only_catalog_metrics_and_rule_series():
     known = _prometheus_names() | _recorded() | {"ALERTS", "up"}
     for title, expr in _queries(loki=False):
         unquoted = re.sub(r'"[^"]*"', '""', expr)
-        names = set(re.findall(r"\b(?:attribution[_:][a-z_:]+|ALERTS|up)\b(?=\{|\[|\)|\s|$)", unquoted))
+        names = set(
+            re.findall(
+                r"\b(?:attribution[_:][a-z_:]+|nvidia_attribution_service_[a-z_]+|ALERTS|up)\b(?=\{|\[|\)|\s|$)",
+                unquoted,
+            )
+        )
         names |= set(re.findall(r'__name__=~"([a-z_:]+)', expr))
         assert names, title
         assert names <= known, (title, names - known)

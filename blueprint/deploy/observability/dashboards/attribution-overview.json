@@ -165,6 +165,34 @@
     },
     {
       "id": 5,
+      "type": "stat",
+      "title": "Attribution Service readiness",
+      "description": "1 when the Service's rules are loaded, its startup finished and its cleanup task runs. Its /readyz names a failing check.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (installation) (nvidia_attribution_service_ready{installation=~\"$installation\"})",
+          "legendFormat": "{{installation}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 6,
       "type": "table",
       "title": "Running versions",
       "description": "",
@@ -173,8 +201,8 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 16,
+        "x": 0,
+        "y": 24,
         "w": 12,
         "h": 8
       },
@@ -194,7 +222,7 @@
       "options": {}
     },
     {
-      "id": 6,
+      "id": 7,
       "type": "timeseries",
       "title": "Time since the last finished execution",
       "description": "Advances only when an execution finishes. A heartbeat does not reset it.",
@@ -203,7 +231,7 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 24,
         "w": 12,
         "h": 8
@@ -224,7 +252,7 @@
       "options": {}
     },
     {
-      "id": 7,
+      "id": 8,
       "type": "timeseries",
       "title": "Delay from job end to result (95th percentile)",
       "description": "",
@@ -233,8 +261,8 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 24,
+        "x": 0,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -254,7 +282,7 @@
       "options": {}
     },
     {
-      "id": 8,
+      "id": 9,
       "type": "timeseries",
       "title": "Output failures by destination",
       "description": "",
@@ -263,7 +291,7 @@
         "uid": "${loki}"
       },
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 32,
         "w": 12,
         "h": 8

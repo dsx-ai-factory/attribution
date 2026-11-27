@@ -17,6 +17,7 @@ hosted service to report.
 | Blueprint metrics | Prometheus scrape endpoint at `ATTRIBUTION_METRICS_ADDR` (requires the `metrics` extra) | The endpoint exists only while the process runs. A short run can end before a scrape; refer to [Short runs](#short-runs). |
 | Blueprint metrics, pushed | OTLP/HTTP to `ATTRIBUTION_METRICS_OTLP_ENDPOINT` (requires the `metrics` extra) | Pushed periodically and once more at exit, so short runs report. |
 | Kubernetes daemon metrics | The same settings as Blueprint metrics; `metrics.enabled` in its chart | Readiness, disabled watches and unrecovered history gaps. |
+| Attribution Service readiness | A `probe` record at the start of each pass with `[reporting]` set, and `/readyz` and `nvidia_attribution_service_ready` on the Service | Blueprint asks the Service's `/readyz` (or `/v2/healthz` on an older Service) for at most five seconds and records `ok`, `failed` with reason `unhealthy`, or `unreachable`; the pass runs either way. |
 | Attribution Service metrics | `/metrics` on the Service | Always on. |
 | Operational records | JSON lines to standard error or `[reporting] log_file` | Collected by your log collector. Refer to [Operational Status Records](operational_status.md). |
 | Attribution Service logs | Standard output, or OTLP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set | |
@@ -279,6 +280,9 @@ are exported today; `planned` metrics are being added.
 | --- | --- | --- | --- | --- | --- | --- |
 | `http_requests_total` | counter | `{request}` | `handler`, `method`, `status` | attribution_service | existing | HTTP requests by handler, method and status class (instrumentation library default). |
 | `http_request_duration_seconds` | histogram | `s` | `handler`, `method` | attribution_service | existing | HTTP request latency by handler and method (instrumentation library default). |
+| `nvidia_attribution_service_ready` | gauge | `1` | none | attribution_service | existing | 1 while every readiness check passes, otherwise 0; /readyz answers the same. |
+| `nvidia_attribution_service_readiness_check` | gauge | `1` | `check` | attribution_service | existing | 1 while one readiness check passes, otherwise 0. |
+| `nvidia_attribution_service_pending_cleanups` | gauge | `{attributor}` | none | attribution_service | existing | Attributors whose resources wait to be released after a failed cleanup. |
 | `attribution.reporting.dropped` | counter | `{record}` | none | blueprint | existing | Operational records that could not be written. |
 | `attribution.daemon.ready` | gauge | `1` | `cluster` | blueprint | existing | 1 while the Kubernetes daemon is ready. |
 | `attribution.daemon.watches.disabled` | gauge | `{watch}` | `cluster` | blueprint | existing | Watches the Kubernetes daemon has disabled. |
@@ -309,6 +313,7 @@ Records: `context_started`, `context_finished`, `heartbeat`.
 
 | Metric | Type | Unit | Labels | Component | Status | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
+| `nvidia_attribution_service_attributors` | gauge | `{attributor}` | none | attribution_service | existing | Attributors the Service holds. |
 | `attribution.contexts.pending` | gauge | `{context}` | `installation`, `path`, `config` | blueprint | existing | Executions discovered by the running pass and not yet finished. |
 
 ### Evidence

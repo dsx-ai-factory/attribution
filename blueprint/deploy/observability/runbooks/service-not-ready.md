@@ -1,0 +1,76 @@
+# Alert: AttributionServiceNotReady
+
+**Severity: page**
+
+Source: Prometheus metrics (`nvidia_attribution_service_ready`, scraped from the Attribution Service).
+
+## What the alert means
+
+The Attribution Service answers, but cannot attribute: at least one of its
+readiness checks fails. Passes that reach it then fail to get verdicts, while
+`/v2/healthz` still answers `200`.
+
+| Check | Fails when |
+| --- | --- |
+| `rules` | No attribution rules are loaded. |
+| `startup` | Startup has not validated the event storage configuration, or shutdown has begun. |
+| `cleanup` | The task that removes expired attributors stopped, so attributors and their storage accumulate. |
+
+What the alert does not mean:
+
+- It does not mean that the Service is unreachable; that is
+  [component-down](component-down.md).
+- A short `startup` failure during a deployment or restart is expected; the
+  tier wait keeps it from paging.
+
+## Parameters
+
+| Parameter | Value |
+| --- | --- |
+| Source | Prometheus |
+| Expression | `max by (installation) (nvidia_attribution_service_ready) == 0`, scoped to the installation's tier. |
+| Window | Instant. |
+| Evaluation interval (tier) | The installation's tier interval. |
+| Pending (`for`) | The installation's tier wait. |
+| Labels | `severity="page"`, `installation`, `owner`, `tier`. |
+| Deduplication key | `attribution:<installation>:service-not-ready` |
+| Expectation fields | `components` (include `attribution_service`), `tier`. The scrape must add the `installation` label, as the reference collector does. |
+
+## Steps
+
+1. Ask the Service which check fails:
+
+   ```bash
+   curl -sS "$ATTRIBUTION_SERVICE_URL/readyz"
+   ```
+
+   The same is in Prometheus:
+
+   ```promql
+   nvidia_attribution_service_readiness_check{installation="<installation>"} == 0
+   ```
+
+2. Follow the failing check:
+   - `rules`: read the Service's startup log for rule loading errors. A rules
+     path or package that is missing from the deployment is the usual cause.
+   - `startup`: if the Service is starting or stopping, wait for the tier
+     wait. Otherwise read its log for event storage errors, such as an invalid
+     `ATTRIBUTOR_DUCKDB_*` setting.
+   - `cleanup`: read the log for the cleanup task's exception. Check
+     `nvidia_attribution_service_attributors` and
+     `nvidia_attribution_service_pending_cleanups`; growth means storage is
+     not being released.
+3. Restart the Service after you have collected its log. Restarting drops
+   attributors in progress; the passes that used them fail and report it.
+4. Escalate to the Service's owner when the check fails again after a
+   restart.
+
+## Confirm recovery
+
+`/readyz` answers `200` and `nvidia_attribution_service_ready` is `1`.
+
+## Maintenance and retired installations
+
+During the installation's maintenance window, the rule leaves it out and
+`AttributionMaintenance` inhibits its other alerts. A retired installation
+never alerts.

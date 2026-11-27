@@ -235,6 +235,17 @@ class RuleRenderer:
             static={"tier": tier_name},
         )
         yield self._alert(
+            "AttributionServiceNotReady",
+            f'(max by (installation) ({{__name__=~"nvidia_attribution_service_ready(_ratio)?"}}) == 0) * {scope} {quiet}',
+            tier,
+            _PAGE,
+            "The Attribution Service of {{ $labels.installation }} answers but cannot attribute; its /readyz names"
+            " the failing check.",
+            "service-not-ready",
+            ("installation",),
+            static={"tier": tier_name},
+        )
+        yield self._alert(
             "AttributionDaemonNotReady",
             f'(max by (installation, cluster) ({{__name__=~"attribution_daemon_ready(_ratio)?"}}) == 0) * {scope} {quiet}',
             tier,

@@ -29,6 +29,7 @@ from attribution_blueprint.operational_metrics import PassMetrics, PassObservers
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.readback import ReadBack, read_records
 from attribution_blueprint.reporting import PassScope, RecordLogs, ReportingSettings, report_skipped, start_pass
+from attribution_blueprint.service_probe import probe_service
 from attribution_blueprint.tracing import start_pass_tracing
 
 # The four keys that mark an ECA component as one of the "runtime-selectable"
@@ -331,9 +332,13 @@ def _run_config(
     outputs = list(zip(config.outputs, config.output_names, strict=False))
     fingerprint = config_fingerprint(merged)
     tracing = start_pass_tracing(scope, config.reporting)
+    records = start_pass(config.reporting, logs or RecordLogs(), scope, outputs, producer_id, fingerprint)
+    service_url = getattr(config.attribution, "service_url", None)
+    if config.reporting is not None and isinstance(service_url, str) and not scope.not_configured:
+        records.service_probed(probe_service(service_url))
     reporter = PassObservers(
         (
-            start_pass(config.reporting, logs or RecordLogs(), scope, outputs, producer_id, fingerprint),
+            records,
             start_pass_metrics(scope, config.reporting, outputs, fingerprint),
             *(() if tracing is None else (tracing,)),
         )

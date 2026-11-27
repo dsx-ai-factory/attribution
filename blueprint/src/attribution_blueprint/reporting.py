@@ -41,6 +41,7 @@ from attribution_blueprint.operations import (
     Operation,
     Reason,
     ReasonCode,
+    SignalSource,
     Stage,
     is_identifier,
     is_label,
@@ -362,6 +363,31 @@ class PassReporter:
         """Report a configuration that never ran because an earlier one failed."""
         self._finish("skipped", reason=safe_reason(ReasonCode.EARLIER_CONFIG_FAILED), summaries=False)
 
+    @_contained
+    def service_probed(self, result: Any) -> None:
+        """Report what a readiness probe of the Attribution Service found, as a probe record of that component."""
+        fields: dict[str, Any] = {"duration_ms": result.duration_ms}
+        if result.reason is not None:
+            fields["reason"] = result.reason
+        identity = {
+            key: self._common[key] for key in ("installation_id", "environment", "producer_id") if key in self._common
+        }
+        with self._lock:
+            try:
+                record = new_record(
+                    Kind.PROBE,
+                    component=Component.ATTRIBUTION_SERVICE,
+                    status=result.status,
+                    source=SignalSource.PROBE,
+                    path=self._common.get("path"),
+                    **identity,
+                    **fields,
+                )
+            except InvalidRecordError as error:
+                self._log.drop(error)
+            else:
+                self._log.write(record)
+
     # --- shared by attempts ------------------------------------------------
 
     def destination(self, sink: object) -> str:
@@ -606,6 +632,9 @@ class NoReporting:
         pass
 
     def skipped(self) -> None:
+        pass
+
+    def service_probed(self, result: Any) -> None:
         pass
 
 

@@ -418,6 +418,45 @@ _EXISTING_SERVICE = (
 )
 
 # Each configuration runs on one path of one installation, so pass labels add one series per configuration.
+_SERVICE_READINESS = (
+    Metric(
+        "nvidia_attribution_service_ready",
+        Instrument.GAUGE,
+        "1",
+        (),
+        Area.AVAILABILITY,
+        "attribution_service",
+        "1 while every readiness check passes, otherwise 0; /readyz answers the same.",
+    ),
+    Metric(
+        "nvidia_attribution_service_readiness_check",
+        Instrument.GAUGE,
+        "1",
+        (_fixed("check", "rules", "startup", "cleanup"),),
+        Area.AVAILABILITY,
+        "attribution_service",
+        "1 while one readiness check passes, otherwise 0.",
+    ),
+    Metric(
+        "nvidia_attribution_service_attributors",
+        Instrument.GAUGE,
+        "{attributor}",
+        (),
+        Area.BACKLOG,
+        "attribution_service",
+        "Attributors the Service holds.",
+    ),
+    Metric(
+        "nvidia_attribution_service_pending_cleanups",
+        Instrument.GAUGE,
+        "{attributor}",
+        (),
+        Area.AVAILABILITY,
+        "attribution_service",
+        "Attributors whose resources wait to be released after a failed cleanup.",
+    ),
+)
+
 _PASS = (INSTALLATION, PATH, CONFIG)
 
 
@@ -642,7 +681,13 @@ _ADDED_BLUEPRINT = (
     ),
 )
 
-CATALOG: tuple[Metric, ...] = (*_EXISTING_BLUEPRINT, *_EXISTING_KAFKA, *_EXISTING_SERVICE, *_ADDED_BLUEPRINT)
+CATALOG: tuple[Metric, ...] = (
+    *_EXISTING_BLUEPRINT,
+    *_EXISTING_KAFKA,
+    *_EXISTING_SERVICE,
+    *_SERVICE_READINESS,
+    *_ADDED_BLUEPRINT,
+)
 
 # Operational records that serve each area beside the metrics; see operational_status.md.
 RECORDS_BY_AREA: dict[Area, tuple[str, ...]] = {

@@ -149,6 +149,13 @@ def _overview() -> Dashboard:
                 description="1 when the collector reaches the component. A reachable Service does not prove that attribution progresses.",
             ),
             Panel(
+                "Attribution Service readiness",
+                "stat",
+                [(f"max by (installation) (nvidia_attribution_service_ready{{{_CHECK}}})", "{{installation}}")],
+                description="1 when the Service's rules are loaded, its startup finished and its cleanup task runs. "
+                "Its /readyz names a failing check.",
+            ),
+            Panel(
                 "Running versions",
                 "table",
                 [(f"attribution:running_version{{{_CHECK}}}", "{{installation}} {{component}} {{version}}")],
