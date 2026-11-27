@@ -1270,6 +1270,8 @@ reports an error for that context instead of querying another cluster.
 
 Connector metrics use the OpenTelemetry metrics API. They are off by default.
 The API does nothing unless you configure an OpenTelemetry SDK.
+Refer to [Observability Signals](observability.md) for every metric, its
+labels and the series budget.
 
 | Metric | Unit | Meaning |
 | --- | --- | --- |

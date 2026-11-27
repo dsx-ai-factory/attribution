@@ -1,0 +1,222 @@
+# Observability Signals
+
+This page lists the operational signals that Blueprint and the Attribution
+Service export, the conventions that new signals follow, and the vocabulary
+that the supplied dashboards and alert rules use. The catalog in
+`attribution_blueprint.operations.catalog` holds the same list; tests check it
+against the code, so this page and the code cannot drift apart unnoticed.
+
+Signals report facts. Your monitoring stack collects them, and the supplied
+dashboards and rules turn them into health. Blueprint does not depend on a
+hosted service to report.
+
+## How signals leave a process
+
+| Signal | Path | Notes |
+| --- | --- | --- |
+| Blueprint metrics | Prometheus scrape endpoint at `ATTRIBUTION_METRICS_ADDR` (requires the `metrics` extra) | The endpoint exists only while the process runs. A short run can end before a scrape; refer to [Short runs](#short-runs). |
+| Attribution Service metrics | `/metrics` on the Service | Always on. |
+| Operational records | JSON lines to standard error or `[reporting] log_file` | Collected by your log collector. Refer to [Operational Status Records](operational_status.md). |
+| Attribution Service logs | Standard output, or OTLP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set | |
+
+### Short runs
+
+A run that ends before the next scrape leaves no metrics behind. Until a push
+path exists, rely on the `pass_finished` record for the outcome of each short
+run. A run killed with `SIGKILL` leaves a `pass_started` record without a
+`pass_finished` record, which the rules show as unfinished.
+
+## Conventions
+
+### Names and units
+
+- Blueprint metric names start with `attribution.`. An exporter for Prometheus
+  replaces dots with underscores, adds `_total` to counters, and adds the unit,
+  such as `_seconds` or `_bytes`.
+- Units follow the Unified Code for Units of Measure: `s` for durations, `By`
+  for bytes, `1` for a value that is always 1. A count uses an annotation such
+  as `{request}`.
+- A time of day is a gauge of Unix seconds whose name ends in `.timestamp`.
+- An information metric, such as `attribution.build.info`, is a gauge that is
+  always 1 and carries its facts as labels.
+- A metric shared with another NVIDIA Attribution component uses the same
+  label names and outcome values as that component, so one dashboard reads
+  both.
+
+### Labels
+
+Every label has a fixed or small value set. The catalog records the most
+values each label can take in one process.
+
+- Never label a metric with an execution, job, attempt, run, pass or record
+  identifier, a URL or endpoint, a host, node or Pod name, a user, or an
+  exception message. These belong in operational records and logs.
+- `error.type` holds an HTTP status code or an exception class name, never a
+  message.
+- `installation`, `path` and `config` come from the `[reporting]` settings and
+  the configuration name. Each configuration runs on one path.
+- `cluster` is the cluster whose executions are attributed. Name the cluster
+  that hosts a component, and the deployment environment, as labels that your
+  collector adds to every series, such as `runtime_cluster` and
+  `environment`, rather than in Blueprint configuration.
+
+### Series budget
+
+One scrape of one Blueprint process returns at most 10,000 samples, the
+default sample limit of a Prometheus scrape job. A histogram series counts one
+sample per bucket boundary, plus the `+Inf` bucket, a sum and a count. A test
+fails when the catalog exceeds the budget.
+
+## Health and progress
+
+The supplied rules assess each check as one health state:
+`healthy`, `failed`, `unknown`, `not_reporting`, `not_configured` or
+`not_applicable`. Refer to [Health](operational_status.md#health) for the
+rules.
+
+Progress labels appear beside the health state. They describe progress, not
+health, and never replace a failure:
+
+| Label | Meaning |
+| --- | --- |
+| `idle` | The latest pass found no work. |
+| `stalled` | Work is known to be pending, and progress has not advanced for longer than the configured threshold. A heartbeat is not progress. |
+| `catching_up` | Processing advances, but the discovery watermark lags behind its deadline. |
+| `current` | The discovery watermark is within its deadline. |
+| `recovering` | Processing resumed after a failure, and pending work or unresolved failures remain. |
+
+## Alert rules
+
+The supplied alert rules follow these rules:
+
+- Evaluate windows on the time a signal was observed or ingested, not on the
+  start time of a job, so a long job cannot make an alert flap.
+- Give every alert a stable deduplication key built from the check and its
+  scope, such as the installation and cluster. Changing routing must not change
+  the key.
+- Size each window, interval and number of consecutive failing checks by the
+  maturity tier of the installation, and allow an override per installation.
+- Do not page for an installation in planned maintenance, an idle installation
+  that is expected to be idle, a retired installation, or a test job that
+  injects errors on purpose.
+- Aim for at most three false pages in 24 hours per installation.
+- Link every alert to a runbook that states what the alert means, its
+  parameters (source, window, threshold, interval, pending period, no-data
+  behavior and deduplication key), the checks to run in order, and how
+  maintenance affects it.
+
+## Catalog
+
+Each table lists the metrics that serve one coverage area. `existing` metrics
+are exported today; `planned` metrics are being added.
+
+### Availability
+
+| Metric | Type | Unit | Labels | Component | Status | Meaning |
+| --- | --- | --- | --- | --- | --- | --- |
+| `http_requests_total` | counter | `{request}` | `handler`, `method`, `status` | attribution_service | existing | HTTP requests by handler, method and status class (instrumentation library default). |
+| `http_request_duration_seconds` | histogram | `s` | `handler`, `method` | attribution_service | existing | HTTP request latency by handler and method (instrumentation library default). |
+| `attribution.reporting.dropped` | counter | `{record}` | `installation` | blueprint | planned | Operational records that could not be written. |
+| `attribution.daemon.ready` | gauge | `1` | `cluster` | blueprint | planned | 1 while the Kubernetes daemon is ready. |
+| `attribution.daemon.watches.disabled` | gauge | `{watch}` | `cluster` | blueprint | planned | Watches the Kubernetes daemon has disabled. |
+
+Records: `probe`.
+
+### Execution
+
+| Metric | Type | Unit | Labels | Component | Status | Meaning |
+| --- | --- | --- | --- | --- | --- | --- |
+| `attribution.passes` | counter | `{pass}` | `installation`, `path`, `config`, `status`, `reason` | blueprint | planned | Passes that finished, by outcome and reason. |
+| `attribution.pass.duration` | histogram | `s` | `installation`, `path`, `config`, `status` | blueprint | planned | Time from a pass's start to its end. |
+
+Records: `pass_started`, `pass_finished`.
+
+### Progress
+
+| Metric | Type | Unit | Labels | Component | Status | Meaning |
+| --- | --- | --- | --- | --- | --- | --- |
+| `attribution.last_progress.timestamp` | gauge | `s` | `installation`, `path`, `config` | blueprint | planned | Unix time an execution last finished; a heartbeat never advances it. |
+| `attribution.contexts` | counter | `{context}` | `installation`, `outcome`, `cluster` | blueprint | planned | Executions that finished, by outcome. |
+| `attribution.context.duration` | histogram | `s` | `outcome`, `cluster` | blueprint | planned | Time spent on each execution. |
+| `attribution.stage.duration` | histogram | `s` | `stage` | blueprint | planned | Time spent in each stage of an execution or pass. |
+
+Records: `context_started`, `context_finished`, `heartbeat`.
+
+### Backlog
+
+| Metric | Type | Unit | Labels | Component | Status | Meaning |
+| --- | --- | --- | --- | --- | --- | --- |
+| `attribution.contexts.pending` | gauge | `{context}` | `installation`, `path`, `config` | blueprint | planned | Executions discovered by the running pass and not yet finished. |
+
+### Evidence
+
+| Metric | Type | Unit | Labels | Component | Status | Meaning |
+| --- | --- | --- | --- | --- | --- | --- |
+| `attribution.connector.requests` | counter | `{request}` | `connector`, `operation` | blueprint | existing | Connector requests started. |
+| `attribution.connector.successes` | counter | `{request}` | `connector`, `operation` | blueprint | existing | Connector requests that succeeded. |
+| `attribution.connector.errors` | counter | `{request}` | `connector`, `operation`, `error.type` | blueprint | existing | Connector requests that failed, by HTTP status or exception class. |
+| `attribution.connector.response.size` | counter | `By` | `connector`, `operation` | blueprint | existing | Decoded response bytes received. |
+| `attribution.connector.request.duration` | histogram | `s` | `connector`, `operation`, `error.type` | blueprint | existing | Time spent on each connector request; failed requests carry error.type. |
+| `attribution.connector.query.entries` | histogram | `{entry}` | `connector`, `operation` | blueprint | existing | Log entries returned by each paginated query, across all of its pages. |
+| `attribution.connector.query.pages` | histogram | `{page}` | `connector`, `operation` | blueprint | existing | Pages fetched by each paginated query. |
+| `attribution.connector.query.truncations` | counter | `{query}` | `connector`, `operation`, `reason` | blueprint | existing | Paginated queries that may have left entries unread, by reason. |
+| `attribution.connector.query.series` | histogram | `{series}` | `connector`, `operation` | blueprint | existing | Series returned by each PromQL query. |
+| `attribution.source.collections` | counter | `{context}` | `source`, `connector`, `result`, `cluster` | blueprint | planned | Evidence collections per source and dependency, by result. |
+| `attribution.source.required_failures` | counter | `{context}` | `source`, `cluster` | blueprint | planned | Executions left unattributed because a required source failed. |
+| `attribution.evidence.ingest_failures` | counter | `{observation}` | `source`, `cluster` | blueprint | planned | Observations that failed to reach the Attribution Service. |
+
+Records: `evidence`.
+
+### Delivery
+
+| Metric | Type | Unit | Labels | Component | Status | Meaning |
+| --- | --- | --- | --- | --- | --- | --- |
+| `attribution.output.writes` | counter | `{write}` | `output`, `result` | blueprint | planned | Writes to each output, by result; flush_failed counts failures when an output is closed. |
+| `attribution.output.write.duration` | histogram | `s` | `output`, `result` | blueprint | planned | Time spent on each output write. |
+
+Records: `delivery`.
+
+### Freshness
+
+| Metric | Type | Unit | Labels | Component | Status | Meaning |
+| --- | --- | --- | --- | --- | --- | --- |
+| `attribution.pass.last_finished.timestamp` | gauge | `s` | `installation`, `path`, `config`, `status` | blueprint | planned | Unix time each configuration last finished a pass with this outcome. |
+| `attribution.latency` | histogram | `s` | `cluster` | blueprint | planned | Time from a job's end to its result being written. |
+| `attribution.latency.skew` | counter | `{context}` | `cluster` | blueprint | planned | Jobs whose end time is later than their attribution time, so no latency was recorded. |
+
+Records: `pass_finished`.
+
+### Versions
+
+| Metric | Type | Unit | Labels | Component | Status | Meaning |
+| --- | --- | --- | --- | --- | --- | --- |
+| `nvidia_attribution_service_version_info` | gauge | `1` | `version` | attribution_service | existing | Always 1; the version label is the installed Service build. |
+| `attribution.build.info` | gauge | `1` | `component`, `version`, `commit` | blueprint | planned | Always 1; labels name the installed build. |
+| `attribution.config.info` | gauge | `1` | `installation`, `path`, `config`, `fingerprint` | blueprint | planned | Always 1; the fingerprint is a hash of each configuration's effective settings. |
+
+### Kafka
+
+| Metric | Type | Unit | Labels | Component | Status | Meaning |
+| --- | --- | --- | --- | --- | --- | --- |
+| `attribution.kafka.consumer.consumed` | counter | `{record}` | `topic`, `partition`, `consumer_group` | blueprint | existing | Records read from the broker. |
+| `attribution.kafka.consumer.accepted` | counter | `{record}` | `topic`, `partition`, `consumer_group` | blueprint | existing | Records accepted as execution contexts. |
+| `attribution.kafka.consumer.raw.delivered` | counter | `{record}` | `topic`, `partition`, `consumer_group` | blueprint | existing | Records delivered unparsed to a raw reader. |
+| `attribution.kafka.consumer.skipped` | counter | `{record}` | `topic`, `partition`, `consumer_group`, `reason` | blueprint | existing | Records skipped as filtered or malformed. |
+| `attribution.kafka.consumer.acknowledged` | counter | `{record}` | `topic`, `partition`, `consumer_group` | blueprint | existing | Receipts acknowledged for the first time. |
+| `attribution.kafka.consumer.commits` | counter | `{commit}` | `topic`, `partition`, `consumer_group` | blueprint | existing | Partition offset commits the broker confirmed. |
+| `attribution.kafka.consumer.commit.errors` | counter | `{commit}` | `topic`, `partition`, `consumer_group`, `error.type` | blueprint | existing | Partition offset commits that failed. |
+| `attribution.kafka.consumer.errors` | counter | `{error}` | `topic`, `consumer_group`, `error.type` | blueprint | existing | Errors returned or raised by consumer polls. |
+| `attribution.kafka.consumer.rebalances` | counter | `{partition}` | `topic`, `partition`, `consumer_group`, `change` | blueprint | existing | Partitions assigned, revoked, or lost in rebalance callbacks. |
+| `attribution.kafka.consumer.lag` | gauge | `{record}` | `topic`, `partition`, `consumer_group` | blueprint | existing | High watermark minus the committed offset for each owned partition. |
+| `attribution.kafka.consumer.position.lag` | gauge | `{record}` | `topic`, `partition`, `consumer_group` | blueprint | existing | High watermark minus the consumer's fetch position. |
+| `attribution.kafka.consumer.unacknowledged` | gauge | `{record}` | `topic`, `partition`, `consumer_group` | blueprint | existing | Delivered records the caller has not acknowledged. |
+| `attribution.kafka.consumer.oldest_unacknowledged.age` | gauge | `s` | `topic`, `partition`, `consumer_group` | blueprint | existing | Time since the earliest unacknowledged record was delivered. |
+
+### Recovery
+
+| Metric | Type | Unit | Labels | Component | Status | Meaning |
+| --- | --- | --- | --- | --- | --- | --- |
+| `attribution.discovery.watermark.timestamp` | gauge | `s` | `installation`, `path`, `config` | blueprint | planned | End of the last window that every adapter discovered completely. |
+| `attribution.daemon.coverage.gaps` | gauge | `{gap}` | `cluster` | blueprint | planned | History gaps the Kubernetes daemon has detected and not yet recovered. |
+
+Records: `pass_finished`.

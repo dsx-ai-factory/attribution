@@ -87,6 +87,9 @@ for proposed records that say whether attribution runs, where processing fails
 and whether results reach their outputs, and for the rules that derive health
 from those records. With `[reporting]` set, Blueprint writes these records as
 structured log lines for the deployment's log collector to pick up.
+Refer to the
+[observability signals reference](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/observability.md)
+for the metrics catalog, label conventions, series budget and alert rules.
 
 ## End-to-end flow for one workload
 
