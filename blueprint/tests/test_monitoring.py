@@ -192,3 +192,42 @@ def test_durations_accept_seconds_minutes_hours_and_days():
         90,
         2700,
     )
+
+
+def test_progress_states_are_recorded_as_series_that_read_1():
+    prometheus, _loki = _rules()
+    states = [r for r in prometheus["groups"][1]["rules"] if r["record"] == "attribution:progress_state"]
+    assert [r["labels"]["state"] for r in states] == ["idle", "catching_up", "current", "stalled", "recovering"]
+    assert all(r["expr"].endswith(") * 0 + 1") for r in states)
+    recording = [r["record"] for r in prometheus["groups"][1]["rules"]]
+    assert recording.index("attribution:discovery_lag_seconds") < recording.index("attribution:progress_state")
+
+
+def test_catch_up_defaults_to_the_deadline_and_on_demand_has_none():
+    document = {
+        "installations": [
+            {
+                "installation": "c",
+                "owner": "o",
+                "checks": [{"config": "a", "deadline": "2h"}, {"config": "b", "schedule": "on_demand"}],
+            }
+        ]
+    }
+    a, b = Expectations.parse(document).installations[0].checks
+    assert (a.catch_up_seconds, b.catch_up_seconds) == (7200, None)
+
+
+def test_discovery_behind_and_completeness_drop_alerts():
+    prometheus, loki = _rules()
+    m3 = next(g for g in prometheus["groups"] if g["name"] == "attribution-alerts-M3")
+    assert "AttributionDiscoveryBehind" in [r["alert"] for r in m3["rules"]]
+    (drop,) = [a for a in _all(loki) if a["alert"] == "AttributionCompletenessDrop"]
+    assert "unwrap counts_succeeded" in drop["expr"] and drop["expr"].endswith("< 0.9")
+    assert drop["labels"]["installation"] == "example-slurm"
+
+
+@pytest.mark.parametrize("value", [0, 1.5, "high", True])
+def test_min_completeness_must_be_a_fraction(value):
+    document = {"installations": [{"installation": "c", "owner": "o", "min_completeness": value}]}
+    with pytest.raises(ExpectationsError, match="min_completeness"):
+        Expectations.parse(document)

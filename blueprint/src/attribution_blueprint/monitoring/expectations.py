@@ -76,6 +76,7 @@ class Check:
     schedule: str
     deadline_seconds: int | None
     stall_seconds: int
+    catch_up_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,7 @@ class Installation:
     target_versions: Mapping[str, str] = field(default_factory=dict)
     maintenance: tuple[Window, ...] = ()
     latency_slo_seconds: int | None = None
+    min_completeness: float | None = None
 
 
 @dataclass(frozen=True)
@@ -218,6 +220,7 @@ class _Parser:
                 for i, w in enumerate(self._list(entry.get("maintenance"), f"{where}.maintenance"))
             ),
             latency_slo_seconds=None if slo is None else self._duration(slo, f"{where}.latency_slo"),
+            min_completeness=self._fraction(entry.get("min_completeness"), f"{where}.min_completeness"),
         )
 
     def _check(self, where: str, index: int, entry: Any) -> Check:
@@ -240,6 +243,9 @@ class _Parser:
             if deadline is None or schedule == "on_demand"
             else self._duration(deadline, f"{where}.deadline"),
             stall_seconds=self._duration(entry.get("stall_after", f"{DEFAULT_STALL_SECONDS}s"), f"{where}.stall_after"),
+            catch_up_seconds=None
+            if entry.get("catch_up_after", deadline) is None or schedule == "on_demand"
+            else self._duration(entry.get("catch_up_after", deadline), f"{where}.catch_up_after"),
         )
 
     def _window(self, where: str, index: int, entry: Any) -> Window:
@@ -270,6 +276,14 @@ class _Parser:
 
     def _labels(self, value: Any, where: str) -> tuple[str, ...]:
         return tuple(self._label(item, f"{where}[{i}]") for i, item in enumerate(self._list(value, where)))
+
+    def _fraction(self, value: Any, where: str) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int | float) or not 0 < value <= 1:
+            self.problems.append(f"{where} must be a fraction above 0 and at most 1, such as 0.95")
+            return None
+        return float(value)
 
     def _duration(self, value: Any, where: str) -> int:
         match = _DURATION.fullmatch(str(value)) if value is not None else None

@@ -95,6 +95,8 @@ class RuleRenderer:
                 if check.deadline_seconds is not None:
                     yield _series("attribution:expected_pass_deadline_seconds", check.deadline_seconds, key)
                 yield _series("attribution:expected_stall_seconds", check.stall_seconds, key)
+                if check.catch_up_seconds is not None:
+                    yield _series("attribution:expected_catch_up_seconds", check.catch_up_seconds, key)
             for output in inst.required_outputs:
                 yield _series("attribution:required_output", 1, {**base, "output": output})
             for source in inst.required_sources:
@@ -150,6 +152,16 @@ class RuleRenderer:
             "{{ $value }} executions of {{ $labels.config }} on {{ $labels.installation }} are pending and none has"
             " finished within the stall threshold.",
             "stalled",
+            ("installation", "path", "config"),
+        )
+        yield self._alert(
+            "AttributionDiscoveryBehind",
+            f'attribution:progress_state{{state="catching_up"}} * {scope} {quiet}',
+            tier,
+            _TICKET,
+            "Discovery of {{ $labels.config }} on {{ $labels.installation }} has not completed a window recently;"
+            " jobs since then are not attributed yet.",
+            "discovery-behind",
             ("installation", "path", "config"),
         )
         yield self._alert(
@@ -278,6 +290,21 @@ class RuleRenderer:
                 ("installation_id", "destination"),
                 static={"installation": inst.installation, "owner": inst.owner},
             )
+        if inst.min_completeness is not None:
+            finished = f'{records} | kind="pass_finished" | status!="skipped"'
+            yield self._alert(
+                "AttributionCompletenessDrop",
+                f"sum by (installation_id, config) (sum_over_time({finished} | unwrap counts_succeeded [{window}]))"
+                f" / sum by (installation_id, config) (sum_over_time({finished} | unwrap counts_attempted [{window}]))"
+                f" < {inst.min_completeness}",
+                tier,
+                _PAGE,
+                "Fewer than {{ $value | humanizePercentage }} of attempted executions of {{ $labels.config }} on"
+                " {{ $labels.installation_id }} were attributed in the last window.",
+                "completeness-drop",
+                ("installation_id", "config"),
+                static={"installation": inst.installation, "owner": inst.owner},
+            )
         yield self._alert(
             "AttributionReadBackFailing",
             f'sum by (installation_id, destination) (count_over_time({records} | kind="delivery" | source="probe"'
@@ -326,7 +353,7 @@ class RuleRenderer:
 
 
 # State derived from the metrics, shared by every alert and dashboard.
-_STATE_RULES: list[dict[str, Any]] = [
+_STATE_RULES_RAW: list[dict[str, Any]] = [
     {
         "record": "attribution:pass_last_finished:timestamp",
         "expr": "max by (installation, path, config, status) "
@@ -345,6 +372,44 @@ _STATE_RULES: list[dict[str, Any]] = [
         "expr": 'max by (installation, path, config) (attribution:pass_last_finished:timestamp{status=~"failed|partial"})',
     },
     {
+        "record": "attribution:discovery_lag_seconds",
+        "expr": "time() - max by (installation, path, config) "
+        f"(last_over_time(attribution_discovery_watermark_timestamp_seconds[{LOOKBACK}]))",
+    },
+    # Progress labels: shown beside health, never instead of it. Each series is 1 while its state holds.
+    {
+        "record": "attribution:progress_state",
+        "expr": 'max by (installation, path, config) (attribution:pass_last_finished:timestamp{status="no_work"})'
+        " >= on(installation, path, config) attribution:pass_last_report:timestamp",
+        "labels": {"state": "idle"},
+    },
+    {
+        "record": "attribution:progress_state",
+        "expr": "attribution:discovery_lag_seconds > on(installation, path, config)"
+        " attribution:expected_catch_up_seconds",
+        "labels": {"state": "catching_up"},
+    },
+    {
+        "record": "attribution:progress_state",
+        "expr": "attribution:discovery_lag_seconds <= on(installation, path, config)"
+        " attribution:expected_catch_up_seconds",
+        "labels": {"state": "current"},
+    },
+    {
+        "record": "attribution:progress_state",
+        "expr": "(attribution_contexts_pending > 0) and on(installation, path, config)"
+        " ((time() - attribution_last_progress_timestamp_seconds) > on(installation, path, config)"
+        " attribution:expected_stall_seconds)",
+        "labels": {"state": "stalled"},
+    },
+    {
+        "record": "attribution:progress_state",
+        "expr": "(attribution:pass_last_success:timestamp > on(installation, path, config)"
+        " attribution:pass_last_failure:timestamp) and on(installation, path, config)"
+        ' (attribution:progress_state{state="catching_up"} or (attribution_contexts_pending > 0))',
+        "labels": {"state": "recovering"},
+    },
+    {
         "record": "attribution:running_version",
         "expr": "max by (installation, component, version) (last_over_time("
         + _INFO_METRIC.format(name="attribution_build_info")
@@ -353,6 +418,11 @@ _STATE_RULES: list[dict[str, Any]] = [
         + ', "component", "attribution_service", "", ""))',
     },
 ]
+
+
+def _one(rule: dict[str, Any]) -> dict[str, Any]:
+    """Make a filtering expression read 1 for every series it keeps, as a state series should."""
+    return {**rule, "expr": f"({rule['expr']}) * 0 + 1"}
 
 
 def _series(record: str, value: int, labels: dict[str, str]) -> dict[str, Any]:
@@ -365,3 +435,8 @@ def _opt(key: str, value: str | None) -> dict[str, str]:
 
 def _check_labels(check: Check) -> dict[str, str]:
     return {"config": check.config, **_opt("path", check.path)}
+
+
+_STATE_RULES: list[dict[str, Any]] = [
+    _one(rule) if rule["record"] == "attribution:progress_state" else rule for rule in _STATE_RULES_RAW
+]

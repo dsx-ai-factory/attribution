@@ -122,6 +122,18 @@ reported at once, and an invalid file exits with code 1.
 | `M2`, `M1` | 3 hours | 5 minutes | 5 |
 | `M0` | 3 days | 5 minutes | 5 |
 
+The rules also record the progress labels as `attribution:progress_state`
+series with a `state` label, each 1 while its state holds: `idle`,
+`catching_up` and `current` (from the discovery watermark and the check's
+`catch_up_after`, which defaults to its deadline), `stalled`, and `recovering`
+(the latest pass succeeded after a failure while discovery is behind or work
+is pending). `AttributionDiscoveryBehind` fires while a check is catching up.
+With `min_completeness` set, `AttributionCompletenessDrop` fires when the
+share of attempted executions that were attributed, summed over the window
+from the `pass_finished` records, falls below it. A pass killed before it
+finishes stops reporting; its check becomes `AttributionNotReporting` when
+its deadline passes.
+
 A retired installation never alerts. During a maintenance window, the
 `AttributionMaintenance` alert fires for the installation, so your
 Alertmanager can inhibit its other alerts, those from Loki included. An

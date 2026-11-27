@@ -17,12 +17,14 @@ installations:
     components: [blueprint, attribution_service]
     target_versions: {blueprint: 0.2.0}
     latency_slo: 2h                  # 95% of results within this time of the job's end
+    min_completeness: 0.9            # page when fewer attempted executions than this are attributed
     checks:
       - config: hourly               # configuration file name without .toml
         path: production             # [reporting] path, if set
         schedule: scheduled          # scheduled, continuous or on_demand
         deadline: 2h                 # a pass must finish within this time of the previous one
         stall_after: 30m             # pending work with no finished execution for this long is stalled
+        catch_up_after: 3h           # discovery more than this behind is catching up (default: the deadline)
     required_outputs: [db]           # [output.<name>] names whose failures page
     required_sources: [syslog]       # evidence sources whose failures page
     maintenance:
