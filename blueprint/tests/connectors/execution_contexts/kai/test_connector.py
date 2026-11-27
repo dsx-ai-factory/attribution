@@ -2613,3 +2613,29 @@ def test_scheduled_non_job_owner_podgroup_emits_live_context(mocker):
     assert ctx["owner_state"] == "Succeeded"
     assert ctx["nodes"] == ["node001"]
     assert ctx["end_time"] == datetime(2026, 5, 1, 13, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("by_ids", [False, True])
+def test_falling_back_to_retained_history_marks_discovery_incomplete(mocker, by_ids):
+    fake = _wire_kubectl(mocker, podgroups=[], pods=[])
+    fake.failures["PodGroup"] = KubernetesClientError("connection timed out")
+    history_reader = mocker.Mock()
+    history_reader.find_histories.return_value = [{"snapshots": [], "coverage": {}}]
+    adapter = KaiExecutionContextAdapter(namespace="team-alpha", history_reader=history_reader)
+
+    if by_ids:
+        adapter.discover_by_ids(["team-alpha/pg-a"])
+    else:
+        adapter.discover_by_time_range(START, END)
+
+    assert adapter.discovery_incomplete is True
+
+
+def test_a_complete_discovery_clears_the_incomplete_flag(mocker):
+    _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[])
+    adapter = KaiExecutionContextAdapter(namespace="team-alpha")
+    adapter.discovery_incomplete = True
+
+    adapter.discover_by_time_range(START, END)
+
+    assert adapter.discovery_incomplete is False

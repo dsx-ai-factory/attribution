@@ -80,3 +80,13 @@ returning no series.
 The Blueprint orchestrator records these collections as `partial` in
 `connector_reports`. Operational records and metrics show a page-limit stop as
 `truncated`, and a backend that cannot be reached as `unavailable`.
+
+## Kueue and KAI incomplete discovery
+
+When the live Kubernetes API cannot be read and the Kueue or KAI adapter falls
+back to retained history from the Kubernetes daemon, the adapter now sets
+`discovery_incomplete`, as the Kafka adapter does. The pass still attributes
+what it found, then ends as `failed` with reason `discovery_incomplete`, the
+command exits with code 1, and the discovery watermark does not advance.
+Retained history can miss workloads that were never recorded, so such a pass
+is not complete. A later pass that reads the live API clears the flag.
