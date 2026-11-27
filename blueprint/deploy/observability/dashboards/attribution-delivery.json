@@ -1,0 +1,196 @@
+{
+  "uid": "attribution-delivery",
+  "title": "Attribution: Delivery",
+  "description": "Acknowledgement, failure, uncertainty and read-back of results by destination.",
+  "tags": [
+    "attribution",
+    "observability"
+  ],
+  "schemaVersion": 39,
+  "editable": true,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "templating": {
+    "list": [
+      {
+        "name": "prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "label": "Metrics"
+      },
+      {
+        "name": "loki",
+        "type": "datasource",
+        "query": "loki",
+        "label": "Records"
+      },
+      {
+        "name": "installation",
+        "type": "query",
+        "label": "Installation",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${prometheus}"
+        },
+        "query": "label_values(attribution:expected_installation, installation)",
+        "multi": true,
+        "includeAll": true,
+        "refresh": 2
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Deliveries by destination and result",
+      "description": "Each output separately. An uncertain delivery timed out without confirmation; it is not a success.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (installation_id, destination, status) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"delivery\" | source=\"report\" | execution_context_id!=\"\" [$__interval]))",
+          "legendFormat": "{{installation_id}} {{destination}} {{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Read-back results",
+      "description": "Verified results were found in the output after their acknowledgement.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (installation_id, destination, status) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"delivery\" | source=\"probe\" [$__interval]))",
+          "legendFormat": "{{installation_id}} {{destination}} {{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Close and flush failures",
+      "description": "",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (installation_id, destination) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"delivery\" | reason_code=\"close_failed\" [$__interval]))",
+          "legendFormat": "{{installation_id}} {{destination}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Write time per output (95th percentile)",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (output, le) (rate(attribution_output_write_duration_seconds_bucket[1h])))",
+          "legendFormat": "{{output}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Delay from job end to result",
+      "description": "Separate from discovery lag, which the Processing dashboard shows.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (installation, le) (rate(attribution_latency_seconds_bucket{installation=~\"$installation\"}[1h])))",
+          "legendFormat": "median {{installation}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (installation, le) (rate(attribution_latency_seconds_bucket{installation=~\"$installation\"}[1h])))",
+          "legendFormat": "95th {{installation}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    }
+  ]
+}

@@ -1,0 +1,310 @@
+{
+  "uid": "attribution-processing",
+  "title": "Attribution: Processing and evidence",
+  "description": "Pass outcomes, stage times, throughput, pending work and evidence collection by source.",
+  "tags": [
+    "attribution",
+    "observability"
+  ],
+  "schemaVersion": 39,
+  "editable": true,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "templating": {
+    "list": [
+      {
+        "name": "prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "label": "Metrics"
+      },
+      {
+        "name": "loki",
+        "type": "datasource",
+        "query": "loki",
+        "label": "Records"
+      },
+      {
+        "name": "installation",
+        "type": "query",
+        "label": "Installation",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${prometheus}"
+        },
+        "query": "label_values(attribution:expected_installation, installation)",
+        "multi": true,
+        "includeAll": true,
+        "refresh": 2
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Pass outcomes",
+      "description": "",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (installation_id, config, status) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"pass_finished\" [$__interval]))",
+          "legendFormat": "{{installation_id}} {{config}} {{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Pass duration",
+      "description": "",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (installation_id, config) (max_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"pass_finished\" | unwrap duration_ms [$__interval])) / 1000",
+          "legendFormat": "{{installation_id}} {{config}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Executions by outcome",
+      "description": "Throughput: executions finished per interval, by outcome.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (installation_id, status) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"context_finished\" [$__interval]))",
+          "legendFormat": "{{installation_id}} {{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Pending executions",
+      "description": "Discovered by the running pass and not yet finished.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution_contexts_pending{installation=~\"$installation\"}",
+          "legendFormat": "{{installation}} {{config}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Time per stage (95th percentile)",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (stage, le) (rate(attribution_stage_duration_seconds_bucket[1h])))",
+          "legendFormat": "{{stage}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Discovery lag and estimated drain time",
+      "description": "Lag: how far the last completely discovered window is behind now. Drain: pending work divided by the recent finish rate.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution:discovery_lag_seconds{installation=~\"$installation\"}",
+          "legendFormat": "lag {{installation}} {{config}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (installation) (attribution_contexts_pending{installation=~\"$installation\"}) / on(installation) (sum by (installation) (rate(attribution_contexts_total{installation=~\"$installation\"}[15m])) > 0)",
+          "legendFormat": "drain {{installation}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Evidence by source and result",
+      "description": "Pass summaries. Empty evidence is not a failure; unavailable, collection_failed and not_sent are.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (installation_id, evidence_source, status) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"evidence\" | execution_context_id=\"\" [$__interval]))",
+          "legendFormat": "{{installation_id}} {{evidence_source}} {{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Connector errors by type",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (connector, operation, error_type) (rate(attribution_connector_errors_total[15m]))",
+          "legendFormat": "{{connector}} {{operation}} {{error_type}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Queries that may have left entries unread",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (connector, reason) (rate(attribution_connector_query_truncations_total[1h]))",
+          "legendFormat": "{{connector}} {{reason}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    }
+  ]
+}

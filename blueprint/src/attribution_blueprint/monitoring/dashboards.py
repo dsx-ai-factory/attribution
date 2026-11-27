@@ -1,0 +1,424 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Build the supplied Grafana dashboards from panel specifications.
+
+Each dashboard is generated here and committed as JSON under
+``deploy/observability/dashboards``; a test keeps the two equal. Panels read the
+metrics, the rule series that ``RuleRenderer`` records and the operational
+records, through the ``prometheus`` and ``loki`` data source variables, so a
+dashboard imports into any Grafana with those data sources.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+RECORDS = '{service_name="attribution-records"} | json | installation_id=~"$installation"'
+_CHECK = 'installation=~"$installation"'
+_WIDTH = 24
+
+
+@dataclass
+class Panel:
+    """One panel: a title, a visualisation, its queries and its size."""
+
+    title: str
+    kind: str
+    queries: list[tuple[str, str]]
+    loki: bool = False
+    width: int = 12
+    height: int = 8
+    unit: str | None = None
+    instant: bool = False
+    description: str = ""
+
+
+@dataclass
+class Dashboard:
+    """A titled set of panels laid out in rows of 24 columns."""
+
+    uid: str
+    title: str
+    description: str
+    panels: list[Panel] = field(default_factory=list)
+
+    def to_json(self) -> dict[str, Any]:
+        """Return the Grafana dashboard model."""
+        x = y = row_height = 0
+        panels = []
+        for number, panel in enumerate(self.panels, start=1):
+            if x + panel.width > _WIDTH:
+                x, y, row_height = 0, y + row_height, 0
+            panels.append(_panel_json(number, panel, x, y))
+            x += panel.width
+            row_height = max(row_height, panel.height)
+        return {
+            "uid": self.uid,
+            "title": self.title,
+            "description": self.description,
+            "tags": ["attribution", "observability"],
+            "schemaVersion": 39,
+            "editable": True,
+            "time": {"from": "now-24h", "to": "now"},
+            "refresh": "1m",
+            "templating": {"list": _VARIABLES},
+            "panels": panels,
+        }
+
+
+def _panel_json(number: int, panel: Panel, x: int, y: int) -> dict[str, Any]:
+    source = {"type": "loki", "uid": "${loki}"} if panel.loki else {"type": "prometheus", "uid": "${prometheus}"}
+    targets = []
+    for index, (expr, legend) in enumerate(panel.queries):
+        target: dict[str, Any] = {"refId": chr(ord("A") + index), "expr": expr, "legendFormat": legend}
+        if panel.instant:
+            target.update({"instant": True, "format": "table"} if not panel.loki else {"queryType": "instant"})
+        targets.append(target)
+    defaults: dict[str, Any] = {} if panel.unit is None else {"unit": panel.unit}
+    return {
+        "id": number,
+        "type": panel.kind,
+        "title": panel.title,
+        "description": panel.description,
+        "datasource": source,
+        "gridPos": {"x": x, "y": y, "w": panel.width, "h": panel.height},
+        "targets": targets,
+        "fieldConfig": {"defaults": defaults, "overrides": []},
+        "options": {},
+    }
+
+
+_VARIABLES: list[dict[str, Any]] = [
+    {"name": "prometheus", "type": "datasource", "query": "prometheus", "label": "Metrics"},
+    {"name": "loki", "type": "datasource", "query": "loki", "label": "Records"},
+    {
+        "name": "installation",
+        "type": "query",
+        "label": "Installation",
+        "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+        "query": "label_values(attribution:expected_installation, installation)",
+        "multi": True,
+        "includeAll": True,
+        "refresh": 2,
+    },
+]
+
+
+def _overview() -> Dashboard:
+    return Dashboard(
+        "attribution-overview",
+        "Attribution: Overview",
+        "Availability, reporting freshness, progress, versions, delay and output failures of each installation.",
+        [
+            Panel(
+                "Firing alerts",
+                "table",
+                [(f'ALERTS{{alertname=~"Attribution.*", alertstate="firing", {_CHECK}}}', "{{alertname}}")],
+                width=24,
+                instant=True,
+                description="Every attribution alert firing now. Health dimensions are separate: one green panel never hides another's failure.",
+            ),
+            Panel(
+                "Time since each check last reported",
+                "table",
+                [(f"time() - attribution:pass_last_report:timestamp{{{_CHECK}}}", "{{installation}} {{config}}")],
+                unit="s",
+                instant=True,
+                description="Compare with each check's reporting deadline. A check that never reported shows in the Not reporting alert, not here.",
+            ),
+            Panel(
+                "Progress state",
+                "table",
+                [(f"attribution:progress_state{{{_CHECK}}}", "{{installation}} {{config}} {{state}}")],
+                instant=True,
+                description="Idle, catching up, current, stalled or recovering. Progress, not health.",
+            ),
+            Panel(
+                "Components that can be scraped",
+                "stat",
+                [
+                    (
+                        f'max by (installation, component) (up{{component=~".+", {_CHECK}}})',
+                        "{{installation}} {{component}}",
+                    )
+                ],
+                description="1 when the collector reaches the component. A reachable Service does not prove that attribution progresses.",
+            ),
+            Panel(
+                "Running versions",
+                "table",
+                [(f"attribution:running_version{{{_CHECK}}}", "{{installation}} {{component}} {{version}}")],
+                instant=True,
+            ),
+            Panel(
+                "Time since the last finished execution",
+                "timeseries",
+                [(f"time() - attribution_last_progress_timestamp_seconds{{{_CHECK}}}", "{{installation}} {{config}}")],
+                unit="s",
+                description="Advances only when an execution finishes. A heartbeat does not reset it.",
+            ),
+            Panel(
+                "Delay from job end to result (95th percentile)",
+                "timeseries",
+                [
+                    (
+                        f"histogram_quantile(0.95, sum by (installation, le) (rate(attribution_latency_seconds_bucket{{{_CHECK}}}[1h])))",
+                        "{{installation}}",
+                    )
+                ],
+                unit="s",
+            ),
+            Panel(
+                "Output failures by destination",
+                "timeseries",
+                [
+                    (
+                        f'sum by (installation_id, destination) (count_over_time({RECORDS} | kind="delivery" | source="report" | execution_context_id="" | status=~"failed|uncertain" [$__interval]))',
+                        "{{installation_id}} {{destination}}",
+                    )
+                ],
+                loki=True,
+            ),
+        ],
+    )
+
+
+def _processing() -> Dashboard:
+    return Dashboard(
+        "attribution-processing",
+        "Attribution: Processing and evidence",
+        "Pass outcomes, stage times, throughput, pending work and evidence collection by source.",
+        [
+            Panel(
+                "Pass outcomes",
+                "timeseries",
+                [
+                    (
+                        f'sum by (installation_id, config, status) (count_over_time({RECORDS} | kind="pass_finished" [$__interval]))',
+                        "{{installation_id}} {{config}} {{status}}",
+                    )
+                ],
+                loki=True,
+            ),
+            Panel(
+                "Pass duration",
+                "timeseries",
+                [
+                    (
+                        f'max by (installation_id, config) (max_over_time({RECORDS} | kind="pass_finished" | unwrap duration_ms [$__interval])) / 1000',
+                        "{{installation_id}} {{config}}",
+                    )
+                ],
+                loki=True,
+                unit="s",
+            ),
+            Panel(
+                "Executions by outcome",
+                "timeseries",
+                [
+                    (
+                        f'sum by (installation_id, status) (count_over_time({RECORDS} | kind="context_finished" [$__interval]))',
+                        "{{installation_id}} {{status}}",
+                    )
+                ],
+                loki=True,
+                description="Throughput: executions finished per interval, by outcome.",
+            ),
+            Panel(
+                "Pending executions",
+                "timeseries",
+                [(f"attribution_contexts_pending{{{_CHECK}}}", "{{installation}} {{config}}")],
+                description="Discovered by the running pass and not yet finished.",
+            ),
+            Panel(
+                "Time per stage (95th percentile)",
+                "timeseries",
+                [
+                    (
+                        "histogram_quantile(0.95, sum by (stage, le) (rate(attribution_stage_duration_seconds_bucket[1h])))",
+                        "{{stage}}",
+                    )
+                ],
+                unit="s",
+            ),
+            Panel(
+                "Discovery lag and estimated drain time",
+                "timeseries",
+                [
+                    (f"attribution:discovery_lag_seconds{{{_CHECK}}}", "lag {{installation}} {{config}}"),
+                    (
+                        f"sum by (installation) (attribution_contexts_pending{{{_CHECK}}}) / on(installation) "
+                        f"(sum by (installation) (rate(attribution_contexts_total{{{_CHECK}}}[15m])) > 0)",
+                        "drain {{installation}}",
+                    ),
+                ],
+                unit="s",
+                description="Lag: how far the last completely discovered window is behind now. Drain: pending work divided by the recent finish rate.",
+            ),
+            Panel(
+                "Evidence by source and result",
+                "timeseries",
+                [
+                    (
+                        f'sum by (installation_id, evidence_source, status) (count_over_time({RECORDS} | kind="evidence" | execution_context_id="" [$__interval]))',
+                        "{{installation_id}} {{evidence_source}} {{status}}",
+                    )
+                ],
+                loki=True,
+                width=24,
+                description="Pass summaries. Empty evidence is not a failure; unavailable, collection_failed and not_sent are.",
+            ),
+            Panel(
+                "Connector errors by type",
+                "timeseries",
+                [
+                    (
+                        "sum by (connector, operation, error_type) (rate(attribution_connector_errors_total[15m]))",
+                        "{{connector}} {{operation}} {{error_type}}",
+                    )
+                ],
+            ),
+            Panel(
+                "Queries that may have left entries unread",
+                "timeseries",
+                [
+                    (
+                        "sum by (connector, reason) (rate(attribution_connector_query_truncations_total[1h]))",
+                        "{{connector}} {{reason}}",
+                    )
+                ],
+            ),
+        ],
+    )
+
+
+def _delivery() -> Dashboard:
+    return Dashboard(
+        "attribution-delivery",
+        "Attribution: Delivery",
+        "Acknowledgement, failure, uncertainty and read-back of results by destination.",
+        [
+            Panel(
+                "Deliveries by destination and result",
+                "timeseries",
+                [
+                    (
+                        f'sum by (installation_id, destination, status) (count_over_time({RECORDS} | kind="delivery" | source="report" | execution_context_id!="" [$__interval]))',
+                        "{{installation_id}} {{destination}} {{status}}",
+                    )
+                ],
+                loki=True,
+                width=24,
+                description="Each output separately. An uncertain delivery timed out without confirmation; it is not a success.",
+            ),
+            Panel(
+                "Read-back results",
+                "timeseries",
+                [
+                    (
+                        f'sum by (installation_id, destination, status) (count_over_time({RECORDS} | kind="delivery" | source="probe" [$__interval]))',
+                        "{{installation_id}} {{destination}} {{status}}",
+                    )
+                ],
+                loki=True,
+                description="Verified results were found in the output after their acknowledgement.",
+            ),
+            Panel(
+                "Close and flush failures",
+                "timeseries",
+                [
+                    (
+                        f'sum by (installation_id, destination) (count_over_time({RECORDS} | kind="delivery" | reason_code="close_failed" [$__interval]))',
+                        "{{installation_id}} {{destination}}",
+                    )
+                ],
+                loki=True,
+            ),
+            Panel(
+                "Write time per output (95th percentile)",
+                "timeseries",
+                [
+                    (
+                        "histogram_quantile(0.95, sum by (output, le) (rate(attribution_output_write_duration_seconds_bucket[1h])))",
+                        "{{output}}",
+                    )
+                ],
+                unit="s",
+            ),
+            Panel(
+                "Delay from job end to result",
+                "timeseries",
+                [
+                    (
+                        f"histogram_quantile(0.5, sum by (installation, le) (rate(attribution_latency_seconds_bucket{{{_CHECK}}}[1h])))",
+                        "median {{installation}}",
+                    ),
+                    (
+                        f"histogram_quantile(0.95, sum by (installation, le) (rate(attribution_latency_seconds_bucket{{{_CHECK}}}[1h])))",
+                        "95th {{installation}}",
+                    ),
+                ],
+                unit="s",
+                description="Separate from discovery lag, which the Processing dashboard shows.",
+            ),
+        ],
+    )
+
+
+def _versions() -> Dashboard:
+    return Dashboard(
+        "attribution-versions",
+        "Attribution: Versions and configuration",
+        "Running and target versions and configuration changes of each installation.",
+        [
+            Panel(
+                "Running versions",
+                "table",
+                [(f"attribution:running_version{{{_CHECK}}}", "")],
+                instant=True,
+            ),
+            Panel(
+                "Target versions",
+                "table",
+                [(f"attribution:target_version{{{_CHECK}}}", "")],
+                instant=True,
+            ),
+            Panel(
+                "Configuration fingerprints",
+                "table",
+                [(f'last_over_time({{__name__=~"attribution_config_info(_ratio)?", {_CHECK}}}[7d])', "")],
+                width=24,
+                instant=True,
+                description="A new fingerprint for a configuration marks a change of its effective settings.",
+            ),
+        ],
+    )
+
+
+def dashboards() -> dict[str, dict[str, Any]]:
+    """Return every supplied dashboard by its file name."""
+    return {f"{d.uid}.json": d.to_json() for d in (_overview(), _processing(), _delivery(), _versions())}
+
+
+def render(dashboard: dict[str, Any]) -> str:
+    """Return a dashboard as the committed JSON text."""
+    return json.dumps(dashboard, indent=2, sort_keys=False) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Write every dashboard into the directory given as the only argument."""
+    import sys
+    from pathlib import Path
+
+    out = Path((argv if argv is not None else sys.argv[1:])[0])
+    out.mkdir(parents=True, exist_ok=True)
+    for name, dashboard in dashboards().items():
+        (out / name).write_text(render(dashboard))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

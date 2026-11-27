@@ -143,6 +143,27 @@ metric gauges, which keep their last value however short a run is. Evidence,
 delivery and read-back alerts read the operational records, which hold every
 pass exactly.
 
+## Dashboards
+
+Import the Grafana dashboards in
+[`deploy/observability/dashboards`](../deploy/observability/dashboards). Each
+asks for a Prometheus-compatible data source (`prometheus`) and a Loki data
+source (`loki`), and filters by `installation`, whose values come from the
+rendered expectation series.
+
+| Dashboard | Shows |
+| --- | --- |
+| Overview | Firing alerts, time since each check reported, progress state, scrapeable components, running versions, time since the last finished execution, delay from job end to result, output failures. |
+| Processing and evidence | Pass outcomes and durations, executions by outcome, pending work, time per stage, discovery lag and estimated drain time, evidence by source and result, connector errors and truncated queries. |
+| Delivery | Deliveries by destination and result, read-back results, close failures, write time per output, delay from job end to result. |
+| Versions and configuration | Running and target versions, configuration fingerprints. |
+
+`python -m attribution_blueprint.monitoring.dashboards <directory>`
+regenerates the dashboards; a test keeps the committed files equal to the
+generator. Size thresholds and time ranges for your load: an installation
+that attributes tens of thousands of jobs in five minutes needs the 1-hour
+rate windows that the latency and stage panels use.
+
 ## Conventions
 
 ### Names and units
