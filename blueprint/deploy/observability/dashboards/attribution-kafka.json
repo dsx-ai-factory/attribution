@@ -1,0 +1,250 @@
+{
+  "uid": "attribution-kafka",
+  "title": "Attribution: Kafka input",
+  "description": "Optional: consumer lag, unacknowledged work, commits and errors of Kafka input.",
+  "tags": [
+    "attribution",
+    "observability"
+  ],
+  "schemaVersion": 39,
+  "editable": true,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "templating": {
+    "list": [
+      {
+        "name": "prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "label": "Metrics"
+      },
+      {
+        "name": "loki",
+        "type": "datasource",
+        "query": "loki",
+        "label": "Records"
+      },
+      {
+        "name": "installation",
+        "type": "query",
+        "label": "Installation",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${prometheus}"
+        },
+        "query": "label_values(attribution:expected_installation, installation)",
+        "multi": true,
+        "includeAll": true,
+        "refresh": 2
+      },
+      {
+        "name": "consumer_group",
+        "type": "query",
+        "label": "Consumer group",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${prometheus}"
+        },
+        "query": "label_values(attribution_kafka_consumer_lag, consumer_group)",
+        "multi": true,
+        "includeAll": true,
+        "refresh": 2
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Lag by partition",
+      "description": "High watermark minus the committed offset. Growth means records arrive faster than they are attributed.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution_kafka_consumer_lag{consumer_group=~\"$consumer_group\"}",
+          "legendFormat": "{{topic}}/{{partition}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Oldest unacknowledged record",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution_kafka_consumer_oldest_unacknowledged_age_seconds{consumer_group=~\"$consumer_group\"}",
+          "legendFormat": "{{topic}}/{{partition}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Unacknowledged records",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution_kafka_consumer_unacknowledged{consumer_group=~\"$consumer_group\"}",
+          "legendFormat": "{{topic}}/{{partition}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Consumed, accepted and skipped",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (consumer_group, topic) (rate(attribution_kafka_consumer_consumed_total{consumer_group=~\"$consumer_group\"}[5m]))",
+          "legendFormat": "consumed {{topic}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (consumer_group, topic) (rate(attribution_kafka_consumer_accepted_total{consumer_group=~\"$consumer_group\"}[5m]))",
+          "legendFormat": "accepted {{topic}}"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (consumer_group, reason) (rate(attribution_kafka_consumer_skipped_total{consumer_group=~\"$consumer_group\"}[5m]))",
+          "legendFormat": "skipped {{reason}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Commits and commit errors",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (consumer_group, topic) (rate(attribution_kafka_consumer_commits_total{consumer_group=~\"$consumer_group\"}[5m]))",
+          "legendFormat": "commits {{topic}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (consumer_group, error_type) (rate(attribution_kafka_consumer_commit_errors_total{consumer_group=~\"$consumer_group\"}[5m]))",
+          "legendFormat": "errors {{error_type}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Poll errors and rebalances",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (consumer_group, error_type) (rate(attribution_kafka_consumer_errors_total{consumer_group=~\"$consumer_group\"}[5m]))",
+          "legendFormat": "errors {{error_type}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (consumer_group, change) (rate(attribution_kafka_consumer_rebalances_total{consumer_group=~\"$consumer_group\"}[5m]))",
+          "legendFormat": "rebalance {{change}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    }
+  ]
+}

@@ -250,6 +250,8 @@ class PassMetrics:
         if timed:
             _pass_duration.record(time.monotonic() - self._started, outcome)
         _last_finished.set(self._clock(), outcome)
+        # The pass is over: nothing it discovered is still waiting in it.
+        _pending.set(0, self.labels)
 
 
 def start_pass_metrics(

@@ -30,6 +30,18 @@ installations:
     maintenance:
       - {start: "2026-12-01T00:00:00Z", end: "2026-12-01T06:00:00Z"}
 
+  - installation: example-events
+    owner: example-team
+    tier: M4
+    checks:
+      - config: events
+        schedule: continuous
+        deadline: 15m
+    kafka:                           # only for Kafka input
+      consumer_group: attribution-events
+      max_lag: 50000                 # records waiting across partitions
+      max_unacknowledged_age: 15m
+
   - installation: example-adhoc
     owner: example-team
     tier: M1

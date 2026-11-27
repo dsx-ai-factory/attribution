@@ -77,7 +77,7 @@ def test_each_dashboard_is_importable(name):
     dashboard = json.loads((DASHBOARDS / name).read_text())
     assert dashboard["uid"] == name.removesuffix(".json")
     variables = [v["name"] for v in dashboard["templating"]["list"]]
-    assert variables == ["prometheus", "loki", "installation"]
+    assert variables[:3] == ["prometheus", "loki", "installation"]
     ids = [p["id"] for p in dashboard["panels"]]
     assert len(ids) == len(set(ids))
     for panel in dashboard["panels"]:

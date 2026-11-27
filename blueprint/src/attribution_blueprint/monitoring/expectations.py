@@ -28,6 +28,7 @@ _DURATION = re.compile(r"(\d+)([smhd])")
 _UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 SCHEDULES = ("scheduled", "continuous", "on_demand")
 COMPONENTS = ("blueprint", "attribution_service", "kubernetes_daemon")
+VERSIONED_COMPONENTS = ("blueprint", "attribution_service")
 
 
 class ExpectationsError(ValueError):
@@ -88,6 +89,15 @@ class Window:
 
 
 @dataclass(frozen=True)
+class Kafka:
+    """Limits for an installation that reads execution contexts from Kafka."""
+
+    consumer_group: str
+    max_lag: int
+    max_unacknowledged_age_seconds: int
+
+
+@dataclass(frozen=True)
 class Installation:
     """What the owner expects of one installation."""
 
@@ -104,6 +114,7 @@ class Installation:
     maintenance: tuple[Window, ...] = ()
     latency_slo_seconds: int | None = None
     min_completeness: float | None = None
+    kafka: Kafka | None = None
 
 
 @dataclass(frozen=True)
@@ -192,9 +203,12 @@ class _Parser:
                 self.problems.append(f"{where}: component {component!r} must be one of {', '.join(COMPONENTS)}")
         versions = entry.get("target_versions") or {}
         if not isinstance(versions, Mapping) or not all(
-            c in COMPONENTS and is_version(str(v)) for c, v in versions.items()
+            c in VERSIONED_COMPONENTS and is_version(str(v)) for c, v in versions.items()
         ):
-            self.problems.append(f"{where}: target_versions must map components to versions")
+            self.problems.append(
+                f"{where}: target_versions must map {' or '.join(VERSIONED_COMPONENTS)} to versions;"
+                " no metric reports other components' versions"
+            )
             versions = {}
         retired = entry.get("retired", False)
         if not isinstance(retired, bool):
@@ -221,6 +235,7 @@ class _Parser:
             ),
             latency_slo_seconds=None if slo is None else self._duration(slo, f"{where}.latency_slo"),
             min_completeness=self._fraction(entry.get("min_completeness"), f"{where}.min_completeness"),
+            kafka=self._kafka(entry.get("kafka"), f"{where}.kafka"),
         )
 
     def _check(self, where: str, index: int, entry: Any) -> Check:
@@ -276,6 +291,24 @@ class _Parser:
 
     def _labels(self, value: Any, where: str) -> tuple[str, ...]:
         return tuple(self._label(item, f"{where}[{i}]") for i, item in enumerate(self._list(value, where)))
+
+    def _kafka(self, value: Any, where: str) -> Kafka | None:
+        if value is None:
+            return None
+        if not isinstance(value, Mapping):
+            self.problems.append(f"{where} must be a mapping with consumer_group")
+            return None
+        max_lag = value.get("max_lag", 10_000)
+        if isinstance(max_lag, bool) or not isinstance(max_lag, int) or max_lag < 1:
+            self.problems.append(f"{where}.max_lag must be a positive whole number of records")
+            max_lag = 10_000
+        return Kafka(
+            consumer_group=self._label(value.get("consumer_group"), f"{where}.consumer_group"),
+            max_lag=max_lag,
+            max_unacknowledged_age_seconds=self._duration(
+                value.get("max_unacknowledged_age", "15m"), f"{where}.max_unacknowledged_age"
+            ),
+        )
 
     def _fraction(self, value: Any, where: str) -> float | None:
         if value is None:

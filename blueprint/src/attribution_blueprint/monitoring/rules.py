@@ -44,6 +44,47 @@ class RuleRenderer:
         self._runbook_url = runbook_url.rstrip("/")
         self._records = records_selector
 
+    def _kafka_alerts(self, inst: Installation, tier: Tier) -> Iterator[dict[str, Any]]:
+        """Alerts on the Kafka input of one installation, selected by its consumer group."""
+        kafka = inst.kafka
+        if kafka is None:
+            return
+        group = f'consumer_group="{kafka.consumer_group}"'
+        static = {"installation": inst.installation, "owner": inst.owner}
+        quiet = f'unless on() attribution:maintenance{{installation="{inst.installation}"}}'
+        yield self._alert(
+            "AttributionKafkaLagHigh",
+            f"sum by (consumer_group, topic) (attribution_kafka_consumer_lag{{{group}}}) > {kafka.max_lag} {quiet}",
+            tier,
+            _PAGE,
+            "{{ $value }} records of {{ $labels.topic }} wait for consumer group {{ $labels.consumer_group }}.",
+            "kafka-lag-high",
+            ("consumer_group", "topic"),
+            static=static,
+        )
+        yield self._alert(
+            "AttributionKafkaUnacknowledgedOld",
+            f"max by (consumer_group, topic) (attribution_kafka_consumer_oldest_unacknowledged_age_seconds{{{group}}})"
+            f" > {kafka.max_unacknowledged_age_seconds} {quiet}",
+            tier,
+            _PAGE,
+            "A record of {{ $labels.topic }} has waited {{ $value | humanizeDuration }} without being acknowledged.",
+            "kafka-unacknowledged-old",
+            ("consumer_group", "topic"),
+            static=static,
+        )
+        yield self._alert(
+            "AttributionKafkaErrors",
+            'sum by (consumer_group, topic) (increase({__name__=~"attribution_kafka_consumer_(errors|commit_errors)_total",'
+            f" {group}}}[{tier.window_seconds}s])) > 0 {quiet}",
+            tier,
+            _TICKET,
+            "Consumer group {{ $labels.consumer_group }} saw poll or commit errors on {{ $labels.topic }}.",
+            "kafka-errors",
+            ("consumer_group", "topic"),
+            static=static,
+        )
+
     def prometheus(self) -> dict[str, Any]:
         """Return the Prometheus rule file: expectation series, shared state and alerts per tier."""
         groups = [
@@ -56,7 +97,10 @@ class RuleRenderer:
                 {
                     "name": f"attribution-alerts-{tier_name}",
                     "interval": f"{tier.interval_seconds}s",
-                    "rules": list(self._metric_alerts(tier_name, tier)),
+                    "rules": [
+                        *self._metric_alerts(tier_name, tier),
+                        *(rule for inst in self._active(tier_name) for rule in self._kafka_alerts(inst, tier)),
+                    ],
                 }
             )
         return {"groups": groups}
@@ -176,7 +220,7 @@ class RuleRenderer:
         )
         yield self._alert(
             "AttributionDaemonNotReady",
-            f"(max by (installation, cluster) (attribution_daemon_ready) == 0) * {scope} {quiet}",
+            f'(max by (installation, cluster) ({{__name__=~"attribution_daemon_ready(_ratio)?"}}) == 0) * {scope} {quiet}',
             tier,
             _PAGE,
             "The Kubernetes daemon of {{ $labels.installation }} is not ready.",
@@ -294,8 +338,8 @@ class RuleRenderer:
             finished = f'{records} | kind="pass_finished" | status!="skipped"'
             yield self._alert(
                 "AttributionCompletenessDrop",
-                f"sum by (installation_id, config) (sum_over_time({finished} | unwrap counts_succeeded [{window}]))"
-                f" / sum by (installation_id, config) (sum_over_time({finished} | unwrap counts_attempted [{window}]))"
+                f'sum by (installation_id, config) (sum_over_time({finished} | unwrap counts_succeeded | __error__="" [{window}]))'
+                f' / sum by (installation_id, config) (sum_over_time({finished} | unwrap counts_attempted | __error__="" [{window}]))'
                 f" < {inst.min_completeness}",
                 tier,
                 _PAGE,

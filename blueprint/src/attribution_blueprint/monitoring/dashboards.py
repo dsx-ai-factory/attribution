@@ -44,6 +44,7 @@ class Dashboard:
     title: str
     description: str
     panels: list[Panel] = field(default_factory=list)
+    variables: list[dict[str, Any]] = field(default_factory=list)
 
     def to_json(self) -> dict[str, Any]:
         """Return the Grafana dashboard model."""
@@ -64,7 +65,7 @@ class Dashboard:
             "editable": True,
             "time": {"from": "now-24h", "to": "now"},
             "refresh": "1m",
-            "templating": {"list": _VARIABLES},
+            "templating": {"list": [*_VARIABLES, *self.variables]},
             "panels": panels,
         }
 
@@ -398,9 +399,84 @@ def _versions() -> Dashboard:
     )
 
 
+_GROUP = 'consumer_group=~"$consumer_group"'
+
+
+def _kafka() -> Dashboard:
+    def rate(name: str, by: str = "topic") -> str:
+        return f"sum by (consumer_group, {by}) (rate(attribution_kafka_consumer_{name}_total{{{_GROUP}}}[5m]))"
+
+    return Dashboard(
+        "attribution-kafka",
+        "Attribution: Kafka input",
+        "Optional: consumer lag, unacknowledged work, commits and errors of Kafka input.",
+        [
+            Panel(
+                "Lag by partition",
+                "timeseries",
+                [(f"attribution_kafka_consumer_lag{{{_GROUP}}}", "{{topic}}/{{partition}}")],
+                description="High watermark minus the committed offset. Growth means records arrive faster than they are attributed.",
+            ),
+            Panel(
+                "Oldest unacknowledged record",
+                "timeseries",
+                [
+                    (
+                        f"attribution_kafka_consumer_oldest_unacknowledged_age_seconds{{{_GROUP}}}",
+                        "{{topic}}/{{partition}}",
+                    )
+                ],
+                unit="s",
+            ),
+            Panel(
+                "Unacknowledged records",
+                "timeseries",
+                [(f"attribution_kafka_consumer_unacknowledged{{{_GROUP}}}", "{{topic}}/{{partition}}")],
+            ),
+            Panel(
+                "Consumed, accepted and skipped",
+                "timeseries",
+                [
+                    (rate("consumed"), "consumed {{topic}}"),
+                    (rate("accepted"), "accepted {{topic}}"),
+                    (rate("skipped", "reason"), "skipped {{reason}}"),
+                ],
+            ),
+            Panel(
+                "Commits and commit errors",
+                "timeseries",
+                [
+                    (rate("commits"), "commits {{topic}}"),
+                    (rate("commit_errors", "error_type"), "errors {{error_type}}"),
+                ],
+            ),
+            Panel(
+                "Poll errors and rebalances",
+                "timeseries",
+                [
+                    (rate("errors", "error_type"), "errors {{error_type}}"),
+                    (rate("rebalances", "change"), "rebalance {{change}}"),
+                ],
+            ),
+        ],
+        variables=[
+            {
+                "name": "consumer_group",
+                "type": "query",
+                "label": "Consumer group",
+                "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+                "query": "label_values(attribution_kafka_consumer_lag, consumer_group)",
+                "multi": True,
+                "includeAll": True,
+                "refresh": 2,
+            }
+        ],
+    )
+
+
 def dashboards() -> dict[str, dict[str, Any]]:
     """Return every supplied dashboard by its file name."""
-    return {f"{d.uid}.json": d.to_json() for d in (_overview(), _processing(), _delivery(), _versions())}
+    return {f"{d.uid}.json": d.to_json() for d in (_overview(), _processing(), _delivery(), _versions(), _kafka())}
 
 
 def render(dashboard: dict[str, Any]) -> str:

@@ -57,8 +57,13 @@ def test_the_example_is_valid_and_renders():
         "attribution-alerts-global",
         "attribution-alerts-M1",
         "attribution-alerts-M3",
+        "attribution-alerts-M4",
     ]
-    assert [g["name"] for g in loki["groups"]] == ["attribution-records-M1", "attribution-records-M3"]
+    assert [g["name"] for g in loki["groups"]] == [
+        "attribution-records-M1",
+        "attribution-records-M3",
+        "attribution-records-M4",
+    ]
 
 
 def test_every_metric_the_rules_read_is_in_the_catalog():
@@ -96,7 +101,11 @@ def test_expectations_become_series_and_on_demand_has_no_deadline():
     prometheus, _loki = _rules()
     series = [r for r in prometheus["groups"][0]["rules"]]
     deadlines = {r["labels"]["installation"]: r["expr"] for r in series if r["record"].endswith("deadline_seconds")}
-    assert deadlines == {"example-slurm": "vector(7200)", "example-old": "vector(86400)"}
+    assert deadlines == {
+        "example-slurm": "vector(7200)",
+        "example-events": "vector(900)",
+        "example-old": "vector(86400)",
+    }
     assert {"record": "attribution:retired", "expr": "vector(1)", "labels": {"installation": "example-old"}} in series
     (maintenance,) = [r for r in series if r["record"] == "attribution:maintenance"]
     assert "1796083200" in maintenance["expr"] and "1796104800" in maintenance["expr"]
@@ -123,7 +132,7 @@ def test_the_rule_files_are_plain_yaml_without_anchors(tmp_path):
 def test_check_mode_writes_nothing(tmp_path, capsys):
     assert monitoring_cli.main([str(EXAMPLE), "--check", "--out-dir", str(tmp_path / "out")]) == 0
     assert not (tmp_path / "out").exists()
-    assert "3 installations, valid" in capsys.readouterr().out
+    assert "4 installations, valid" in capsys.readouterr().out
 
 
 def test_every_problem_is_reported_at_once():
@@ -230,4 +239,29 @@ def test_discovery_behind_and_completeness_drop_alerts():
 def test_min_completeness_must_be_a_fraction(value):
     document = {"installations": [{"installation": "c", "owner": "o", "min_completeness": value}]}
     with pytest.raises(ExpectationsError, match="min_completeness"):
+        Expectations.parse(document)
+
+
+def test_kafka_alerts_select_the_installation_consumer_group():
+    prometheus, _loki = _rules()
+    m4 = next(g for g in prometheus["groups"] if g["name"] == "attribution-alerts-M4")
+    kafka = {r["alert"]: r for r in m4["rules"] if r["alert"].startswith("AttributionKafka")}
+    assert set(kafka) == {"AttributionKafkaLagHigh", "AttributionKafkaUnacknowledgedOld", "AttributionKafkaErrors"}
+    assert all('consumer_group="attribution-events"' in r["expr"] for r in kafka.values())
+    assert "> 50000" in kafka["AttributionKafkaLagHigh"]["expr"]
+    assert "> 900" in kafka["AttributionKafkaUnacknowledgedOld"]["expr"]
+    assert all(r["labels"]["installation"] == "example-events" for r in kafka.values())
+
+
+@pytest.mark.parametrize(
+    ("kafka", "message"),
+    [
+        ("x", "consumer_group"),
+        ({"consumer_group": "a b"}, "consumer_group"),
+        ({"consumer_group": "g", "max_lag": 0}, "max_lag"),
+    ],
+)
+def test_kafka_limits_are_checked(kafka, message):
+    document = {"installations": [{"installation": "k", "owner": "o", "kafka": kafka}]}
+    with pytest.raises(ExpectationsError, match=message):
         Expectations.parse(document)
