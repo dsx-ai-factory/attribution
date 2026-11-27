@@ -25,7 +25,10 @@ hosted service to report.
 
 A run that ends before the next scrape leaves no metrics on the scrape
 endpoint. Push metrics to an OTLP receiver instead, or as well: Blueprint
-pushes once more as it exits, waiting at most five seconds. The
+pushes once more as it exits, waiting at most five seconds. Counters and
+histograms are pushed as deltas, which the collector sums across runs, so
+rates and increases see every run; refer to
+[Push to an OTLP Receiver](CONFIGURATION.md#push-to-an-otlp-receiver). The
 `pass_finished` record also carries the outcome of every run.
 
 A run stopped with `SIGTERM` ends its pass as `failed` with reason

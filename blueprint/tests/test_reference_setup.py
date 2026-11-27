@@ -28,6 +28,9 @@ def test_every_collector_pipeline_uses_defined_components():
         for kind in ("receivers", "processors", "exporters"):
             assert set(pipeline[kind]) <= set(config[kind]), (kind, pipeline[kind])
     assert "transform/collected_at" in config["service"]["pipelines"]["logs/records"]["processors"]
+    pushed = config["service"]["pipelines"]["metrics/pushed"]["processors"]
+    assert pushed.index("resource/runs") < pushed.index("deltatocumulative")
+    assert "deltatocumulative" not in config["service"]["pipelines"]["metrics/scraped"]["processors"]
     for exporter in config["exporters"].values():
         assert exporter["retry_on_failure"]["max_elapsed_time"] == "300s"
 

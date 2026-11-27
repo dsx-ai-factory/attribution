@@ -1412,7 +1412,14 @@ pushes every `OTEL_METRIC_EXPORT_INTERVAL` milliseconds (60,000 by default) and
 once more when it exits, so a run shorter than a scrape interval still reports
 its outcome. The exporter reads the standard `OTEL_EXPORTER_OTLP_HEADERS`,
 `OTEL_EXPORTER_OTLP_CERTIFICATE` and related settings. The final push waits at
-most five seconds, so an unavailable receiver cannot hold up a run. The push
+most five seconds, so an unavailable receiver cannot hold up a run.
+Counters and histograms are pushed as deltas: every run is a new process,
+and cumulative values that restart at zero in each one give `rate()` and
+`increase()` only one sample per run. Sum the deltas in your collector with
+its `deltatocumulative` processor, after dropping the per-process
+`service.instance.id`, as the reference setup does. If your receiver accepts
+only cumulative values, set
+`OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative`. The push
 can run beside the scrape endpoint. Install the `metrics` extra.
 
 ```bash

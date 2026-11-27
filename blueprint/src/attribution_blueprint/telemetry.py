@@ -204,7 +204,7 @@ def enable_metrics_from_env(environ: Mapping[str, str]) -> MetricsExport:
     if address:
         readers.append(_prometheus_reader(*_parse_address(address)))
     if url:
-        readers.append(_otlp_reader(url))
+        readers.append(_otlp_reader(url, environ))
     resource = Resource.create({"service.name": "attribution-blueprint", "service.version": installed_version()})
     provider = MeterProvider(metric_readers=readers, resource=resource)
     metrics.set_meter_provider(provider)
@@ -273,14 +273,27 @@ def _prometheus_reader(host: str, port: int) -> Any:
     return reader
 
 
-def _otlp_reader(url: str) -> Any:
+TEMPORALITY_VARIABLE = "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"
+
+
+def _otlp_reader(url: str, environ: Mapping[str, str]) -> Any:
+    """Return a reader that pushes to ``url``.
+
+    Counters and histograms are pushed as deltas unless the operator sets the standard temporality variable: each
+    short run then adds its own increments, which a collector's ``deltatocumulative`` processor sums across runs,
+    whereas cumulative values that restart at zero in every process give ``rate()`` only one sample per run.
+    """
     try:
         from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
-        from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+        from opentelemetry.sdk.metrics import Counter, Histogram, ObservableCounter
+        from opentelemetry.sdk.metrics.export import AggregationTemporality, PeriodicExportingMetricReader
     except ImportError as error:
         raise RuntimeError(_MISSING_EXTRA) from error
+    delta = None
+    if not environ.get(TEMPORALITY_VARIABLE):
+        delta = {kind: AggregationTemporality.DELTA for kind in (Counter, Histogram, ObservableCounter)}
     logger.info("Pushing metrics to {}", url)
-    return PeriodicExportingMetricReader(OTLPMetricExporter(endpoint=url))
+    return PeriodicExportingMetricReader(OTLPMetricExporter(endpoint=url, preferred_temporality=delta))
 
 
 def _metrics_url(endpoint: str) -> str:

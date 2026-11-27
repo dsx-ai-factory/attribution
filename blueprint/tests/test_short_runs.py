@@ -170,3 +170,24 @@ def test_sigterm_ends_the_pass_as_interrupted_and_keeps_its_records_and_metrics(
     assert (last["kind"], last["status"], last["reason"]["code"]) == ("pass_finished", "failed", "interrupted")
     passes = receiver.points("attribution.passes")
     assert any(p.get("config") == "term" and p.get("reason") == "interrupted" for p in passes)
+
+
+def test_pushed_counters_and_histograms_are_deltas_by_default():
+    from opentelemetry.sdk.metrics import Counter, Histogram, UpDownCounter
+    from opentelemetry.sdk.metrics.export import AggregationTemporality
+
+    reader = telemetry._otlp_reader("http://127.0.0.1:1/v1/metrics", {})
+    preferred = reader._exporter._preferred_temporality
+    assert preferred[Counter] is preferred[Histogram] is AggregationTemporality.DELTA
+    assert preferred[UpDownCounter] is AggregationTemporality.CUMULATIVE
+    reader.shutdown()
+
+
+def test_the_standard_temporality_variable_overrides_the_default(monkeypatch):
+    from opentelemetry.sdk.metrics import Counter
+    from opentelemetry.sdk.metrics.export import AggregationTemporality
+
+    monkeypatch.setenv(telemetry.TEMPORALITY_VARIABLE, "cumulative")
+    reader = telemetry._otlp_reader("http://127.0.0.1:1/v1/metrics", {telemetry.TEMPORALITY_VARIABLE: "cumulative"})
+    assert reader._exporter._preferred_temporality[Counter] is AggregationTemporality.CUMULATIVE
+    reader.shutdown()
