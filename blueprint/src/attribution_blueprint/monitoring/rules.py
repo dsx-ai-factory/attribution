@@ -174,6 +174,7 @@ class RuleRenderer:
             "No pass of {{ $labels.config }} on {{ $labels.installation }} finished within its reporting deadline.",
             "not-reporting",
             ("installation", "path", "config"),
+            static={"tier": tier_name},
         )
         yield self._alert(
             "AttributionPassFailing",
@@ -185,6 +186,7 @@ class RuleRenderer:
             "The latest pass of {{ $labels.config }} on {{ $labels.installation }} failed or was partial.",
             "pass-failing",
             ("installation", "path", "config"),
+            static={"tier": tier_name},
         )
         yield self._alert(
             "AttributionStalled",
@@ -197,6 +199,7 @@ class RuleRenderer:
             " finished within the stall threshold.",
             "stalled",
             ("installation", "path", "config"),
+            static={"tier": tier_name},
         )
         yield self._alert(
             "AttributionDiscoveryBehind",
@@ -207,6 +210,7 @@ class RuleRenderer:
             " jobs since then are not attributed yet.",
             "discovery-behind",
             ("installation", "path", "config"),
+            static={"tier": tier_name},
         )
         yield self._alert(
             "AttributionComponentDown",
@@ -217,6 +221,7 @@ class RuleRenderer:
             "{{ $labels.component }} of {{ $labels.installation }} cannot be scraped.",
             "component-down",
             ("installation", "component"),
+            static={"tier": tier_name},
         )
         yield self._alert(
             "AttributionDaemonNotReady",
@@ -226,6 +231,7 @@ class RuleRenderer:
             "The Kubernetes daemon of {{ $labels.installation }} is not ready.",
             "daemon-not-ready",
             ("installation", "cluster"),
+            static={"tier": tier_name},
         )
         yield self._alert(
             "AttributionVersionMismatch",
@@ -236,6 +242,7 @@ class RuleRenderer:
             "{{ $labels.component }} of {{ $labels.installation }} does not run target version {{ $labels.version }}.",
             "version-mismatch",
             ("installation", "component"),
+            static={"tier": tier_name},
         )
         yield self._alert(
             "AttributionLatencyAboveObjective",
@@ -247,6 +254,7 @@ class RuleRenderer:
             " end to output.",
             "latency-above-objective",
             ("installation",),
+            static={"tier": tier_name},
         )
         yield self._alert(
             "AttributionComponentNotMonitored",
@@ -258,6 +266,7 @@ class RuleRenderer:
             " seen.",
             "component-not-monitored",
             ("installation", "component"),
+            static={"tier": tier_name},
         )
 
     def _global_alerts(self) -> Iterator[dict[str, Any]]:
