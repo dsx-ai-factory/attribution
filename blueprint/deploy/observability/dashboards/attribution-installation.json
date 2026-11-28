@@ -128,6 +128,23 @@
         "step": "1m",
         "titleFormat": "{{config}} recovering",
         "textFormat": ""
+      },
+      {
+        "name": "Monitoring path failed",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${prometheus}"
+        },
+        "enable": true,
+        "iconColor": "purple",
+        "expr": "attribution:monitoring_path_failing unless attribution:monitoring_path_failing offset 5m",
+        "target": {
+          "refId": "Anno",
+          "expr": "attribution:monitoring_path_failing unless attribution:monitoring_path_failing offset 5m"
+        },
+        "step": "1m",
+        "titleFormat": "checks unknown: {{reason}}",
+        "textFormat": ""
       }
     ]
   },
@@ -178,7 +195,7 @@
       "id": 2,
       "type": "table",
       "title": "Reporting state",
-      "description": "",
+      "description": "While a check is unknown, its second row says why, the state it had before, and whether its last report is already past the deadline; the value is the seconds since that report.",
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"
@@ -194,6 +211,13 @@
           "refId": "A",
           "expr": "attribution:report_state{installation=~\"$installation\"}",
           "legendFormat": "{{config}} {{state}}",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "expr": "attribution:unknown_check{installation=~\"$installation\"}",
+          "legendFormat": "{{config}} unknown: {{reason}}, was {{last_known}}, deadline {{deadline}}",
           "instant": true,
           "format": "table"
         }

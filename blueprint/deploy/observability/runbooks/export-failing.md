@@ -14,7 +14,10 @@ label names what failed: `metrics`, `records` or `traces`.
 
 While metrics fail to export, every check's reporting state is `unknown`, and
 the per-check metric alerts, such as [not-reporting](not-reporting.md), are
-held: their gauges are stale, not wrong.
+held: their gauges are stale, not wrong. For `signal="metrics"`, the alert's
+description says how many checks are unknown and how many are already past
+their reporting deadline; `attribution:unknown_check` lists each of them, as
+the [collector-down](collector-down.md) runbook explains.
 
 What the alert does not mean:
 

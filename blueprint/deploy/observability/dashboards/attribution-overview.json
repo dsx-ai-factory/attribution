@@ -153,6 +153,45 @@
     {
       "id": 4,
       "type": "table",
+      "title": "Unknown checks: why, what they were, and whether they are late",
+      "description": "Empty while the monitoring path works. During an outage each check shows why it is unknown (collector down or metric export failing), the state it had before (current, not reporting, or none), the seconds since its last report, and whether that report is already past its deadline: those show as not reporting once metrics arrive again, unless newer reports come with them.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution:unknown_check{installation=~\"$installation\"}",
+          "legendFormat": "{{installation}} {{config}} {{reason}} was {{last_known}} deadline {{deadline}}",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "expr": "attribution:monitoring_path_unknown_seconds",
+          "legendFormat": "unknown for",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 5,
+      "type": "table",
       "title": "Progress state",
       "description": "Idle, catching up, current, stalled or recovering. Progress, not health.",
       "datasource": {
@@ -160,7 +199,7 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 16,
         "w": 12,
         "h": 8
@@ -181,7 +220,7 @@
       "options": {}
     },
     {
-      "id": 5,
+      "id": 6,
       "type": "stat",
       "title": "Monitoring path",
       "description": "1 when each program of the monitoring stack can be scraped. While the collector is down, every check's reporting state is unknown.",
@@ -190,8 +229,8 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 16,
+        "x": 0,
+        "y": 24,
         "w": 12,
         "h": 8
       },
@@ -214,7 +253,7 @@
       "options": {}
     },
     {
-      "id": 6,
+      "id": 7,
       "type": "stat",
       "title": "Components that can be scraped",
       "description": "1 when the collector reaches the component. A reachable Service does not prove that attribution progresses.",
@@ -223,7 +262,7 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 24,
         "w": 12,
         "h": 8
@@ -242,7 +281,7 @@
       "options": {}
     },
     {
-      "id": 7,
+      "id": 8,
       "type": "stat",
       "title": "Attribution Service readiness",
       "description": "1 when the Service's rules are loaded, its startup finished and its cleanup task runs. Its /readyz names a failing check.",
@@ -251,8 +290,8 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 24,
+        "x": 0,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -270,7 +309,7 @@
       "options": {}
     },
     {
-      "id": 8,
+      "id": 9,
       "type": "table",
       "title": "Running versions",
       "description": "",
@@ -279,7 +318,7 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 32,
         "w": 12,
         "h": 8
@@ -300,7 +339,7 @@
       "options": {}
     },
     {
-      "id": 9,
+      "id": 10,
       "type": "timeseries",
       "title": "Time since the last finished execution",
       "description": "Advances only when an execution finishes. A heartbeat does not reset it.",
@@ -309,8 +348,8 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 32,
+        "x": 0,
+        "y": 40,
         "w": 12,
         "h": 8
       },
@@ -330,7 +369,7 @@
       "options": {}
     },
     {
-      "id": 10,
+      "id": 11,
       "type": "timeseries",
       "title": "Delay from job end to result (95th percentile)",
       "description": "",
@@ -339,7 +378,7 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 40,
         "w": 12,
         "h": 8
@@ -360,7 +399,7 @@
       "options": {}
     },
     {
-      "id": 11,
+      "id": 12,
       "type": "timeseries",
       "title": "Output failures by destination",
       "description": "",
@@ -369,8 +408,8 @@
         "uid": "${loki}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 40,
+        "x": 0,
+        "y": 48,
         "w": 12,
         "h": 8
       },

@@ -180,6 +180,13 @@ def _global(name: str, slug: str, summary: str, severity: str, labels: dict[str,
     }
 
 
+def _described(alert: dict, description: str) -> dict:
+    """An outage alert's description. promtool does not answer template queries, and failed records exports
+    leave no check unknown, so the description is empty there."""
+    alert["exp_annotations"]["description"] = description
+    return alert
+
+
 def _running_pass(pending: str) -> list[dict[str, str]]:
     """A pass of hourly that started at 10 minutes and never finished, with the given pending gauge."""
     return [
@@ -296,6 +303,63 @@ def test_while_the_collector_is_down_checks_are_unknown_and_do_not_alert(tmp_pat
     )
 
 
+def test_an_unknown_check_says_why_what_it_was_and_whether_it_is_already_late(tmp_path, rules):
+    # Reports until 60m, the collector goes down at 90m, the 2h deadline passes at 180m.
+    series = [
+        _series(
+            "attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "succeeded"}, "0+60x60 3600x340"
+        ),
+        _series("up", {"job": "attribution-collector", "instance": "collector:8888"}, "1x90 0x310"),
+    ]
+    query = 'attribution:unknown_check{installation="example-slurm", config="hourly"}'
+    labels = {**SLURM, "reason": "collector_down", "last_known": "current"}
+    _run(
+        tmp_path,
+        rules,
+        series,
+        [],
+        collector=False,
+        exprs=[
+            {
+                "expr": query,
+                "eval_time": "120m",
+                "exp_samples": [{"labels": _labels(labels, "not_passed"), "value": 3600}],
+            },
+            {"expr": query, "eval_time": "200m", "exp_samples": [{"labels": _labels(labels, "passed"), "value": 8400}]},
+            {
+                "expr": "attribution:monitoring_path_unknown_seconds",
+                "eval_time": "120m",
+                "exp_samples": [{"labels": "attribution:monitoring_path_unknown_seconds", "value": 1800}],
+            },
+            {"expr": "attribution:unknown_check", "eval_time": "80m", "exp_samples": []},
+        ],
+    )
+
+
+def test_a_check_unknown_from_the_start_has_no_known_state_and_no_report(tmp_path, rules):
+    query = 'attribution:unknown_check{installation="example-slurm", config="hourly"}'
+    labels = {**SLURM, "reason": "collector_down", "last_known": "none"}
+    _run(
+        tmp_path,
+        rules,
+        [],
+        [],
+        collector=False,
+        exprs=[
+            {
+                "expr": query,
+                "eval_time": "30m",
+                "exp_samples": [{"labels": _labels(labels, "passed"), "value": float("inf")}],
+            }
+        ],
+    )
+
+
+def _labels(labels: dict[str, str], deadline: str) -> str:
+    inner = ", ".join(f'{key}="{value}"' for key, value in sorted({**labels, "deadline": deadline}.items()))
+    return f"attribution:unknown_check{{{inner}}}"
+
+
 def test_monitoring_stack_problems_alert(tmp_path, rules):
     monitoring = {"job": "attribution-monitoring"}
     series = [
@@ -363,13 +427,16 @@ def test_monitoring_stack_problems_alert(tmp_path, rules):
                 "eval_time": "10m",
                 "alertname": "AttributionExportFailing",
                 "exp_alerts": [
-                    _global(
-                        "AttributionExportFailing",
-                        "export-failing",
-                        "The collector failed to export records in the last 15 minutes.",
-                        "page",
-                        {"signal": "records"},
-                        "attribution:records:export-failing",
+                    _described(
+                        _global(
+                            "AttributionExportFailing",
+                            "export-failing",
+                            "The collector failed to export records in the last 15 minutes.",
+                            "page",
+                            {"signal": "records"},
+                            "attribution:records:export-failing",
+                        ),
+                        "",
                     )
                 ],
             },

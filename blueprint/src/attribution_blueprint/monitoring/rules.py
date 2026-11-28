@@ -375,27 +375,32 @@ class RuleRenderer:
             "reporting-dropped",
             (),
         )
-        yield self._alert(
-            "AttributionCollectorDown",
-            'up{job="attribution-collector"} == 0 or absent(up{job="attribution-collector"})',
-            tier,
-            _PAGE,
-            "The collector that forwards attribution metrics and records cannot be scraped.",
-            "collector-down",
-            (),
+        yield _with_unknown_checks(
+            self._alert(
+                "AttributionCollectorDown",
+                'up{job="attribution-collector"} == 0 or absent(up{job="attribution-collector"})',
+                tier,
+                _PAGE,
+                "The collector that forwards attribution metrics and records cannot be scraped.",
+                "collector-down",
+                (),
+            )
         )
-        yield self._alert(
-            "AttributionExportFailing",
-            " or ".join(
-                f'label_replace(sum(increase({{__name__=~"otelcol_exporter_send_failed_{name}(_total)?"}}[15m])) > 0,'
-                f' "signal", "{signal}", "", "")'
-                for signal, name in _EXPORTED
+        yield _with_unknown_checks(
+            self._alert(
+                "AttributionExportFailing",
+                " or ".join(
+                    f'label_replace(sum(increase({{__name__=~"otelcol_exporter_send_failed_{name}(_total)?"}}[15m])) > 0,'
+                    f' "signal", "{signal}", "", "")'
+                    for signal, name in _EXPORTED
+                ),
+                tier,
+                _PAGE,
+                "The collector failed to export {{ $labels.signal }} in the last 15 minutes.",
+                "export-failing",
+                ("signal",),
             ),
-            tier,
-            _PAGE,
-            "The collector failed to export {{ $labels.signal }} in the last 15 minutes.",
-            "export-failing",
-            ("signal",),
+            'eq $labels.signal "metrics"',
         )
         for severity, match in ((_PAGE, "=~"), (_TICKET, "!~")):
             yield self._alert(
@@ -553,6 +558,62 @@ class RuleRenderer:
         return (i for i in self._expectations.installations if i.tier == tier_name and not i.retired)
 
 
+_ON_CHECK = "on(installation, path, config)"
+_UNKNOWN_CHECKS = (
+    "{{ with query `count(attribution:unknown_check)` }}{{ if . }}{{ . | first | value }}{{ else }}0{{ end }}{{ end }}"
+    ' checks are unknown; {{ with query `count(attribution:unknown_check{deadline="passed"})` }}{{ if . }}'
+    "{{ . | first | value }}{{ else }}0{{ end }}{{ end }} of them are past their reporting deadline by their last"
+    " report and show as not reporting once metrics arrive again, unless newer reports come with them."
+)
+
+
+def _with_unknown_checks(alert: dict[str, Any], when: str = "") -> dict[str, Any]:
+    """Add how many checks the outage leaves unknown, and how many are already late, to a monitoring-path alert.
+
+    ``when`` is a template condition for alerts that only sometimes leave checks unknown.
+    """
+    text = f"{{{{ if {when} }}}}{_UNKNOWN_CHECKS}{{{{ end }}}}" if when else _UNKNOWN_CHECKS
+    alert["annotations"]["description"] = text
+    return alert
+
+
+_LAST_JUDGED = f"last_over_time(attribution:report_last_judged:timestamp[{LOOKBACK}])"
+
+
+def _unknown_check_rules() -> Iterator[dict[str, Any]]:
+    """Each unknown check, valued by the seconds since its last report (+Inf when it never reported).
+
+    Labels say why it is unknown (``reason``, collector_down before metric_export_failing), the state it had
+    before the monitoring path failed (``last_known``: current, not_reporting or none), and whether its last
+    report is already past its deadline (``deadline``: passed, not_passed or none), in which case the check
+    shows as not reporting as soon as the path recovers, unless newer reports arrive with it.
+    """
+    age = (
+        "((max by (installation, path, config) (time() - attribution:pass_last_report:timestamp)"
+        " or max by (installation, path, config) (attribution:expected_stall_seconds * 0 + Inf))"
+        f' and {_ON_CHECK} attribution:report_state{{state="unknown"}})'
+    )
+    deadline = f"{_ON_CHECK} attribution:expected_pass_deadline_seconds"
+    reason = (
+        'attribution:monitoring_path_failing{reason="collector_down"}'
+        ' or on() attribution:monitoring_path_failing{reason="metric_export_failing"}'
+    )
+    detail = (
+        f" + {_ON_CHECK} group_left(last_known) (attribution:report_last_known_state * 0)"
+        f" + on() group_left(reason) (({reason}) * 0)"
+    )
+    for label, judged in (
+        ("passed", f"{age} > {deadline}"),
+        ("not_passed", f"{age} <= {deadline}"),
+        ("none", f"{age} unless {deadline}"),
+    ):
+        yield {
+            "record": "attribution:unknown_check",
+            "expr": f"(({judged}){detail})",
+            "labels": {"deadline": label},
+        }
+
+
 # State derived from the metrics, shared by every alert and dashboard.
 _STATE_RULES_RAW: list[dict[str, Any]] = [
     {
@@ -661,6 +722,30 @@ _STATE_RULES_RAW: list[dict[str, Any]] = [
         "expr": "attribution:expected_stall_seconds unless on(installation, path, config) attribution:report_state",
         "labels": {"state": "current"},
     },
+    # What is known about an unknown check. The time each judged state was last seen is kept, so the state a
+    # check had before the monitoring path failed stays readable during the outage.
+    {
+        "record": "attribution:report_last_judged:timestamp",
+        "expr": 'attribution:report_state{state!="unknown"} * 0 + time()',
+    },
+    {
+        "record": "attribution:report_last_known_state",
+        "expr": f"max by (installation, path, config, last_known) (label_replace({_LAST_JUDGED}"
+        f" == {_ON_CHECK} group_left() max by (installation, path, config) ({_LAST_JUDGED}),"
+        ' "last_known", "$1", "state", "(.*)"))'
+        f" or {_ON_CHECK} label_replace(max by (installation, path, config) (attribution:expected_stall_seconds),"
+        ' "last_known", "none", "", "")',
+    },
+    {
+        "record": "attribution:monitoring_path_ok:timestamp",
+        "expr": "vector(time()) unless on() attribution:monitoring_path_failing",
+    },
+    {
+        "record": "attribution:monitoring_path_unknown_seconds",
+        "expr": f"(time() - last_over_time(attribution:monitoring_path_ok:timestamp[{LOOKBACK}]))"
+        " and on() attribution:monitoring_path_failing",
+    },
+    *_unknown_check_rules(),
     {
         "record": "attribution:running_version",
         "expr": "max by (installation, component, version) (last_over_time("
@@ -689,7 +774,12 @@ def _check_labels(check: Check) -> dict[str, str]:
     return {"config": check.config, **_opt("path", check.path)}
 
 
-_STATE_SERIES = {"attribution:progress_state", "attribution:report_state", "attribution:monitoring_path_failing"}
+_STATE_SERIES = {
+    "attribution:progress_state",
+    "attribution:report_state",
+    "attribution:monitoring_path_failing",
+    "attribution:report_last_known_state",
+}
 _STATE_RULES: list[dict[str, Any]] = [
     _one(rule) if rule["record"] in _STATE_SERIES else rule for rule in _STATE_RULES_RAW
 ]

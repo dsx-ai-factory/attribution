@@ -283,6 +283,23 @@ but not judged, and the per-check metric alerts are held, so a collector
 outage raises `AttributionCollectorDown` or `AttributionExportFailing`
 instead of a false alert for every check.
 
+An unknown check is not only marked unknown. `attribution:unknown_check` has
+one series for each unknown check, valued by the seconds since its last report
+(`+Inf` when it never reported), with these labels:
+
+| Label | Values | Meaning |
+| --- | --- | --- |
+| `reason` | `collector_down`, `metric_export_failing` | Why the check cannot be judged. When both apply, `collector_down`. |
+| `last_known` | `current`, `not_reporting`, `none` | The state the check had before the monitoring path failed; `none` when it was never judged. |
+| `deadline` | `passed`, `not_passed`, `none` | Whether its last report is already past its reporting deadline. A `passed` check shows as not reporting as soon as metrics arrive again, unless newer reports come with them. `none`: the check has no deadline. |
+
+`attribution:monitoring_path_unknown_seconds` is how long the checks have been
+unknown. The descriptions of `AttributionCollectorDown`, and of
+`AttributionExportFailing` for metrics, say how many checks are unknown and
+how many of them are already past their deadline. The Overview dashboard lists
+the unknown checks, and the installation dashboard marks the moment the
+monitoring path failed on its timeline.
+
 The monitoring stack is watched as well. The reference Prometheus
 configuration scrapes Prometheus, Loki, Tempo, Alertmanager and Grafana in the
 `attribution-monitoring` job: `AttributionMonitoringDown` pages for Loki and

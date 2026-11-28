@@ -162,6 +162,24 @@ def _overview() -> Dashboard:
                 " monitoring path fails: then the last report is kept, not judged.",
             ),
             Panel(
+                "Unknown checks: why, what they were, and whether they are late",
+                "table",
+                [
+                    (
+                        f"attribution:unknown_check{{{_CHECK}}}",
+                        "{{installation}} {{config}} {{reason}} was {{last_known}} deadline {{deadline}}",
+                    ),
+                    ("attribution:monitoring_path_unknown_seconds", "unknown for"),
+                ],
+                unit="s",
+                instant=True,
+                description="Empty while the monitoring path works. During an outage each check shows why it is"
+                " unknown (collector down or metric export failing), the state it had before (current, not"
+                " reporting, or none), the seconds since its last report, and whether that report is already past"
+                " its deadline: those show as not reporting once metrics arrive again, unless newer reports come"
+                " with them.",
+            ),
+            Panel(
                 "Progress state",
                 "table",
                 [(f"attribution:progress_state{{{_CHECK}}}", "{{installation}} {{config}} {{state}}")],
@@ -504,9 +522,17 @@ def _installation() -> Dashboard:
             Panel(
                 "Reporting state",
                 "table",
-                [(f"attribution:report_state{{{_CHECK}}}", "{{config}} {{state}}")],
+                [
+                    (f"attribution:report_state{{{_CHECK}}}", "{{config}} {{state}}"),
+                    (
+                        f"attribution:unknown_check{{{_CHECK}}}",
+                        "{{config}} unknown: {{reason}}, was {{last_known}}, deadline {{deadline}}",
+                    ),
+                ],
                 width=8,
                 instant=True,
+                description="While a check is unknown, its second row says why, the state it had before, and"
+                " whether its last report is already past the deadline; the value is the seconds since that report.",
             ),
             Panel(
                 "Progress state",
@@ -649,6 +675,12 @@ def _installation() -> Dashboard:
                 _started(f'attribution:progress_state{{state="recovering", {_CHECK}}}'),
                 "{{config}} recovering",
                 color="green",
+            ),
+            _annotation(
+                "Monitoring path failed",
+                _started("attribution:monitoring_path_failing"),
+                "checks unknown: {{reason}}",
+                color="purple",
             ),
         ],
         single_installation=True,

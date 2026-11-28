@@ -18,6 +18,12 @@ judged. The per-check metric alerts, such as [not-reporting](not-reporting.md)
 and [stalled](stalled.md), are held instead of firing for every check at
 once, and resume their pending period when the collector returns.
 
+The alert's description says how many checks are unknown and how many of them
+are already past their reporting deadline by their last report. For each
+check, `attribution:unknown_check` says why it is unknown, the state it had
+before the outage (`last_known`) and whether it is late (`deadline="passed"`);
+its value is the seconds since its last report.
+
 What the alert does not mean:
 
 - It does not mean that attribution stopped. Blueprint passes run without a
@@ -69,6 +75,16 @@ What the alert does not mean:
 6. Escalate to the owner of the collector or of the host or cluster it runs
    on when you cannot restart it. Include the scrape error and the time it
    started.
+
+7. While you work, read which checks matter most:
+
+   ```promql
+   attribution:unknown_check{deadline="passed"}
+   ```
+
+   These checks were already late by their last report. Once the collector
+   returns, they show as not reporting unless newer reports arrive with the
+   backlog; check them first.
 
 ## Confirm recovery
 
