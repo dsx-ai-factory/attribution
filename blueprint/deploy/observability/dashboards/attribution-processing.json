@@ -42,6 +42,21 @@
       }
     ]
   },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "Attribution dashboards",
+      "type": "dashboards",
+      "tags": [
+        "attribution"
+      ],
+      "asDropdown": true,
+      "includeVars": true,
+      "keepTime": true
+    }
+  ],
   "panels": [
     {
       "id": 1,
@@ -131,6 +146,43 @@
     },
     {
       "id": 4,
+      "type": "table",
+      "title": "Running passes: time running and current stage",
+      "description": "A pass runs from its start until it finishes. Its stage counts are the work waiting in each stage; a pass hung in discovery shows 1 in discover.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution:pass_running_seconds{installation=~\"$installation\"}",
+          "legendFormat": "{{installation}} {{config}}",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "expr": "attribution:current_stage{installation=~\"$installation\"}",
+          "legendFormat": "{{installation}} {{config}} {{stage}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 5,
       "type": "timeseries",
       "title": "Pending executions",
       "description": "Discovered by the running pass and not yet finished.",
@@ -139,8 +191,8 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 8,
+        "x": 0,
+        "y": 16,
         "w": 12,
         "h": 8
       },
@@ -158,7 +210,7 @@
       "options": {}
     },
     {
-      "id": 5,
+      "id": 6,
       "type": "timeseries",
       "title": "Time per stage (95th percentile)",
       "description": "",
@@ -167,7 +219,7 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 16,
         "w": 12,
         "h": 8
@@ -188,7 +240,7 @@
       "options": {}
     },
     {
-      "id": 6,
+      "id": 7,
       "type": "timeseries",
       "title": "Discovery lag and estimated drain time",
       "description": "Lag: how far the last completely discovered window is behind now. Drain: pending work divided by the recent finish rate.",
@@ -197,8 +249,8 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 16,
+        "x": 0,
+        "y": 24,
         "w": 12,
         "h": 8
       },
@@ -223,7 +275,7 @@
       "options": {}
     },
     {
-      "id": 7,
+      "id": 8,
       "type": "timeseries",
       "title": "Evidence by source and result",
       "description": "Pass summaries. Empty evidence is not a failure; unavailable, collection_failed and not_sent are.",
@@ -233,7 +285,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 32,
         "w": 24,
         "h": 8
       },
@@ -251,7 +303,7 @@
       "options": {}
     },
     {
-      "id": 8,
+      "id": 9,
       "type": "timeseries",
       "title": "Connector errors by type",
       "description": "",
@@ -261,7 +313,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 32,
+        "y": 40,
         "w": 12,
         "h": 8
       },
@@ -279,7 +331,7 @@
       "options": {}
     },
     {
-      "id": 9,
+      "id": 10,
       "type": "timeseries",
       "title": "Queries that may have left entries unread",
       "description": "",
@@ -289,7 +341,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 32,
+        "y": 40,
         "w": 12,
         "h": 8
       },

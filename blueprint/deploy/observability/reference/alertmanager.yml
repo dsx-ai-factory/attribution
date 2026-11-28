@@ -6,7 +6,7 @@
 
 route:
   receiver: ticket
-  group_by: [alertname, installation, config, destination, evidence_source]
+  group_by: [alertname, installation, config, destination, evidence_source, monitoring_component, signal, integration, job]
   group_wait: 1m
   group_interval: 5m
   repeat_interval: 4h
@@ -14,6 +14,13 @@ route:
     # A check whose expectations set `alerts: ticket` never pages, whatever the alert's severity.
     - matchers: ['alerts="ticket"']
       receiver: ticket
+    # The watchdog fires all the time. Send it to a dead man's switch that pages when the heartbeats stop,
+    # which catches a stopped Prometheus or Alertmanager that no other alert can report.
+    - matchers: ['severity="heartbeat"']
+      receiver: heartbeat
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 5m
     - matchers: ['severity="page"']
       receiver: page
     - matchers: ['severity="info"']
@@ -30,4 +37,6 @@ receivers:
     webhook_configs: [{url: "http://127.0.0.1:9/replace-with-your-paging-webhook", send_resolved: true}]
   - name: ticket
     webhook_configs: [{url: "http://127.0.0.1:9/replace-with-your-ticket-webhook", send_resolved: true}]
+  - name: heartbeat
+    webhook_configs: [{url: "http://127.0.0.1:9/replace-with-your-dead-mans-switch-url", send_resolved: false}]
   - name: none

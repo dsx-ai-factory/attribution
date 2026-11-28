@@ -42,6 +42,21 @@
       }
     ]
   },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "Attribution dashboards",
+      "type": "dashboards",
+      "tags": [
+        "attribution"
+      ],
+      "asDropdown": true,
+      "includeVars": true,
+      "keepTime": true
+    }
+  ],
   "panels": [
     {
       "id": 1,
@@ -61,7 +76,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "ALERTS{alertname=~\"Attribution.*\", alertstate=\"firing\", installation=~\"$installation\"}",
+          "expr": "ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=~\"$installation\"}",
           "legendFormat": "{{alertname}}",
           "instant": true,
           "format": "table"
@@ -108,8 +123,8 @@
     {
       "id": 3,
       "type": "table",
-      "title": "Progress state",
-      "description": "Idle, catching up, current, stalled or recovering. Progress, not health.",
+      "title": "Reporting state",
+      "description": "Current, not reporting (past its deadline, or never reported), or unknown while the monitoring path fails: then the last report is kept, not judged.",
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"
@@ -117,6 +132,36 @@
       "gridPos": {
         "x": 12,
         "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution:report_state{installation=~\"$installation\"}",
+          "legendFormat": "{{installation}} {{config}} {{state}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Progress state",
+      "description": "Idle, catching up, current, stalled or recovering. Progress, not health.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
         "w": 12,
         "h": 8
       },
@@ -136,7 +181,40 @@
       "options": {}
     },
     {
-      "id": 4,
+      "id": 5,
+      "type": "stat",
+      "title": "Monitoring path",
+      "description": "1 when each program of the monitoring stack can be scraped. While the collector is down, every check's reporting state is unknown.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (monitoring_component) (up{job=\"attribution-monitoring\"})",
+          "legendFormat": "{{monitoring_component}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max(up{job=\"attribution-collector\"})",
+          "legendFormat": "collector"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 6,
       "type": "stat",
       "title": "Components that can be scraped",
       "description": "1 when the collector reaches the component. A reachable Service does not prove that attribution progresses.",
@@ -146,7 +224,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 16,
+        "y": 24,
         "w": 12,
         "h": 8
       },
@@ -164,7 +242,7 @@
       "options": {}
     },
     {
-      "id": 5,
+      "id": 7,
       "type": "stat",
       "title": "Attribution Service readiness",
       "description": "1 when the Service's rules are loaded, its startup finished and its cleanup task runs. Its /readyz names a failing check.",
@@ -174,7 +252,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 16,
+        "y": 24,
         "w": 12,
         "h": 8
       },
@@ -192,7 +270,7 @@
       "options": {}
     },
     {
-      "id": 6,
+      "id": 8,
       "type": "table",
       "title": "Running versions",
       "description": "",
@@ -202,7 +280,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -222,7 +300,7 @@
       "options": {}
     },
     {
-      "id": 7,
+      "id": 9,
       "type": "timeseries",
       "title": "Time since the last finished execution",
       "description": "Advances only when an execution finishes. A heartbeat does not reset it.",
@@ -232,7 +310,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 24,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -252,7 +330,7 @@
       "options": {}
     },
     {
-      "id": 8,
+      "id": 10,
       "type": "timeseries",
       "title": "Delay from job end to result (95th percentile)",
       "description": "",
@@ -262,7 +340,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 32,
+        "y": 40,
         "w": 12,
         "h": 8
       },
@@ -282,7 +360,7 @@
       "options": {}
     },
     {
-      "id": 9,
+      "id": 11,
       "type": "timeseries",
       "title": "Output failures by destination",
       "description": "",
@@ -292,7 +370,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 32,
+        "y": 40,
         "w": 12,
         "h": 8
       },

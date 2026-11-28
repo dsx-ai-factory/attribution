@@ -24,6 +24,14 @@ DEFAULT_RECORDS_SELECTOR = '{service_name="attribution-records"}'
 _CHECK_KEYS = ("installation", "path", "config")
 _PAGE = "page"
 _TICKET = "ticket"
+# Longest interval of the expectation and state series; a faster tier makes them faster.
+STATE_INTERVAL_SECONDS = 60
+# Scrape job of the monitoring stack's own programs, each labelled by `monitoring_component`.
+MONITORING_JOB = "attribution-monitoring"
+# Without these the record alerts or every notification stop, so their loss pages; other programs raise a ticket.
+_MONITORING_PAGED = "loki|alertmanager"
+# Collector exporter failure counters by the signal they carry.
+_EXPORTED = (("metrics", "metric_points"), ("records", "log_records"), ("traces", "spans"))
 _INFO_METRIC = '{{__name__=~"{name}(_ratio)?"}}'
 
 
@@ -87,9 +95,11 @@ class RuleRenderer:
 
     def prometheus(self) -> dict[str, Any]:
         """Return the Prometheus rule file: expectation series, shared state and alerts per tier."""
+        # The series that alerts read are recorded at least as often as the fastest tier evaluates its alerts.
+        state_interval = f"{min([STATE_INTERVAL_SECONDS, *(t.interval_seconds for _n, t in self._tiers_in_use())])}s"
         groups = [
-            {"name": "attribution-expectations", "interval": "1m", "rules": list(self._expectation_series())},
-            {"name": "attribution-state", "interval": "1m", "rules": _STATE_RULES},
+            {"name": "attribution-expectations", "interval": state_interval, "rules": list(self._expectation_series())},
+            {"name": "attribution-state", "interval": state_interval, "rules": _STATE_RULES},
         ]
         groups.append({"name": "attribution-alerts-global", "interval": "1m", "rules": list(self._global_alerts())})
         for tier_name, tier in self._tiers_in_use():
@@ -163,7 +173,12 @@ class RuleRenderer:
 
     def _metric_alerts(self, tier_name: str, tier: Tier) -> Iterator[dict[str, Any]]:
         scope = f'on(installation) group_left(owner, tier) attribution:expected_installation{{tier="{tier_name}"}}'
-        quiet = "unless on(installation) attribution:maintenance unless on(installation) attribution:retired"
+        # While the monitoring path fails, gauges are stale rather than wrong: the checks are unknown, and the
+        # monitoring alert pages instead of a false alert for every check.
+        quiet = (
+            "unless on(installation) attribution:maintenance unless on(installation) attribution:retired"
+            " unless on() attribution:monitoring_path_failing"
+        )
         on_check = "on(installation, path, config)"
         yield self._alert(
             "AttributionNotReporting",
@@ -206,6 +221,44 @@ class RuleRenderer:
             "{{ $value }} executions of {{ $labels.config }} on {{ $labels.installation }} are pending and none has"
             " finished within the stall threshold.",
             "stalled",
+            ("installation", "path", "config"),
+            static={"tier": tier_name},
+        )
+        yield self._alert(
+            "AttributionPassHung",
+            "("
+            # The start gauge itself, not its recorded copy, so a hung pass alerts one state evaluation sooner.
+            "(((time() - max by (installation, path, config)"
+            f" (last_over_time(attribution_pass_last_started_timestamp_seconds[{LOOKBACK}])))"
+            f" > {on_check} attribution:expected_stall_seconds) and {on_check} attribution:pass_running_seconds"
+            f" unless {on_check} (attribution_contexts_pending > 0)"
+            f" unless {on_check} ((time() - attribution_last_progress_timestamp_seconds) <= {on_check}"
+            f" attribution:expected_stall_seconds)) * {scope} {quiet}"
+            + ") * on(installation, path, config) group_left(alerts)"
+            ' attribution:check_alerting{alerts!="none"}',
+            tier,
+            _PAGE,
+            "A pass of {{ $labels.config }} on {{ $labels.installation }} has run for {{ $value | humanizeDuration }}"
+            " without discovering or finishing any work.",
+            "pass-hung",
+            ("installation", "path", "config"),
+            static={"tier": tier_name},
+        )
+        # The lowest lag in a window ignores the rise between scheduled passes; a higher floor than one window
+        # earlier means discovery falls further behind.
+        window = f"attribution:discovery_lag_seconds[{tier.window_seconds}s]"
+        yield self._alert(
+            "AttributionFallingBehind",
+            "(("
+            f"(min_over_time({window}) - min_over_time({window} offset {tier.window_seconds}s) > 0)"
+            f' and {on_check} attribution:progress_state{{state="catching_up"}}) * {scope} {quiet}'
+            + ") * on(installation, path, config) group_left(alerts)"
+            ' attribution:check_alerting{alerts!="none"}',
+            tier,
+            _PAGE,
+            "Discovery of {{ $labels.config }} on {{ $labels.installation }} is behind and fell a further"
+            " {{ $value | humanizeDuration }} behind over the last window; it is not catching up.",
+            "falling-behind",
             ("installation", "path", "config"),
             static={"tier": tier_name},
         )
@@ -333,14 +386,60 @@ class RuleRenderer:
         )
         yield self._alert(
             "AttributionExportFailing",
-            'sum(increase({__name__=~"otelcol_exporter_send_failed_(metric_points|log_records|spans)(_total)?"}[15m]))'
-            " > 0",
+            " or ".join(
+                f'label_replace(sum(increase({{__name__=~"otelcol_exporter_send_failed_{name}(_total)?"}}[15m])) > 0,'
+                f' "signal", "{signal}", "", "")'
+                for signal, name in _EXPORTED
+            ),
             tier,
             _PAGE,
-            "The collector failed to export metrics, records or traces in the last 15 minutes.",
+            "The collector failed to export {{ $labels.signal }} in the last 15 minutes.",
             "export-failing",
-            (),
+            ("signal",),
         )
+        for severity, match in ((_PAGE, "=~"), (_TICKET, "!~")):
+            yield self._alert(
+                "AttributionMonitoringDown",
+                f'max by (monitoring_component) (up{{job="{MONITORING_JOB}",'
+                f' monitoring_component{match}"{_MONITORING_PAGED}"}}) == 0',
+                tier,
+                severity,
+                "{{ $labels.monitoring_component }} of the monitoring stack cannot be scraped.",
+                "monitoring-down",
+                ("monitoring_component",),
+            )
+        yield self._alert(
+            "AttributionMonitoringConfigFailing",
+            'sum by (job) (increase({__name__=~"(loki_)?prometheus_rule_evaluation_failures_total"}[15m])) > 0'
+            ' or min by (job) ({__name__=~"prometheus_config_last_reload_successful'
+            '|loki_ruler_config_last_reload_successful|alertmanager_config_last_reload_successful"}) == 0',
+            tier,
+            _PAGE,
+            "{{ $labels.job }} failed to evaluate a rule or to load its rules or configuration; alerts that depend"
+            " on it can stay silent.",
+            "monitoring-config-failing",
+            ("job",),
+        )
+        yield self._alert(
+            "AttributionNotificationsFailing",
+            "sum by (integration) (increase(alertmanager_notifications_failed_total[15m])) > 0",
+            tier,
+            _PAGE,
+            "Alertmanager failed to deliver notifications through {{ $labels.integration }} in the last 15 minutes.",
+            "notifications-failing",
+            ("integration",),
+        )
+        yield {
+            "alert": "AttributionWatchdog",
+            "expr": "vector(1)",
+            "labels": {"severity": "heartbeat"},
+            "annotations": {
+                "summary": "Always firing while rules evaluate and notifications flow; its absence at the heartbeat"
+                " receiver means the alert path itself is down.",
+                "runbook_url": f"{self._runbook_url}/watchdog.md",
+                "dedup_key": "attribution:watchdog",
+            },
+        }
 
     # --- record alerts -----------------------------------------------------
 
@@ -511,6 +610,57 @@ _STATE_RULES_RAW: list[dict[str, Any]] = [
         ' (attribution:progress_state{state="catching_up"} or (attribution_contexts_pending > 0))',
         "labels": {"state": "recovering"},
     },
+    # A pass runs while it started later than it last finished. A killed pass keeps running here until the next
+    # pass starts and finishes, so a hang and a kill both show.
+    {
+        "record": "attribution:pass_last_start:timestamp",
+        "expr": "max by (installation, path, config) "
+        f"(last_over_time(attribution_pass_last_started_timestamp_seconds[{LOOKBACK}]))",
+    },
+    {
+        "record": "attribution:pass_running_seconds",
+        "expr": "(time() - attribution:pass_last_start:timestamp) and on(installation, path, config)"
+        " ((attribution:pass_last_start:timestamp > on(installation, path, config)"
+        " attribution:pass_last_report:timestamp)"
+        " or (attribution:pass_last_start:timestamp unless on(installation, path, config)"
+        " attribution:pass_last_report:timestamp))",
+    },
+    {
+        "record": "attribution:current_stage",
+        "expr": "max by (installation, path, config, stage) (attribution_contexts_in_stage > 0)"
+        " and on(installation, path, config) attribution:pass_running_seconds",
+    },
+    # The monitoring path: while metrics cannot arrive, no check's freshness can be judged.
+    {
+        "record": "attribution:monitoring_path_failing",
+        "expr": 'max(up{job="attribution-collector"} == 0) or absent(up{job="attribution-collector"})',
+        "labels": {"reason": "collector_down"},
+    },
+    {
+        "record": "attribution:monitoring_path_failing",
+        "expr": 'sum(increase({__name__=~"otelcol_exporter_send_failed_metric_points(_total)?"}[15m])) > 0',
+        "labels": {"reason": "metric_export_failing"},
+    },
+    # Reporting state of each check: unknown while the monitoring path fails (the last report is kept, not
+    # judged), not_reporting past its deadline, otherwise current.
+    {
+        "record": "attribution:report_state",
+        "expr": "attribution:expected_stall_seconds and on() attribution:monitoring_path_failing",
+        "labels": {"state": "unknown"},
+    },
+    {
+        "record": "attribution:report_state",
+        "expr": "((time() - attribution:pass_last_report:timestamp) > on(installation, path, config)"
+        " attribution:expected_pass_deadline_seconds"
+        " or (attribution:expected_pass_deadline_seconds unless on(installation, path, config)"
+        " attribution:pass_last_report:timestamp)) unless on() attribution:monitoring_path_failing",
+        "labels": {"state": "not_reporting"},
+    },
+    {
+        "record": "attribution:report_state",
+        "expr": "attribution:expected_stall_seconds unless on(installation, path, config) attribution:report_state",
+        "labels": {"state": "current"},
+    },
     {
         "record": "attribution:running_version",
         "expr": "max by (installation, component, version) (last_over_time("
@@ -539,6 +689,7 @@ def _check_labels(check: Check) -> dict[str, str]:
     return {"config": check.config, **_opt("path", check.path)}
 
 
+_STATE_SERIES = {"attribution:progress_state", "attribution:report_state", "attribution:monitoring_path_failing"}
 _STATE_RULES: list[dict[str, Any]] = [
-    _one(rule) if rule["record"] == "attribution:progress_state" else rule for rule in _STATE_RULES_RAW
+    _one(rule) if rule["record"] in _STATE_SERIES else rule for rule in _STATE_RULES_RAW
 ]

@@ -30,12 +30,35 @@ RECORD_FIELDS = {
 }
 
 
-def _queries(loki: bool):
+def _queries(loki: bool, logs: bool = False):
     for dashboard in dashboards().values():
         for panel in dashboard["panels"]:
-            if (panel["datasource"]["type"] == "loki") is loki:
+            if (panel["datasource"]["type"] == "loki") is loki and (panel["type"] == "logs") is logs:
                 for target in panel["targets"]:
                     yield panel["title"], target["expr"]
+
+
+def _annotations(loki: bool):
+    for dashboard in dashboards().values():
+        for annotation in dashboard["annotations"]["list"]:
+            if (annotation["datasource"]["type"] == "loki") is loki:
+                yield annotation["name"], annotation["expr"]
+
+
+def _metric_names(expr: str) -> set[str]:
+    unquoted = re.sub(r'"[^"]*"', '""', expr)
+    names = set(
+        re.findall(
+            r"\b(?:attribution[_:][a-z_:]+|nvidia_attribution_service_[a-z_]+|ALERTS|up)\b(?=\{|\[|\)|\s|$)",
+            unquoted,
+        )
+    )
+    return names | set(re.findall(r'__name__=~"([a-z_:]+)', expr))
+
+
+def _record_fields(expr: str) -> set[str]:
+    pipeline = expr.split("| json", 1)[1]
+    return set(re.findall(r"\|\s*([a-z_]+)\s*(?:=~|!=|=)", pipeline)) | set(re.findall(r"unwrap ([a-z_]+)", pipeline))
 
 
 def _recorded() -> set[str]:
@@ -52,15 +75,8 @@ def test_the_committed_dashboards_match_the_generator():
 
 def test_metric_panels_read_only_catalog_metrics_and_rule_series():
     known = _prometheus_names() | _recorded() | {"ALERTS", "up"}
-    for title, expr in _queries(loki=False):
-        unquoted = re.sub(r'"[^"]*"', '""', expr)
-        names = set(
-            re.findall(
-                r"\b(?:attribution[_:][a-z_:]+|nvidia_attribution_service_[a-z_]+|ALERTS|up)\b(?=\{|\[|\)|\s|$)",
-                unquoted,
-            )
-        )
-        names |= set(re.findall(r'__name__=~"([a-z_:]+)', expr))
+    for title, expr in [*_queries(loki=False), *_annotations(loki=False)]:
+        names = _metric_names(expr)
         assert names, title
         assert names <= known, (title, names - known)
 
@@ -70,11 +86,16 @@ def test_record_panels_filter_on_documented_kinds_and_fields():
     for title, expr in _queries(loki=True):
         assert expr.startswith("sum by") or expr.startswith("max by"), title
         assert set(re.findall(r'kind="([a-z_]+)"', expr)) <= kinds, title
-        pipeline = expr.split("| json", 1)[1]
-        fields = set(re.findall(r"\|\s*([a-z_]+)\s*(?:=~|!=|=)", pipeline)) | set(
-            re.findall(r"unwrap ([a-z_]+)", pipeline)
-        )
+        fields = _record_fields(expr)
         assert fields <= RECORD_FIELDS, (title, fields - RECORD_FIELDS)
+
+
+def test_log_panels_and_annotations_read_the_records_with_documented_fields():
+    kinds = {str(kind) for kind in Kind}
+    for title, expr in [*_queries(loki=True, logs=True), *_annotations(loki=True)]:
+        assert expr.startswith('{service_name="attribution-records"} | json'), title
+        assert set(re.findall(r'kind="([a-z_]+)"', expr)) <= kinds, title
+        assert _record_fields(expr) <= RECORD_FIELDS, title
 
 
 @pytest.mark.parametrize("name", sorted(dashboards()))

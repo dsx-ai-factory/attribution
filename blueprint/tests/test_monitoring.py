@@ -88,7 +88,7 @@ def test_alerts_carry_severity_runbook_dedup_key_and_tier_timing():
     prometheus, loki = _rules()
     for group in prometheus["groups"][2:] + loki["groups"]:
         for rule in group["rules"]:
-            assert rule["labels"]["severity"] in {"page", "ticket", "info"}
+            assert rule["labels"]["severity"] in {"page", "ticket", "info", "heartbeat"}
             assert rule["annotations"]["runbook_url"].startswith("https://runbooks.example/")
             if rule["alert"] != "AttributionMaintenance":
                 assert rule["annotations"]["dedup_key"].startswith("attribution:")
@@ -297,3 +297,19 @@ def test_silenced_checks_leave_the_record_alerts_and_floods_alert_per_host():
 def test_alert_levels_and_log_flood_settings_are_checked(entry, message):
     with pytest.raises(ExpectationsError, match=message):
         Expectations.parse({"installations": [{"installation": "x", "owner": "o", **entry}]})
+
+
+def test_state_series_are_recorded_as_often_as_the_fastest_tier_alerts(tmp_path):
+    def state_interval(tiers: str) -> str:
+        path = tmp_path / "expectations.yaml"
+        path.write_text(
+            f"tiers:\n{tiers}installations:\n  - installation: a\n    owner: o\n    tier: T\n"
+            "    checks: [{config: c, deadline: 1h}]\n"
+        )
+        groups = RuleRenderer(Expectations.load(path), "https://runbooks.example").prometheus()["groups"]
+        intervals = {g["name"]: g["interval"] for g in groups}
+        assert intervals["attribution-expectations"] == intervals["attribution-state"]
+        return intervals["attribution-state"]
+
+    assert state_interval("  T: {window: 2m, interval: 15s, consecutive_checks: 2}\n") == "15s"
+    assert state_interval("  T: {window: 1h, interval: 5m, consecutive_checks: 4}\n") == "60s"

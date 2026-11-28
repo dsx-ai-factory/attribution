@@ -12,6 +12,8 @@ recovery, and how maintenance and retirement affect it.
 | `AttributionNotReporting` | page | Prometheus | [not-reporting](not-reporting.md) |
 | `AttributionPassFailing` | page | Prometheus | [pass-failing](pass-failing.md) |
 | `AttributionStalled` | page | Prometheus | [stalled](stalled.md) |
+| `AttributionPassHung` | page | Prometheus | [pass-hung](pass-hung.md) |
+| `AttributionFallingBehind` | page | Prometheus | [falling-behind](falling-behind.md) |
 | `AttributionDiscoveryBehind` | ticket | Prometheus | [discovery-behind](discovery-behind.md) |
 | `AttributionComponentDown` | page | Prometheus | [component-down](component-down.md) |
 | `AttributionComponentNotMonitored` | ticket | Prometheus | [component-not-monitored](component-not-monitored.md) |
@@ -28,6 +30,10 @@ recovery, and how maintenance and retirement affect it.
 | `AttributionEvidenceLogFlood` | ticket | Loki | [evidence-log-flood](evidence-log-flood.md) |
 | `AttributionCollectorDown` | page | Prometheus | [collector-down](collector-down.md) |
 | `AttributionExportFailing` | page | Prometheus | [export-failing](export-failing.md) |
+| `AttributionMonitoringDown` | page or ticket | Prometheus | [monitoring-down](monitoring-down.md) |
+| `AttributionMonitoringConfigFailing` | page | Prometheus | [monitoring-config-failing](monitoring-config-failing.md) |
+| `AttributionNotificationsFailing` | page | Prometheus | [notifications-failing](notifications-failing.md) |
+| `AttributionWatchdog` | heartbeat | Prometheus | [watchdog](watchdog.md) |
 | `AttributionRequiredEvidenceFailing` | page | Loki | [required-evidence-failing](required-evidence-failing.md) |
 | `AttributionRequiredOutputFailing` | page | Loki | [required-output-failing](required-output-failing.md) |
 | `AttributionReadBackFailing` | ticket | Loki | [read-back-failing](read-back-failing.md) |

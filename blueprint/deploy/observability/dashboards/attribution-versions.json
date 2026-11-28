@@ -42,6 +42,21 @@
       }
     ]
   },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "Attribution dashboards",
+      "type": "dashboards",
+      "tags": [
+        "attribution"
+      ],
+      "asDropdown": true,
+      "includeVars": true,
+      "keepTime": true
+    }
+  ],
   "panels": [
     {
       "id": 1,

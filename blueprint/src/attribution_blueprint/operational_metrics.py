@@ -48,8 +48,16 @@ _pass_duration = _meter.create_histogram(
 _last_finished = _meter.create_gauge(
     "attribution.pass.last_finished.timestamp", unit="s", description="Unix time a pass last finished."
 )
+_last_started = _meter.create_gauge(
+    "attribution.pass.last_started.timestamp", unit="s", description="Unix time a pass last started."
+)
 _last_progress = _meter.create_gauge(
     "attribution.last_progress.timestamp", unit="s", description="Unix time an execution last finished."
+)
+_in_stage = _meter.create_gauge(
+    "attribution.contexts.in_stage",
+    unit="{context}",
+    description="Work of the running pass in each stage: discovery, or executions not yet finished.",
 )
 _contexts = _meter.create_counter("attribution.contexts", unit="{context}", description="Executions that finished.")
 _pending = _meter.create_gauge(
@@ -81,6 +89,9 @@ _ingest_failures = _meter.create_counter(
     description="Observations that failed to reach the Attribution Service.",
 )
 _writes = _meter.create_counter("attribution.output.writes", unit="{write}", description="Writes to each output.")
+_last_written = _meter.create_gauge(
+    "attribution.output.last_success.timestamp", unit="s", description="Unix time an output last accepted a result."
+)
 _write_duration = _meter.create_histogram(
     "attribution.output.write.duration",
     unit="s",
@@ -200,18 +211,29 @@ class PassMetrics:
         self._discovered = 0
         self._started = time.monotonic()
         self._finished = False
+        self._in_stage = dict.fromkeys(Stage, 0)
 
     @_contained
     def started(self) -> None:
         _build_info.set(1, {**self.installation, **build_labels()})
         if self._fingerprint is not None:
             _config_info.set(1, {**self.labels, "fingerprint": self._fingerprint})
+        _last_started.set(self._clock(), self.labels)
+        self.move(None, Stage.DISCOVER)
 
     @_contained
     def discovered(self, count: int) -> None:
         _stage_duration.record(time.monotonic() - self._started, {"stage": Stage.DISCOVER.value})
         self._discovered = count
         _pending.set(count, self.labels)
+        self.move(Stage.DISCOVER, None)
+
+    def move(self, left: Stage | None, entered: Stage | None) -> None:
+        """Count one unit of work leaving one stage and entering another, so a hung pass shows where it waits."""
+        for stage, step in ((left, -1), (entered, 1)):
+            if stage is not None:
+                self._in_stage[stage] = max(self._in_stage[stage] + step, 0)
+                _in_stage.set(self._in_stage[stage], {**self.labels, "stage": stage.value})
 
     def attempt(self, ctx: Mapping[str, Any]) -> AttemptMetrics | _NoAttemptMetrics:
         self.counts["attempted"] += 1
@@ -266,6 +288,9 @@ class PassMetrics:
         _last_finished.set(self._clock(), outcome)
         # The pass is over: nothing it discovered is still waiting in it.
         _pending.set(0, self.labels)
+        for stage in Stage:
+            self._in_stage[stage] = 0
+            _in_stage.set(0, {**self.labels, "stage": stage.value})
 
 
 def start_pass_metrics(
@@ -291,10 +316,12 @@ class AttemptMetrics:
         self._started = self._mark = time.monotonic()
         self._stage = Stage.COLLECT
         self._finished = False
+        pass_metrics.move(None, Stage.COLLECT)
 
     @_contained
     def stage(self, stage: Stage) -> None:
         self._lap()
+        self._pass.move(self._stage, stage)
         self._stage = stage
 
     @_contained
@@ -321,6 +348,8 @@ class AttemptMetrics:
         _writes.add(1, labels)
         _write_duration.record(now - self._mark, labels)
         self._mark = now
+        if error is None:
+            _last_written.set(time.time(), {**self._pass.installation, "output": labels["output"]})
 
     @_contained
     def attributed(self, accepted: bool) -> None:
@@ -345,6 +374,7 @@ class AttemptMetrics:
             return
         self._finished = True
         self._lap()
+        self._pass.move(self._stage, None)
         labels = {"outcome": outcome, **self._cluster}
         _contexts.add(1, {**self._pass.installation, **labels})
         _context_duration.record(time.monotonic() - self._started, labels)

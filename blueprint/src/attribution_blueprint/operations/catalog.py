@@ -504,6 +504,25 @@ _ADDED_BLUEPRINT = (
         max_series=CONFIG.limit * 5,
     ),
     _added(
+        "attribution.pass.last_started.timestamp",
+        Instrument.GAUGE,
+        "s",
+        _PASS,
+        Area.EXECUTION,
+        "Unix time each configuration last started a pass; later than its last finish while a pass runs.",
+        max_series=CONFIG.limit,
+    ),
+    _added(
+        "attribution.contexts.in_stage",
+        Instrument.GAUGE,
+        "{context}",
+        (*_PASS, STAGE),
+        Area.PROGRESS,
+        "Work of the running pass in each stage: 1 in discover while discovery runs, then executions not yet"
+        " finished by the stage they are in; 0 once the pass ends.",
+        max_series=CONFIG.limit * 4,
+    ),
+    _added(
         "attribution.last_progress.timestamp",
         Instrument.GAUGE,
         "s",
@@ -582,6 +601,14 @@ _ADDED_BLUEPRINT = (
         (OUTPUT, WRITE_RESULT),
         Area.DELIVERY,
         "Writes to each output, by result; flush_failed counts failures when an output is closed.",
+    ),
+    _added(
+        "attribution.output.last_success.timestamp",
+        Instrument.GAUGE,
+        "s",
+        (INSTALLATION, OUTPUT),
+        Area.DELIVERY,
+        "Unix time each output last accepted a result: the last successful delivery.",
     ),
     _added(
         "attribution.output.write.duration",

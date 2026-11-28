@@ -63,6 +63,13 @@ operational records, so a dashboard and a log query agree:
   `conflicted` or `error`.
 - `attribution.last_progress.timestamp` advances only when an execution
   finishes, so a process that is alive but stuck does not look current.
+- `attribution.pass.last_started.timestamp` marks when each pass starts, so a
+  pass that is running, hung or killed shows before it would finish.
+- `attribution.contexts.in_stage` shows where the running pass's work waits:
+  `1` in `discover` while discovery runs, then its unfinished executions by
+  stage. Every stage returns to `0` when the pass ends.
+- `attribution.output.last_success.timestamp` is the last time each output
+  accepted a result.
 - `attribution.discovery.watermark.timestamp` is the end of the last window
   that a pass discovered completely. A pass that fails discovery, or that has
   no window, leaves it unchanged.
@@ -137,6 +144,10 @@ reported at once, and an invalid file exits with code 1.
 | `M2`, `M1` | 3 hours | 5 minutes | 5 |
 | `M0` | 3 days | 5 minutes | 5 |
 
+The expectation and state series are recorded every minute, or as often as
+the fastest tier in the file evaluates its alerts when that is sooner, so an
+alert never waits on a stale series.
+
 The rules also record the progress labels as `attribution:progress_state`
 series with a `state` label, each 1 while its state holds: `idle`,
 `catching_up` and `current` (from the discovery watermark and the check's
@@ -179,9 +190,10 @@ rendered expectation series.
 
 | Dashboard | Shows |
 | --- | --- |
-| Overview | Firing alerts, time since each check reported, progress state, scrapeable components, running versions, time since the last finished execution, delay from job end to result, output failures. |
-| Processing and evidence | Pass outcomes and durations, executions by outcome, pending work, time per stage, discovery lag and estimated drain time, evidence by source and result, connector errors and truncated queries. |
-| Delivery | Deliveries by destination and result, read-back results, close failures, write time per output, delay from job end to result. |
+| Overview | Firing alerts, time since each check reported, reporting state, progress state, the monitoring path, scrapeable components, Service readiness, running versions, time since the last finished execution, delay from job end to result, output failures. |
+| Installation details and timeline | One installation: firing alerts, reporting and progress state, the running pass and its stage, a timeline of states and alerts, pending work, discovery lag and its trend, executions by outcome, work in each stage, evidence failures, deliveries, the last successful delivery per output, versions and recent pass outcomes. Markers on the time axis show version and configuration changes, failed passes, alert starts and the start of recovery. |
+| Processing and evidence | Pass outcomes and durations, executions by outcome, running passes and their stage, pending work, time per stage, discovery lag and estimated drain time, evidence by source and result, connector errors and truncated queries. |
+| Delivery | Deliveries by destination and result, time since each output last accepted a result, read-back results, close failures, write time per output, delay from job end to result. |
 | Versions and configuration | Running and target versions, configuration fingerprints. |
 
 `python -m attribution_blueprint.monitoring.dashboards <directory>`
@@ -249,6 +261,39 @@ health, and never replace a failure:
 | `current` | The discovery watermark is within its deadline. |
 | `recovering` | Processing resumed after a failure, and pending work or unresolved failures remain. |
 
+Two more alerts watch progress. `AttributionPassHung` fires when a pass has
+run past the stall threshold without discovering its work or finishing an
+execution, and no work is known to be pending: it covers a pass that waits in
+discovery, one that does not end after its last execution, and one killed
+with `SIGKILL`, which stays running in the rules until the next pass finishes.
+`AttributionFallingBehind` pages when a check is `catching_up` and the lowest
+discovery lag of the last window is higher than that of the window before,
+so discovery falls further behind rather than catching up. The rules record
+`attribution:pass_running_seconds` and `attribution:current_stage` for the
+running pass.
+
+### Reporting state and the monitoring path
+
+The rules record each check's reporting state as `attribution:report_state`
+with a `state` label: `current`, `not_reporting` (past its deadline, or never
+reported) or `unknown`. A check is `unknown` while the monitoring path fails:
+the collector cannot be scraped, or it failed to export metrics in the last
+15 minutes (`attribution:monitoring_path_failing`). The last report is kept,
+but not judged, and the per-check metric alerts are held, so a collector
+outage raises `AttributionCollectorDown` or `AttributionExportFailing`
+instead of a false alert for every check.
+
+The monitoring stack is watched as well. The reference Prometheus
+configuration scrapes Prometheus, Loki, Tempo, Alertmanager and Grafana in the
+`attribution-monitoring` job: `AttributionMonitoringDown` pages for Loki and
+Alertmanager and raises a ticket for the others.
+`AttributionMonitoringConfigFailing` fires when Prometheus or the Loki ruler
+fails to evaluate a rule, or a program fails to reload its rules or
+configuration, and `AttributionNotificationsFailing` when Alertmanager fails
+to deliver notifications. `AttributionWatchdog` always fires; route it to a
+dead man's switch, which pages when its heartbeats stop, so that a stopped
+Prometheus or Alertmanager is reported too.
+
 ## Alert rules
 
 The supplied alert rules follow these rules:
@@ -295,6 +340,7 @@ Records: `probe`.
 | --- | --- | --- | --- | --- | --- | --- |
 | `attribution.passes` | counter | `{pass}` | `installation`, `path`, `config`, `status`, `reason` | blueprint | existing | Passes that finished, by outcome and reason. |
 | `attribution.pass.duration` | histogram | `s` | `installation`, `path`, `config`, `status` | blueprint | existing | Time from a pass's start to its end. |
+| `attribution.pass.last_started.timestamp` | gauge | `s` | `installation`, `path`, `config` | blueprint | existing | Unix time each configuration last started a pass; later than its last finish while a pass runs. |
 
 Records: `pass_started`, `pass_finished`.
 
@@ -306,6 +352,7 @@ Records: `pass_started`, `pass_finished`.
 | `attribution.contexts` | counter | `{context}` | `installation`, `outcome`, `cluster` | blueprint | existing | Executions that finished, by outcome. |
 | `attribution.context.duration` | histogram | `s` | `outcome`, `cluster` | blueprint | existing | Time spent on each execution. |
 | `attribution.stage.duration` | histogram | `s` | `stage` | blueprint | existing | Time spent in each stage of an execution or pass. |
+| `attribution.contexts.in_stage` | gauge | `{context}` | `installation`, `path`, `config`, `stage` | blueprint | existing | Work of the running pass in each stage: 1 in discover while discovery runs, then executions not yet finished by the stage they are in; 0 once the pass ends. |
 
 Records: `context_started`, `context_finished`, `heartbeat`.
 
@@ -339,6 +386,7 @@ Records: `evidence`.
 | Metric | Type | Unit | Labels | Component | Status | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
 | `attribution.output.writes` | counter | `{write}` | `output`, `result` | blueprint | existing | Writes to each output, by result; flush_failed counts failures when an output is closed. |
+| `attribution.output.last_success.timestamp` | gauge | `s` | `installation`, `output` | blueprint | existing | Unix time each output last accepted a result: the last successful delivery. |
 | `attribution.output.write.duration` | histogram | `s` | `output`, `result` | blueprint | existing | Time spent on each output write. |
 | `attribution.output.read_backs` | counter | `{result}` | `output`, `result` | blueprint | existing | Acknowledged results looked up in their output, by result. |
 

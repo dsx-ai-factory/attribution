@@ -9,7 +9,12 @@ Source: Prometheus metrics.
 The collector failed to send metric points, log records or spans to a
 backend, such as Prometheus remote write or Loki, at least once in the last
 15 minutes. Data that the collector cannot send after its retries and queue
-is lost, so dashboards and alerts that read it become incomplete.
+is lost, so dashboards and alerts that read it become incomplete. The `signal`
+label names what failed: `metrics`, `records` or `traces`.
+
+While metrics fail to export, every check's reporting state is `unknown`, and
+the per-check metric alerts, such as [not-reporting](not-reporting.md), are
+held: their gauges are stale, not wrong.
 
 What the alert does not mean:
 
@@ -25,12 +30,12 @@ What the alert does not mean:
 | Parameter | Value |
 | --- | --- |
 | Source | Prometheus |
-| Expression | `sum(increase({__name__=~"otelcol_exporter_send_failed_(metric_points\|log_records\|spans)(_total)?"}[15m])) > 0` |
+| Expression | For each signal, `sum(increase({__name__=~"otelcol_exporter_send_failed_<counter>(_total)?"}[15m])) > 0` with the `signal` label added: `metric_points` is `metrics`, `log_records` is `records`, `spans` is `traces`. |
 | Window | 15 minutes. |
 | Evaluation interval (tier) | 1 minute, in the global alert group. |
 | Pending (`for`) | 4 minutes. |
-| Labels | `severity="page"`. The sum removes every other label. |
-| Deduplication key | `attribution:export-failing` |
+| Labels | `severity="page"`, `signal`. The sum removes every other label. |
+| Deduplication key | `attribution:<signal>:export-failing` |
 | Expectation fields | None. The alert is global. |
 
 ## Steps

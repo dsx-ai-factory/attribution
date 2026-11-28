@@ -70,6 +70,10 @@ Run `./up.sh` again after you change the expectations.
   with your paging and ticketing integrations. Keep `group_by` and the
   inhibition rule: grouping on the alert's identity keeps one problem in one
   incident when routes change.
+- **Heartbeat:** the `heartbeat` receiver gets `AttributionWatchdog` every five
+  minutes. Point it at a dead man's switch, an external service that pages
+  when the heartbeats stop, so a stopped Prometheus or Alertmanager is
+  reported. Never route the watchdog to people.
 - **Access:** every port listens on 127.0.0.1. To receive from other hosts,
   put the collector behind TLS and authentication, and set
   `OTEL_EXPORTER_OTLP_CERTIFICATE` and `OTEL_EXPORTER_OTLP_HEADERS` on the
@@ -93,7 +97,14 @@ collection time.
   Prometheus or Loki, data is lost once the queue fills, rather than the
   collector running out of memory. `AttributionExportFailing` and
   `AttributionCollectorDown` show it, so unavailable reporting never looks
-  like complete history.
+  like complete history. Meanwhile every check's reporting state is
+  `unknown` and the per-check alerts are held, rather than each check paging
+  as not reporting.
+- Prometheus scrapes the monitoring programs themselves in the
+  `attribution-monitoring` job, so a stopped Loki, Tempo, Alertmanager or
+  Grafana raises `AttributionMonitoringDown`. Failed rule evaluations and
+  reloads raise `AttributionMonitoringConfigFailing`, and failed
+  notifications `AttributionNotificationsFailing`.
 - The collector reads the records file from the beginning after it restarts,
   so records can arrive twice. Each record keeps its `record_id`; query by it
   to drop duplicates.

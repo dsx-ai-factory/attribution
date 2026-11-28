@@ -45,6 +45,8 @@ class Dashboard:
     description: str
     panels: list[Panel] = field(default_factory=list)
     variables: list[dict[str, Any]] = field(default_factory=list)
+    annotations: list[dict[str, Any]] = field(default_factory=list)
+    single_installation: bool = False
 
     def to_json(self) -> dict[str, Any]:
         """Return the Grafana dashboard model."""
@@ -65,9 +67,17 @@ class Dashboard:
             "editable": True,
             "time": {"from": "now-24h", "to": "now"},
             "refresh": "1m",
-            "templating": {"list": [*_VARIABLES, *self.variables]},
+            "templating": {"list": [*self._variables(), *self.variables]},
+            "annotations": {"list": self.annotations},
+            "links": [_LINKS],
             "panels": panels,
         }
+
+    def _variables(self) -> list[dict[str, Any]]:
+        if not self.single_installation:
+            return _VARIABLES
+        *sources, installation = _VARIABLES
+        return [*sources, {**installation, "multi": False, "includeAll": False}]
 
 
 def _panel_json(number: int, panel: Panel, x: int, y: int) -> dict[str, Any]:
@@ -108,6 +118,19 @@ _VARIABLES: list[dict[str, Any]] = [
 ]
 
 
+# Every dashboard links to the others, keeping the selected installation and time range.
+_LINKS: dict[str, Any] = {
+    "title": "Attribution dashboards",
+    "type": "dashboards",
+    "tags": ["attribution"],
+    "asDropdown": True,
+    "includeVars": True,
+    "keepTime": True,
+}
+_FIRING = f'ALERTS{{alertname=~"Attribution.*", alertname!="AttributionWatchdog", alertstate="firing", {_CHECK}}}'
+_LAST_DELIVERY = f"time() - attribution_output_last_success_timestamp_seconds{{{_CHECK}}}"
+
+
 def _overview() -> Dashboard:
     return Dashboard(
         "attribution-overview",
@@ -117,7 +140,7 @@ def _overview() -> Dashboard:
             Panel(
                 "Firing alerts",
                 "table",
-                [(f'ALERTS{{alertname=~"Attribution.*", alertstate="firing", {_CHECK}}}', "{{alertname}}")],
+                [(_FIRING, "{{alertname}}")],
                 width=24,
                 instant=True,
                 description="Every attribution alert firing now. Health dimensions are separate: one green panel never hides another's failure.",
@@ -131,11 +154,29 @@ def _overview() -> Dashboard:
                 description="Compare with each check's reporting deadline. A check that never reported shows in the Not reporting alert, not here.",
             ),
             Panel(
+                "Reporting state",
+                "table",
+                [(f"attribution:report_state{{{_CHECK}}}", "{{installation}} {{config}} {{state}}")],
+                instant=True,
+                description="Current, not reporting (past its deadline, or never reported), or unknown while the"
+                " monitoring path fails: then the last report is kept, not judged.",
+            ),
+            Panel(
                 "Progress state",
                 "table",
                 [(f"attribution:progress_state{{{_CHECK}}}", "{{installation}} {{config}} {{state}}")],
                 instant=True,
                 description="Idle, catching up, current, stalled or recovering. Progress, not health.",
+            ),
+            Panel(
+                "Monitoring path",
+                "stat",
+                [
+                    ('max by (monitoring_component) (up{job="attribution-monitoring"})', "{{monitoring_component}}"),
+                    ('max(up{job="attribution-collector"})', "collector"),
+                ],
+                description="1 when each program of the monitoring stack can be scraped. While the collector is"
+                " down, every check's reporting state is unknown.",
             ),
             Panel(
                 "Components that can be scraped",
@@ -236,6 +277,17 @@ def _processing() -> Dashboard:
                 description="Throughput: executions finished per interval, by outcome.",
             ),
             Panel(
+                "Running passes: time running and current stage",
+                "table",
+                [
+                    (f"attribution:pass_running_seconds{{{_CHECK}}}", "{{installation}} {{config}}"),
+                    (f"attribution:current_stage{{{_CHECK}}}", "{{installation}} {{config}} {{stage}}"),
+                ],
+                instant=True,
+                description="A pass runs from its start until it finishes. Its stage counts are the work waiting"
+                " in each stage; a pass hung in discovery shows 1 in discover.",
+            ),
+            Panel(
                 "Pending executions",
                 "timeseries",
                 [(f"attribution_contexts_pending{{{_CHECK}}}", "{{installation}} {{config}}")],
@@ -323,6 +375,15 @@ def _delivery() -> Dashboard:
                 description="Each output separately. An uncertain delivery timed out without confirmation; it is not a success.",
             ),
             Panel(
+                "Time since each output last accepted a result",
+                "table",
+                [(_LAST_DELIVERY, "{{installation}} {{output}}")],
+                unit="s",
+                instant=True,
+                description="The last successful delivery. Growing while the output's failures grow means results"
+                " pile up undelivered.",
+            ),
+            Panel(
                 "Read-back results",
                 "timeseries",
                 [
@@ -406,6 +467,194 @@ def _versions() -> Dashboard:
     )
 
 
+def _annotation(name: str, expr: str, title: str, text: str = "", color: str = "red", loki: bool = False) -> dict:
+    """Return an annotation that marks each moment its query returns a series or a record."""
+    source = {"type": "loki", "uid": "${loki}"} if loki else {"type": "prometheus", "uid": "${prometheus}"}
+    return {
+        "name": name,
+        "datasource": source,
+        "enable": True,
+        "iconColor": color,
+        "expr": expr,
+        "target": {"refId": "Anno", "expr": expr},
+        "step": "1m",
+        "titleFormat": title,
+        "textFormat": text,
+    }
+
+
+def _started(series: str, window: str = "5m") -> str:
+    """Series that exist now and did not one window ago: the moment something began."""
+    return f"{series} unless {series} offset {window}"
+
+
+_CONFIG_INFO = f'{{__name__=~"attribution_config_info(_ratio)?", {_CHECK}}}'
+_RECORD_STREAM = '{service_name="attribution-records"} | json | installation_id=~"$installation"'
+
+
+def _installation() -> Dashboard:
+    """One installation in detail, with a timeline that lines up changes, failures, alerts and recovery."""
+    return Dashboard(
+        "attribution-installation",
+        "Attribution: Installation details and timeline",
+        "One installation: reporting and progress state, the running pass and its stage, backlog, evidence,"
+        " delivery and versions, over a timeline marked with changes, failures, alerts and recovery.",
+        [
+            Panel("Firing alerts", "table", [(_FIRING, "{{alertname}}")], width=24, height=6, instant=True),
+            Panel(
+                "Reporting state",
+                "table",
+                [(f"attribution:report_state{{{_CHECK}}}", "{{config}} {{state}}")],
+                width=8,
+                instant=True,
+            ),
+            Panel(
+                "Progress state",
+                "table",
+                [(f"attribution:progress_state{{{_CHECK}}}", "{{config}} {{state}}")],
+                width=8,
+                instant=True,
+            ),
+            Panel(
+                "Running pass and stage",
+                "table",
+                [
+                    (f"attribution:pass_running_seconds{{{_CHECK}}}", "{{config}}"),
+                    (f"attribution:current_stage{{{_CHECK}}}", "{{config}} {{stage}}"),
+                ],
+                width=8,
+                instant=True,
+            ),
+            Panel(
+                "Timeline: progress, reporting and alerts",
+                "state-timeline",
+                [
+                    (f"attribution:progress_state{{{_CHECK}}}", "progress {{config}} {{state}}"),
+                    (f"attribution:report_state{{{_CHECK}}}", "reporting {{config}} {{state}}"),
+                    (_FIRING, "alert {{alertname}}"),
+                ],
+                width=24,
+                description="When each state held and each alert fired. The markers above the panels show"
+                " version and configuration changes, failed passes, alert starts and the start of recovery.",
+            ),
+            Panel(
+                "Pending executions and time since the last finished one",
+                "timeseries",
+                [
+                    (f"attribution_contexts_pending{{{_CHECK}}}", "pending {{config}}"),
+                    (f"time() - attribution_last_progress_timestamp_seconds{{{_CHECK}}}", "since progress {{config}}"),
+                ],
+            ),
+            Panel(
+                "Discovery lag and its lowest point in each hour",
+                "timeseries",
+                [
+                    (f"attribution:discovery_lag_seconds{{{_CHECK}}}", "lag {{config}}"),
+                    (f"min_over_time(attribution:discovery_lag_seconds{{{_CHECK}}}[1h])", "floor {{config}}"),
+                ],
+                unit="s",
+                description="A rising floor means discovery falls further behind; a falling floor means it catches up.",
+            ),
+            Panel(
+                "Executions by outcome",
+                "timeseries",
+                [
+                    (
+                        f'sum by (status) (count_over_time({RECORDS} | kind="context_finished" [$__interval]))',
+                        "{{status}}",
+                    )
+                ],
+                loki=True,
+            ),
+            Panel(
+                "Work in each stage",
+                "timeseries",
+                [(f"attribution_contexts_in_stage{{{_CHECK}}}", "{{config}} {{stage}}")],
+            ),
+            Panel(
+                "Evidence failures by source",
+                "timeseries",
+                [
+                    (
+                        f'sum by (evidence_source, status) (count_over_time({RECORDS} | kind="evidence"'
+                        ' | execution_context_id="" | status=~"collection_failed|unavailable|not_sent|truncated|rejected"'
+                        " [$__interval]))",
+                        "{{evidence_source}} {{status}}",
+                    )
+                ],
+                loki=True,
+            ),
+            Panel(
+                "Deliveries by destination and result",
+                "timeseries",
+                [
+                    (
+                        f'sum by (destination, status) (count_over_time({RECORDS} | kind="delivery" | source="report"'
+                        ' | execution_context_id!="" [$__interval]))',
+                        "{{destination}} {{status}}",
+                    )
+                ],
+                loki=True,
+            ),
+            Panel(
+                "Time since each output last accepted a result",
+                "table",
+                [(_LAST_DELIVERY, "{{output}}")],
+                unit="s",
+                instant=True,
+            ),
+            Panel(
+                "Running and target versions",
+                "table",
+                [
+                    (f"attribution:running_version{{{_CHECK}}}", "running {{component}} {{version}}"),
+                    (f"attribution:target_version{{{_CHECK}}}", "target {{component}} {{version}}"),
+                ],
+                instant=True,
+            ),
+            Panel(
+                "Recent pass outcomes",
+                "logs",
+                [(f'{RECORDS} | kind="pass_finished"', "")],
+                loki=True,
+                width=24,
+                description="Each finished pass with its status, reason and counts. Open a record for its pass_id"
+                " and follow it into the execution records and traces.",
+            ),
+        ],
+        annotations=[
+            _annotation(
+                "Version change",
+                _started(f"attribution:running_version{{{_CHECK}}}", "10m"),
+                "{{component}} {{version}}",
+                color="blue",
+            ),
+            _annotation(
+                "Configuration change",
+                f"last_over_time({_CONFIG_INFO}[1d]) unless last_over_time({_CONFIG_INFO}[1d] offset 10m)",
+                "{{config}} {{fingerprint}}",
+                color="purple",
+            ),
+            _annotation("Alert fired", _started(_FIRING), "{{alertname}}", "{{config}}{{destination}}"),
+            _annotation(
+                "Pass failed",
+                f'{_RECORD_STREAM} | kind="pass_finished" | status=~"failed|partial"',
+                "{{config}} {{status}}",
+                "{{reason_code}}",
+                color="orange",
+                loki=True,
+            ),
+            _annotation(
+                "Recovery started",
+                _started(f'attribution:progress_state{{state="recovering", {_CHECK}}}'),
+                "{{config}} recovering",
+                color="green",
+            ),
+        ],
+        single_installation=True,
+    )
+
+
 _GROUP = 'consumer_group=~"$consumer_group"'
 
 
@@ -483,7 +732,10 @@ def _kafka() -> Dashboard:
 
 def dashboards() -> dict[str, dict[str, Any]]:
     """Return every supplied dashboard by its file name."""
-    return {f"{d.uid}.json": d.to_json() for d in (_overview(), _processing(), _delivery(), _versions(), _kafka())}
+    return {
+        f"{d.uid}.json": d.to_json()
+        for d in (_overview(), _installation(), _processing(), _delivery(), _versions(), _kafka())
+    }
 
 
 def render(dashboard: dict[str, Any]) -> str:

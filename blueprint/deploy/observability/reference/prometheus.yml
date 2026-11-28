@@ -16,3 +16,12 @@ scrape_configs:
   # The collector's own metrics: watch the monitoring path itself.
   - job_name: attribution-collector
     static_configs: [{targets: ["collector:8888"]}]
+  # The monitoring stack's own programs: a lost log store, alert router or dashboard shows as an alert.
+  # Prometheus cannot report its own outage; the AttributionWatchdog heartbeat covers that.
+  - job_name: attribution-monitoring
+    static_configs:
+      - {targets: ["localhost:9090"], labels: {monitoring_component: prometheus}}
+      - {targets: ["loki:3100"], labels: {monitoring_component: loki}}
+      - {targets: ["tempo:3200"], labels: {monitoring_component: tempo}}
+      - {targets: ["alertmanager:9093"], labels: {monitoring_component: alertmanager}}
+      - {targets: ["grafana:3000"], labels: {monitoring_component: grafana}}

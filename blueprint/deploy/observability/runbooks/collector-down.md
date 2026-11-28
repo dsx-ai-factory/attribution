@@ -12,7 +12,11 @@ fails (`up` is `0`), or no scrape job named `attribution-collector` exists.
 
 While the collector is down, Blueprint metrics pushed over OTLP, scraped
 component metrics and records may not reach Prometheus or your log platform.
-Other alerts, such as [not-reporting](not-reporting.md), can follow.
+Every check's reporting state is then `unknown`
+(`attribution:report_state{state="unknown"}`): the last report is kept but not
+judged. The per-check metric alerts, such as [not-reporting](not-reporting.md)
+and [stalled](stalled.md), are held instead of firing for every check at
+once, and resume their pending period when the collector returns.
 
 What the alert does not mean:
 

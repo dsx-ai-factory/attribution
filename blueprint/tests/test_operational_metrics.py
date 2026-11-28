@@ -237,7 +237,47 @@ def test_evidence_settlement_is_measured_from_the_job_end_by_outcome(reader):
     ended = {**_ctx("s1"), "end_time": datetime.now(UTC) - timedelta(minutes=30)}
     _run("m-settle", [ended])
     _run("m-settle-fail", [{**ended, "id": "s2"}], collectors=[_collector(raises=ConnectionError("refused"))])
-    complete = _points(reader, "attribution.evidence.settle", source="applog", outcome="complete", installation="site-m")
-    retryable = _points(reader, "attribution.evidence.settle", source="applog", outcome="retryable", installation="site-m")
+    complete = _points(
+        reader, "attribution.evidence.settle", source="applog", outcome="complete", installation="site-m"
+    )
+    retryable = _points(
+        reader, "attribution.evidence.settle", source="applog", outcome="retryable", installation="site-m"
+    )
     assert complete and 1790 < complete[0].min < 1900
     assert retryable
+
+
+def test_a_pass_records_its_start_and_its_stage_while_it_runs(reader):
+    scope = PassScope(config="m-stage", since=WINDOW[0], until=WINDOW[1])
+    pass_metrics = start_pass_metrics(scope, ReportingSettings("site-m", path="test"))
+    labels = {"installation": "site-m", "path": "test", "config": "m-stage"}
+    assert _value(reader, "attribution.pass.last_started.timestamp", **labels) > 0
+    assert _value(reader, "attribution.contexts.in_stage", **labels, stage="discover") == 1
+    pass_metrics.discovered(2)
+    assert _value(reader, "attribution.contexts.in_stage", **labels, stage="discover") == 0
+    first, second = pass_metrics.attempt(_ctx("1")), pass_metrics.attempt(_ctx("2"))
+    first.stage(Stage.ATTRIBUTE)
+    assert _value(reader, "attribution.contexts.in_stage", **labels, stage="collect") == 1
+    assert _value(reader, "attribution.contexts.in_stage", **labels, stage="attribute") == 1
+    first.attributed(True)
+    assert _value(reader, "attribution.contexts.in_stage", **labels, stage="attribute") == 0
+    second.raised(RuntimeError("stuck"))
+    pass_metrics.finish()
+    for stage in Stage:
+        assert _value(reader, "attribution.contexts.in_stage", **labels, stage=stage.value) == 0
+
+
+def test_a_pass_that_ends_mid_execution_resets_every_stage(reader):
+    scope = PassScope(config="m-cut", since=WINDOW[0], until=WINDOW[1])
+    pass_metrics = start_pass_metrics(scope, ReportingSettings("site-m", path="test"))
+    pass_metrics.discovered(1)
+    pass_metrics.attempt(_ctx("1")).stage(Stage.OUTPUT)
+    pass_metrics.finish_raised(KeyboardInterrupt())
+    labels = {"installation": "site-m", "path": "test", "config": "m-cut"}
+    assert _value(reader, "attribution.contexts.in_stage", **labels, stage="output") == 0
+
+
+def test_the_last_successful_delivery_is_recorded_per_output(reader):
+    _run("m-last", [_ctx("1")], outputs=[_ListOutput(), _ListOutput(error=OSError("disk full"))])
+    assert _value(reader, "attribution.output.last_success.timestamp", installation="site-m", output="out0") > 0
+    assert not _points(reader, "attribution.output.last_success.timestamp", installation="site-m", output="out1")

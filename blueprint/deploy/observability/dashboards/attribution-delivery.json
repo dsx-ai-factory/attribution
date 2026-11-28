@@ -42,6 +42,21 @@
       }
     ]
   },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "Attribution dashboards",
+      "type": "dashboards",
+      "tags": [
+        "attribution"
+      ],
+      "asDropdown": true,
+      "includeVars": true,
+      "keepTime": true
+    }
+  ],
   "panels": [
     {
       "id": 1,
@@ -73,6 +88,38 @@
     },
     {
       "id": 2,
+      "type": "table",
+      "title": "Time since each output last accepted a result",
+      "description": "The last successful delivery. Growing while the output's failures grow means results pile up undelivered.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - attribution_output_last_success_timestamp_seconds{installation=~\"$installation\"}",
+          "legendFormat": "{{installation}} {{output}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 3,
       "type": "timeseries",
       "title": "Read-back results",
       "description": "Verified results were found in the output after their acknowledgement.",
@@ -81,7 +128,7 @@
         "uid": "${loki}"
       },
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 8,
         "w": 12,
         "h": 8
@@ -100,7 +147,7 @@
       "options": {}
     },
     {
-      "id": 3,
+      "id": 4,
       "type": "timeseries",
       "title": "Close and flush failures",
       "description": "",
@@ -109,8 +156,8 @@
         "uid": "${loki}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 8,
+        "x": 0,
+        "y": 16,
         "w": 12,
         "h": 8
       },
@@ -128,7 +175,7 @@
       "options": {}
     },
     {
-      "id": 4,
+      "id": 5,
       "type": "timeseries",
       "title": "Write time per output (95th percentile)",
       "description": "",
@@ -137,7 +184,7 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 16,
         "w": 12,
         "h": 8
@@ -158,7 +205,7 @@
       "options": {}
     },
     {
-      "id": 5,
+      "id": 6,
       "type": "timeseries",
       "title": "Delay from job end to result",
       "description": "Separate from discovery lag, which the Processing dashboard shows.",
@@ -167,8 +214,8 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 16,
+        "x": 0,
+        "y": 24,
         "w": 12,
         "h": 8
       },

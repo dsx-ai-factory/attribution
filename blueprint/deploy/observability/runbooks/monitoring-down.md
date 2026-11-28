@@ -1,0 +1,71 @@
+# Alert: AttributionMonitoringDown
+
+**Severity: page** for `loki` and `alertmanager`; **ticket** for the other
+programs.
+
+Source: Prometheus metrics.
+
+## What the alert means
+
+Prometheus cannot scrape one program of the monitoring stack in the
+`attribution-monitoring` scrape job. The `monitoring_component` label names
+it.
+
+- `loki`: the log store is down. Records are not stored or queried, and the
+  record alerts (evidence, delivery, read-back, completeness) cannot fire.
+- `alertmanager`: alerts are not routed, so no notification arrives.
+- `tempo`: traces are not stored.
+- `grafana`: the dashboards cannot be opened.
+- `prometheus`: Prometheus scrapes itself, so this series disappears rather
+  than becoming `0` when it stops. The heartbeat of
+  [watchdog](watchdog.md) covers a stopped Prometheus.
+
+What the alert does not mean:
+
+- It does not mean that attribution stopped. Blueprint passes run without a
+  monitoring stack.
+
+## Parameters
+
+| Parameter | Value |
+| --- | --- |
+| Source | Prometheus |
+| Expression | `max by (monitoring_component) (up{job="attribution-monitoring", monitoring_component=~"loki\|alertmanager"}) == 0` (page), and the same with `!~` (ticket). |
+| Window | None. The rule reads the latest `up` value. |
+| Evaluation interval (tier) | 1 minute, in the global alert group. |
+| Pending (`for`) | 4 minutes. |
+| Labels | `severity="page"` or `severity="ticket"`, `monitoring_component`. |
+| Deduplication key | `attribution:<monitoring_component>:monitoring-down` |
+| Expectation fields | None. The alert is global. |
+
+## Steps
+
+1. Check which program is down:
+
+   ```promql
+   up{job="attribution-monitoring"}
+   ```
+
+2. Read the last scrape error of the target in your Prometheus target view.
+
+3. Check the program's process or Pods and its logs. Look for a full disk,
+   an out-of-memory kill or a configuration error at start.
+
+4. Restart the program through its normal deployment. The collector queues
+   records and traces for a while; check [export-failing](export-failing.md)
+   after the restart.
+
+5. Escalate to the owner of the monitoring stack. Include the program, the
+   scrape error and the time it started.
+
+## Confirm recovery
+
+`up{job="attribution-monitoring", monitoring_component="<program>"}` returns
+`1`.
+
+## Maintenance and retired installations
+
+The alert has no `installation` label, so neither an `AttributionMaintenance`
+inhibition nor `retired: true` affects it. To silence it during planned work
+on the monitoring stack, create a silence in your alert manager for that
+time.

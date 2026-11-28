@@ -31,7 +31,7 @@ def _alerts() -> dict[str, str]:
 def test_every_alert_has_a_runbook_with_the_standard_sections(alert, runbook):
     text = (RUNBOOKS / runbook).read_text()
     assert text.splitlines()[0] == f"# Alert: {alert}"
-    assert re.search(r"\*\*Severity: (page|ticket|info)\*\*", text)
+    assert re.search(r"\*\*Severity: (page|ticket|info|heartbeat)\*\*", text)
     positions = [text.index(heading) for heading in HEADINGS]
     assert positions == sorted(positions), runbook
 

@@ -1,0 +1,590 @@
+{
+  "uid": "attribution-installation",
+  "title": "Attribution: Installation details and timeline",
+  "description": "One installation: reporting and progress state, the running pass and its stage, backlog, evidence, delivery and versions, over a timeline marked with changes, failures, alerts and recovery.",
+  "tags": [
+    "attribution",
+    "observability"
+  ],
+  "schemaVersion": 39,
+  "editable": true,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "templating": {
+    "list": [
+      {
+        "name": "prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "label": "Metrics"
+      },
+      {
+        "name": "loki",
+        "type": "datasource",
+        "query": "loki",
+        "label": "Records"
+      },
+      {
+        "name": "installation",
+        "type": "query",
+        "label": "Installation",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${prometheus}"
+        },
+        "query": "label_values(attribution:expected_installation, installation)",
+        "multi": false,
+        "includeAll": false,
+        "refresh": 2
+      }
+    ]
+  },
+  "annotations": {
+    "list": [
+      {
+        "name": "Version change",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${prometheus}"
+        },
+        "enable": true,
+        "iconColor": "blue",
+        "expr": "attribution:running_version{installation=~\"$installation\"} unless attribution:running_version{installation=~\"$installation\"} offset 10m",
+        "target": {
+          "refId": "Anno",
+          "expr": "attribution:running_version{installation=~\"$installation\"} unless attribution:running_version{installation=~\"$installation\"} offset 10m"
+        },
+        "step": "1m",
+        "titleFormat": "{{component}} {{version}}",
+        "textFormat": ""
+      },
+      {
+        "name": "Configuration change",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${prometheus}"
+        },
+        "enable": true,
+        "iconColor": "purple",
+        "expr": "last_over_time({__name__=~\"attribution_config_info(_ratio)?\", installation=~\"$installation\"}[1d]) unless last_over_time({__name__=~\"attribution_config_info(_ratio)?\", installation=~\"$installation\"}[1d] offset 10m)",
+        "target": {
+          "refId": "Anno",
+          "expr": "last_over_time({__name__=~\"attribution_config_info(_ratio)?\", installation=~\"$installation\"}[1d]) unless last_over_time({__name__=~\"attribution_config_info(_ratio)?\", installation=~\"$installation\"}[1d] offset 10m)"
+        },
+        "step": "1m",
+        "titleFormat": "{{config}} {{fingerprint}}",
+        "textFormat": ""
+      },
+      {
+        "name": "Alert fired",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${prometheus}"
+        },
+        "enable": true,
+        "iconColor": "red",
+        "expr": "ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=~\"$installation\"} unless ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=~\"$installation\"} offset 5m",
+        "target": {
+          "refId": "Anno",
+          "expr": "ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=~\"$installation\"} unless ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=~\"$installation\"} offset 5m"
+        },
+        "step": "1m",
+        "titleFormat": "{{alertname}}",
+        "textFormat": "{{config}}{{destination}}"
+      },
+      {
+        "name": "Pass failed",
+        "datasource": {
+          "type": "loki",
+          "uid": "${loki}"
+        },
+        "enable": true,
+        "iconColor": "orange",
+        "expr": "{service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"pass_finished\" | status=~\"failed|partial\"",
+        "target": {
+          "refId": "Anno",
+          "expr": "{service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"pass_finished\" | status=~\"failed|partial\""
+        },
+        "step": "1m",
+        "titleFormat": "{{config}} {{status}}",
+        "textFormat": "{{reason_code}}"
+      },
+      {
+        "name": "Recovery started",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${prometheus}"
+        },
+        "enable": true,
+        "iconColor": "green",
+        "expr": "attribution:progress_state{state=\"recovering\", installation=~\"$installation\"} unless attribution:progress_state{state=\"recovering\", installation=~\"$installation\"} offset 5m",
+        "target": {
+          "refId": "Anno",
+          "expr": "attribution:progress_state{state=\"recovering\", installation=~\"$installation\"} unless attribution:progress_state{state=\"recovering\", installation=~\"$installation\"} offset 5m"
+        },
+        "step": "1m",
+        "titleFormat": "{{config}} recovering",
+        "textFormat": ""
+      }
+    ]
+  },
+  "links": [
+    {
+      "title": "Attribution dashboards",
+      "type": "dashboards",
+      "tags": [
+        "attribution"
+      ],
+      "asDropdown": true,
+      "includeVars": true,
+      "keepTime": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Firing alerts",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=~\"$installation\"}",
+          "legendFormat": "{{alertname}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Reporting state",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution:report_state{installation=~\"$installation\"}",
+          "legendFormat": "{{config}} {{state}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Progress state",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 6,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution:progress_state{installation=~\"$installation\"}",
+          "legendFormat": "{{config}} {{state}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Running pass and stage",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 6,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution:pass_running_seconds{installation=~\"$installation\"}",
+          "legendFormat": "{{config}}",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "expr": "attribution:current_stage{installation=~\"$installation\"}",
+          "legendFormat": "{{config}} {{stage}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 5,
+      "type": "state-timeline",
+      "title": "Timeline: progress, reporting and alerts",
+      "description": "When each state held and each alert fired. The markers above the panels show version and configuration changes, failed passes, alert starts and the start of recovery.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution:progress_state{installation=~\"$installation\"}",
+          "legendFormat": "progress {{config}} {{state}}"
+        },
+        {
+          "refId": "B",
+          "expr": "attribution:report_state{installation=~\"$installation\"}",
+          "legendFormat": "reporting {{config}} {{state}}"
+        },
+        {
+          "refId": "C",
+          "expr": "ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=~\"$installation\"}",
+          "legendFormat": "alert {{alertname}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Pending executions and time since the last finished one",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution_contexts_pending{installation=~\"$installation\"}",
+          "legendFormat": "pending {{config}}"
+        },
+        {
+          "refId": "B",
+          "expr": "time() - attribution_last_progress_timestamp_seconds{installation=~\"$installation\"}",
+          "legendFormat": "since progress {{config}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Discovery lag and its lowest point in each hour",
+      "description": "A rising floor means discovery falls further behind; a falling floor means it catches up.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 22,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution:discovery_lag_seconds{installation=~\"$installation\"}",
+          "legendFormat": "lag {{config}}"
+        },
+        {
+          "refId": "B",
+          "expr": "min_over_time(attribution:discovery_lag_seconds{installation=~\"$installation\"}[1h])",
+          "legendFormat": "floor {{config}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Executions by outcome",
+      "description": "",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"context_finished\" [$__interval]))",
+          "legendFormat": "{{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Work in each stage",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 30,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution_contexts_in_stage{installation=~\"$installation\"}",
+          "legendFormat": "{{config}} {{stage}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Evidence failures by source",
+      "description": "",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 38,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (evidence_source, status) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"evidence\" | execution_context_id=\"\" | status=~\"collection_failed|unavailable|not_sent|truncated|rejected\" [$__interval]))",
+          "legendFormat": "{{evidence_source}} {{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Deliveries by destination and result",
+      "description": "",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 38,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (destination, status) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"delivery\" | source=\"report\" | execution_context_id!=\"\" [$__interval]))",
+          "legendFormat": "{{destination}} {{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "Time since each output last accepted a result",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 46,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - attribution_output_last_success_timestamp_seconds{installation=~\"$installation\"}",
+          "legendFormat": "{{output}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "Running and target versions",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 46,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution:running_version{installation=~\"$installation\"}",
+          "legendFormat": "running {{component}} {{version}}",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "expr": "attribution:target_version{installation=~\"$installation\"}",
+          "legendFormat": "target {{component}} {{version}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 14,
+      "type": "logs",
+      "title": "Recent pass outcomes",
+      "description": "Each finished pass with its status, reason and counts. Open a record for its pass_id and follow it into the execution records and traces.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 54,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"pass_finished\"",
+          "legendFormat": ""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    }
+  ]
+}

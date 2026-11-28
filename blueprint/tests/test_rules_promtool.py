@@ -41,20 +41,26 @@ def _alert(name: str, slug: str, summary: str, labels: dict[str, str], dedup: st
     }
 
 
-def _run(tmp_path, rules, series, tests):
+def _run(tmp_path, rules, series, tests, *, collector=True, exprs=()):
+    """Evaluate alert tests, and PromQL tests given as ``exprs``, over the series; the collector is up by default."""
+    series = [*series, _collector_up()] if collector else series
+    test = {"interval": "1m", "input_series": series, "alert_rule_test": tests}
+    if exprs:
+        test["promql_expr_test"] = list(exprs)
     test_file = tmp_path / "test.yaml"
     test_file.write_text(
         yaml.safe_dump(
-            {
-                "rule_files": [str(rules)],
-                "evaluation_interval": "1m",
-                "tests": [{"interval": "1m", "input_series": series, "alert_rule_test": tests}],
-            },
+            {"rule_files": [str(rules)], "evaluation_interval": "1m", "tests": [test]},
             sort_keys=False,
         )
     )
     result = subprocess.run([PROMTOOL, "test", "rules", str(test_file)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def _collector_up():
+    """The collector is scraped, so the monitoring path works and checks are judged."""
+    return _series("up", {"job": "attribution-collector", "instance": "collector:8888"}, "1x400")
 
 
 def _fresh_events():
@@ -165,3 +171,244 @@ def test_promtool_accepts_every_rendered_rule(rules):
     result = subprocess.run([PROMTOOL, "check", "rules", str(rules)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "SUCCESS" in result.stdout
+
+
+def _global(name: str, slug: str, summary: str, severity: str, labels: dict[str, str], dedup: str) -> dict:
+    return {
+        "exp_labels": {"severity": severity, **labels},
+        "exp_annotations": {"summary": summary, "runbook_url": f"{RUNBOOKS}/{slug}.md", "dedup_key": dedup},
+    }
+
+
+def _running_pass(pending: str) -> list[dict[str, str]]:
+    """A pass of hourly that started at 10 minutes and never finished, with the given pending gauge."""
+    return [
+        _series("attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "succeeded"}, "0x400"),
+        _series("attribution_pass_last_started_timestamp_seconds", SLURM, "600x400"),
+        _series("attribution_last_progress_timestamp_seconds", SLURM, "0x400"),
+        _series("attribution_contexts_pending", SLURM, pending),
+        _series("attribution_contexts_in_stage", {**SLURM, "stage": "discover"}, "1x400"),
+        _fresh_events(),
+    ]
+
+
+def test_a_pass_that_discovers_nothing_past_the_stall_threshold_is_hung(tmp_path, rules):
+    labels = {**SLURM, "severity": "page", "alerts": "page", "owner": "example-team", "tier": "M3"}
+    fired = _alert(
+        "AttributionPassHung",
+        "pass-hung",
+        "A pass of hourly on example-slurm has run for 1h 0m 0s without discovering or finishing any work.",
+        labels,
+        "attribution:example-slurm:production:hourly:pass-hung",
+    )
+    _run(
+        tmp_path,
+        rules,
+        _running_pass("0x400"),
+        [
+            {"eval_time": "30m", "alertname": "AttributionPassHung", "exp_alerts": []},
+            {"eval_time": "70m", "alertname": "AttributionPassHung", "exp_alerts": [fired]},
+        ],
+        exprs=[
+            {
+                "expr": "attribution:current_stage",
+                "eval_time": "30m",
+                "exp_samples": [
+                    {
+                        "labels": 'attribution:current_stage{config="hourly", installation="example-slurm",'
+                        ' path="production", stage="discover"}',
+                        "value": 1,
+                    }
+                ],
+            },
+            {
+                "expr": "attribution:pass_running_seconds",
+                "eval_time": "30m",
+                "exp_samples": [
+                    {
+                        "labels": 'attribution:pass_running_seconds{config="hourly",'
+                        ' installation="example-slurm", path="production"}',
+                        "value": 1200,
+                    }
+                ],
+            },
+        ],
+    )
+
+
+def test_a_running_pass_with_pending_work_is_stalled_not_hung(tmp_path, rules):
+    _run(
+        tmp_path,
+        rules,
+        _running_pass("5x400"),
+        [{"eval_time": "70m", "alertname": "AttributionPassHung", "exp_alerts": []}],
+    )
+
+
+def test_discovery_that_falls_further_behind_alerts_and_catching_up_does_not(tmp_path, rules):
+    labels = {**SLURM, "severity": "page", "alerts": "page", "owner": "example-team", "tier": "M3"}
+    fired = _alert(
+        "AttributionFallingBehind",
+        "falling-behind",
+        "Discovery of hourly on example-slurm is behind and fell a further 1h 0m 0s behind over the last window;"
+        " it is not catching up.",
+        labels,
+        "attribution:example-slurm:production:hourly:falling-behind",
+    )
+    behind = [
+        _series("attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "succeeded"}, "0+60x400"),
+        _series("attribution_discovery_watermark_timestamp_seconds", SLURM, "0x400"),
+        _fresh_events(),
+    ]
+    _run(
+        tmp_path, rules, behind, [{"eval_time": "270m", "alertname": "AttributionFallingBehind", "exp_alerts": [fired]}]
+    )
+    catching_up = [
+        *behind[:1],
+        _series("attribution_discovery_watermark_timestamp_seconds", SLURM, "-36000+120x400"),
+        behind[2],
+    ]
+    _run(
+        tmp_path, rules, catching_up, [{"eval_time": "120m", "alertname": "AttributionFallingBehind", "exp_alerts": []}]
+    )
+
+
+def test_while_the_collector_is_down_checks_are_unknown_and_do_not_alert(tmp_path, rules):
+    late = [_series("attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "succeeded"}, "0x400")]
+    state = 'attribution:report_state{{config="hourly", installation="example-slurm", path="production", state="{}"}}'
+    query = 'attribution:report_state{installation="example-slurm", config="hourly"}'
+    _run(
+        tmp_path,
+        rules,
+        late,
+        [{"eval_time": "3h", "alertname": "AttributionNotReporting", "exp_alerts": []}],
+        collector=False,
+        exprs=[{"expr": query, "eval_time": "3h", "exp_samples": [{"labels": state.format("unknown"), "value": 1}]}],
+    )
+    _run(
+        tmp_path,
+        rules,
+        late,
+        [],
+        exprs=[
+            {"expr": query, "eval_time": "3h", "exp_samples": [{"labels": state.format("not_reporting"), "value": 1}]}
+        ],
+    )
+
+
+def test_monitoring_stack_problems_alert(tmp_path, rules):
+    monitoring = {"job": "attribution-monitoring"}
+    series = [
+        _series("up", {**monitoring, "monitoring_component": "loki", "instance": "loki:3100"}, "0x30"),
+        _series("up", {**monitoring, "monitoring_component": "grafana", "instance": "grafana:3000"}, "0x30"),
+        _series("prometheus_config_last_reload_successful", {"job": "prometheus", "instance": "p"}, "0x30"),
+        _series(
+            "alertmanager_notifications_failed_total",
+            {"integration": "webhook", "reason": "other", "job": "a"},
+            "0+1x30",
+        ),
+        _series("otelcol_exporter_send_failed_log_records_total", {"exporter": "otlphttp/loki", "job": "c"}, "0+5x30"),
+    ]
+
+    def down(component, severity):
+        return _global(
+            "AttributionMonitoringDown",
+            "monitoring-down",
+            f"{component} of the monitoring stack cannot be scraped.",
+            severity,
+            {"monitoring_component": component},
+            f"attribution:{component}:monitoring-down",
+        )
+
+    _run(
+        tmp_path,
+        rules,
+        series,
+        [
+            {
+                "eval_time": "10m",
+                "alertname": "AttributionMonitoringDown",
+                "exp_alerts": [down("grafana", "ticket"), down("loki", "page")],
+            },
+            {
+                "eval_time": "10m",
+                "alertname": "AttributionMonitoringConfigFailing",
+                "exp_alerts": [
+                    _global(
+                        "AttributionMonitoringConfigFailing",
+                        "monitoring-config-failing",
+                        "prometheus failed to evaluate a rule or to load its rules or configuration; alerts that depend on it"
+                        " can stay silent.",
+                        "page",
+                        {"job": "prometheus"},
+                        "attribution:prometheus:monitoring-config-failing",
+                    )
+                ],
+            },
+            {
+                "eval_time": "10m",
+                "alertname": "AttributionNotificationsFailing",
+                "exp_alerts": [
+                    _global(
+                        "AttributionNotificationsFailing",
+                        "notifications-failing",
+                        "Alertmanager failed to deliver notifications through webhook in the last 15 minutes.",
+                        "page",
+                        {"integration": "webhook"},
+                        "attribution:webhook:notifications-failing",
+                    )
+                ],
+            },
+            {
+                "eval_time": "10m",
+                "alertname": "AttributionExportFailing",
+                "exp_alerts": [
+                    _global(
+                        "AttributionExportFailing",
+                        "export-failing",
+                        "The collector failed to export records in the last 15 minutes.",
+                        "page",
+                        {"signal": "records"},
+                        "attribution:records:export-failing",
+                    )
+                ],
+            },
+        ],
+    )
+
+
+def test_the_watchdog_always_fires(tmp_path, rules):
+    watchdog = {
+        "exp_labels": {"severity": "heartbeat"},
+        "exp_annotations": {
+            "summary": "Always firing while rules evaluate and notifications flow; its absence at the heartbeat"
+            " receiver means the alert path itself is down.",
+            "runbook_url": f"{RUNBOOKS}/watchdog.md",
+            "dedup_key": "attribution:watchdog",
+        },
+    }
+    _run(tmp_path, rules, [], [{"eval_time": "1m", "alertname": "AttributionWatchdog", "exp_alerts": [watchdog]}])
+
+
+def test_every_dashboard_query_is_valid_promql(tmp_path):
+    from attribution_blueprint.monitoring.dashboards import dashboards
+
+    exprs = []
+    for dashboard in dashboards().values():
+        sources = [*dashboard["panels"], *dashboard["annotations"]["list"]]
+        for item in sources:
+            if item["datasource"]["type"] != "prometheus":
+                continue
+            for expr in [t["expr"] for t in item.get("targets", [])] or [item["expr"]]:
+                exprs.append(
+                    expr.replace("$__interval", "1m").replace("$installation", "a|b").replace("$consumer_group", ".*")
+                )
+    rules = {
+        "groups": [
+            {"name": "dashboards", "rules": [{"record": f"dashboard:q{i}", "expr": e} for i, e in enumerate(exprs)]}
+        ]
+    }
+    path = tmp_path / "dashboards.yaml"
+    path.write_text(yaml.safe_dump(rules))
+    result = subprocess.run([PROMTOOL, "check", "rules", str(path)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
