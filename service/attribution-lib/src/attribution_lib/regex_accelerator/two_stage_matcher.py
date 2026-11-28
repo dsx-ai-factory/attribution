@@ -10,7 +10,7 @@ Stage 2: Apply full Python regexes (with capturing groups) only to candidates
 """
 
 import re
-from collections.abc import Hashable, Mapping
+from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, Optional, overload
 
@@ -20,6 +20,7 @@ from .regex_literal_extractor import (
     extract_best_literals_from_corpus,
     extract_literals_from_regex,
     pattern_ignores_case,
+    required_literal_covers,
 )
 
 AutomatonValue = tuple[str, list[Hashable]]
@@ -180,12 +181,66 @@ class TwoStageMatcher:
                     for literal in good_literals:
                         add_literal(literal, key)
 
+        # The strategies above can keep the literals of only some alternatives
+        # of a branch. A line matching another alternative would then never
+        # reach stage 2, so replace such a selection with one that every match
+        # contains, or check the pattern on every line.
+        unfiltered = self._replace_partial_literals(
+            literal_to_patterns, folded_literal_to_patterns, add_literal, min_literal_length
+        )
+
         # Add literals to the Aho-Corasick automatons and finalize the ones that have words
         self.has_automaton = add_words(self.automaton, literal_to_patterns)
         self.has_folded_automaton = add_words(self.folded_automaton, folded_literal_to_patterns)
 
         # Patterns with no literal need to be checked on every line
-        self.always_check = [p.key for p in self.patterns.values() if p.literal is None]
+        self.always_check = [p.key for p in self.patterns.values() if p.literal is None or p.key in unfiltered]
+
+    def _replace_partial_literals(
+        self,
+        literal_to_patterns: dict[str, list[Hashable]],
+        folded_literal_to_patterns: dict[str, list[Hashable]],
+        add_literal: Callable[[str, Hashable], None],
+        min_literal_length: int,
+    ) -> set[Hashable]:
+        """
+        Make sure each pattern's indexed literals appear in every match of the pattern.
+
+        A selection passes when, for one required literal set of the pattern,
+        each literal of that set contains an indexed literal. Literals of a
+        case-insensitive pattern are compared case-folded, the way its
+        automaton matches them. Otherwise the selection is dropped and the
+        strongest required set whose literals are all at least
+        min_literal_length long is indexed instead.
+
+        Returns:
+            keys of patterns left with no usable literal, to check on every line
+        """
+        literals_by_key: dict[Hashable, list[str]] = {}
+        for target in (literal_to_patterns, folded_literal_to_patterns):
+            for literal, keys in target.items():
+                for key in keys:
+                    literals_by_key.setdefault(key, []).append(literal)
+
+        unfiltered: set[Hashable] = set()
+        for key, literals in literals_by_key.items():
+            ignores_case = self.patterns[key].ignores_case
+            covers = required_literal_covers(self.patterns[key].regex_str)
+            compared = [frozenset(_fold_case(lit) for lit in cover) for cover in covers] if ignores_case else covers
+            if any(all(any(lit in required for lit in literals) for required in cover) for cover in compared):
+                continue
+            target = folded_literal_to_patterns if ignores_case else literal_to_patterns
+            for literal in literals:
+                target[literal].remove(key)
+                if not target[literal]:
+                    del target[literal]
+            usable = next((cover for cover in covers if min(len(lit) for lit in cover) >= min_literal_length), None)
+            if usable is None:
+                unfiltered.add(key)
+                continue
+            for literal in sorted(usable):
+                add_literal(literal, key)
+        return unfiltered
 
     def candidates(self, line: str) -> set[Hashable]:
         """
