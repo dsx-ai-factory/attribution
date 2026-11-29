@@ -195,7 +195,7 @@
       "id": 2,
       "type": "table",
       "title": "Reporting state",
-      "description": "While a check is unknown, its row also says why, the state it had before, and whether its last report is already past the deadline, with the seconds since that report.",
+      "description": "While a check is unknown, its row also says why, the state it had before, the result of its last pass, and whether its last report is already past the deadline, with the seconds since that report and the seconds left before the deadline (negative once it has passed).",
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"
@@ -217,7 +217,14 @@
         {
           "refId": "B",
           "expr": "attribution:unknown_check{installation=\"$installation\"}",
-          "legendFormat": "{{config}} unknown: {{reason}}, was {{last_known}}, deadline {{deadline}}",
+          "legendFormat": "{{config}} unknown: {{reason}}, was {{last_known}}, last pass {{last_result}}, deadline {{deadline}}",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "C",
+          "expr": "attribution:unknown_check_deadline_in_seconds{installation=\"$installation\"}",
+          "legendFormat": "{{config}} deadline in",
           "instant": true,
           "format": "table"
         }

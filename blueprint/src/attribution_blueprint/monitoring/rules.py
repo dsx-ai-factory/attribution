@@ -389,7 +389,8 @@ class RuleRenderer:
                 "The collector that forwards attribution metrics and records cannot be scraped.",
                 "collector-down",
                 (),
-            )
+            ),
+            fix="Restore the collector first (see the runbook)",
         )
         yield _with_unknown_checks(
             self._alert(
@@ -406,6 +407,7 @@ class RuleRenderer:
                 ("signal",),
             ),
             'eq $labels.signal "metrics"',
+            fix="Fix the collector's metric export first (see the runbook)",
         )
         for severity, match in ((_PAGE, "=~"), (_TICKET, "!~")):
             yield self._alert(
@@ -577,14 +579,33 @@ _UNKNOWN_CHECKS = (
     "{{ . | first | value }}{{ else }}0{{ end }}{{ end }} of them are past their reporting deadline by their last"
     " report and show as not reporting once metrics arrive again, unless newer reports come with them."
 )
+# Up to ten checks of each kind, by name: those already late, then those on time, the soonest due first.
+_CHECK_NAME = (
+    "{{ $c.Labels.installation }}{{ with $c.Labels.path }}/{{ . }}{{ end }}/{{ $c.Labels.config }}"
+    '{{ if eq $c.Labels.last_result "none" }} (no pass yet{{ else }} (last pass {{ $c.Labels.last_result }}{{ end }}'
+)
+_UNKNOWN_NAMES = (
+    '{{ with query `sort_desc(topk(10, attribution:unknown_check{deadline="passed"}))` }} Late:'
+    "{{ range $i, $c := . }}{{ if $i }},{{ end }} " + _CHECK_NAME + "{{ if gt $c.Value 1e300 }}, never reported)"
+    "{{ else }}, reported {{ $c.Value | humanizeDuration }} ago){{ end }}{{ end }}.{{ end }}"
+    "{{ with query `sort(bottomk(10, attribution:unknown_check_deadline_in_seconds >= 0))` }} Due:"
+    "{{ range $i, $c := . }}{{ if $i }},{{ end }} " + _CHECK_NAME + ", late in {{ $c.Value | humanizeDuration }})"
+    "{{ end }}.{{ end }}"
+    "{{ with query `count(attribution:unknown_check) - 20 > 0` }} And up to {{ . | first | value }} more.{{ end }}"
+)
 
 
-def _with_unknown_checks(alert: dict[str, Any], when: str = "") -> dict[str, Any]:
-    """Add how many checks the outage leaves unknown, and how many are already late, to a monitoring-path alert.
+def _with_unknown_checks(alert: dict[str, Any], when: str = "", *, fix: str) -> dict[str, Any]:
+    """Add the checks the outage leaves unknown to a monitoring-path alert: how many, how many are already late,
+    which ones with their last result and time to their deadline, and what to do first.
 
-    ``when`` is a template condition for alerts that only sometimes leave checks unknown.
+    ``when`` is a template condition for alerts that only sometimes leave checks unknown; ``fix`` is the first step.
     """
-    text = f"{{{{ if {when} }}}}{_UNKNOWN_CHECKS}{{{{ end }}}}" if when else _UNKNOWN_CHECKS
+    unknown = (
+        f"{_UNKNOWN_CHECKS}{_UNKNOWN_NAMES} {fix}: nothing is known to be wrong with these checks; they are unknown"
+        " because their reports cannot be read."
+    )
+    text = f"{{{{ if {when} }}}}{unknown}{{{{ end }}}}" if when else unknown
     alert["annotations"]["description"] = text
     return alert
 
@@ -606,7 +627,8 @@ def _unknown_check_rules() -> Iterator[dict[str, Any]]:
     """Each unknown check, valued by the seconds since its last report (+Inf when it never reported).
 
     Labels say why it is unknown (``reason``, collector_down before metric_export_failing), the state it had
-    before the monitoring path failed (``last_known``: current, not_reporting or none), and whether its last
+    before the monitoring path failed (``last_known``: current, not_reporting or none), the status of its last
+    finished pass (``last_result``, or none), and whether its last
     report is already past its deadline (``deadline``: passed, not_passed or none), in which case the check
     shows as not reporting as soon as the path recovers, unless newer reports arrive with it.
     """
@@ -622,8 +644,16 @@ def _unknown_check_rules() -> Iterator[dict[str, Any]]:
     )
     detail = (
         f" + {_ON_CHECK} group_left(last_known) (attribution:report_last_known_state * 0)"
+        f" + {_ON_CHECK} group_left(last_result) (attribution:pass_last_result * 0)"
         f" + on() group_left(reason) (({reason}) * 0)"
     )
+    yield {
+        "record": "attribution:unknown_check_deadline_in_seconds",
+        "expr": "((max by (installation, path, config) (attribution:expected_pass_deadline_seconds)"
+        f" - {_ON_CHECK} (time() - attribution:pass_last_report:timestamp))"
+        f' and {_ON_CHECK} attribution:report_state{{state="unknown"}})'
+        f" + {_ON_CHECK} group_left(last_result) (attribution:pass_last_result * 0)",
+    }
     for label, judged in (
         ("passed", f"{age} > {deadline}"),
         ("not_passed", f"{age} <= {deadline}"),
@@ -748,6 +778,16 @@ _STATE_RULES_RAW: list[dict[str, Any]] = [
     },
     # What is known about an unknown check. The time each judged state was last seen is kept, so the state a
     # check had before the monitoring path failed stays readable during the outage.
+    # The status of each check's latest finished pass, or none; read from the lookback, so it stays during an outage.
+    {
+        "record": "attribution:pass_last_result",
+        "expr": "max by (installation, path, config, last_result) (topk by (installation, path, config) (1,"
+        " label_replace(attribution:pass_last_finished:timestamp"
+        f" == {_ON_CHECK} group_left() attribution:pass_last_report:timestamp,"
+        ' "last_result", "$1", "status", "(.*)"))) * 0 + 1'
+        f" or {_ON_CHECK} label_replace(max by (installation, path, config) (attribution:expected_stall_seconds)"
+        ' * 0 + 1, "last_result", "none", "", "")',
+    },
     {
         "record": "attribution:report_last_judged:timestamp",
         "expr": 'attribution:report_state{state!="unknown"} * 0 + time()',

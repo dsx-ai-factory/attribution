@@ -218,7 +218,12 @@ def _overview() -> Dashboard:
                 [
                     (
                         f"attribution:unknown_check{{{_CHECK}}}",
-                        "{{installation}} {{config}} {{reason}} was {{last_known}} deadline {{deadline}}",
+                        "{{installation}} {{config}} {{reason}} was {{last_known}} last pass {{last_result}}"
+                        " deadline {{deadline}}",
+                    ),
+                    (
+                        f"attribution:unknown_check_deadline_in_seconds{{{_CHECK}}}",
+                        "{{installation}} {{config}} deadline in",
                     ),
                     ("attribution:monitoring_path_unknown_seconds", "unknown for"),
                 ],
@@ -226,9 +231,10 @@ def _overview() -> Dashboard:
                 instant=True,
                 description="Empty while the monitoring path works. During an outage each check shows why it is"
                 " unknown (collector down or metric export failing), the state it had before (current, not"
-                " reporting, or none), the seconds since its last report, and whether that report is already past"
-                " its deadline: those show as not reporting once metrics arrive again, unless newer reports come"
-                " with them.",
+                " reporting, or none), the result of its last pass, the seconds since its last report, and whether"
+                " that report is already past its deadline: those show as not reporting once metrics arrive again,"
+                " unless newer reports come with them. Deadline in is the time left before the check is late,"
+                " negative once it is.",
             ),
             Panel(
                 "Progress state",
@@ -581,14 +587,17 @@ def _installation() -> Dashboard:
                     (f"attribution:report_state{{{_ONE}}}", "{{config}} {{state}}"),
                     (
                         f"attribution:unknown_check{{{_ONE}}}",
-                        "{{config}} unknown: {{reason}}, was {{last_known}}, deadline {{deadline}}",
+                        "{{config}} unknown: {{reason}}, was {{last_known}}, last pass {{last_result}},"
+                        " deadline {{deadline}}",
                     ),
+                    (f"attribution:unknown_check_deadline_in_seconds{{{_ONE}}}", "{{config}} deadline in"),
                 ],
                 width=8,
                 instant=True,
                 join_rows=True,
-                description="While a check is unknown, its row also says why, the state it had before, and"
-                " whether its last report is already past the deadline, with the seconds since that report.",
+                description="While a check is unknown, its row also says why, the state it had before, the result"
+                " of its last pass, and whether its last report is already past the deadline, with the seconds"
+                " since that report and the seconds left before the deadline (negative once it has passed).",
             ),
             Panel(
                 "Progress state",

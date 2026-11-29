@@ -154,7 +154,7 @@
       "id": 4,
       "type": "table",
       "title": "Unknown checks: why, what they were, and whether they are late",
-      "description": "Empty while the monitoring path works. During an outage each check shows why it is unknown (collector down or metric export failing), the state it had before (current, not reporting, or none), the seconds since its last report, and whether that report is already past its deadline: those show as not reporting once metrics arrive again, unless newer reports come with them.",
+      "description": "Empty while the monitoring path works. During an outage each check shows why it is unknown (collector down or metric export failing), the state it had before (current, not reporting, or none), the result of its last pass, the seconds since its last report, and whether that report is already past its deadline: those show as not reporting once metrics arrive again, unless newer reports come with them. Deadline in is the time left before the check is late, negative once it is.",
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"
@@ -169,12 +169,19 @@
         {
           "refId": "A",
           "expr": "attribution:unknown_check{installation=~\"$installation\"}",
-          "legendFormat": "{{installation}} {{config}} {{reason}} was {{last_known}} deadline {{deadline}}",
+          "legendFormat": "{{installation}} {{config}} {{reason}} was {{last_known}} last pass {{last_result}} deadline {{deadline}}",
           "instant": true,
           "format": "table"
         },
         {
           "refId": "B",
+          "expr": "attribution:unknown_check_deadline_in_seconds{installation=~\"$installation\"}",
+          "legendFormat": "{{installation}} {{config}} deadline in",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "C",
           "expr": "attribution:monitoring_path_unknown_seconds",
           "legendFormat": "unknown for",
           "instant": true,

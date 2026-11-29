@@ -562,7 +562,12 @@ def test_an_unknown_check_says_why_what_it_was_and_whether_it_is_already_late(tm
         _series("up", {"job": "attribution-collector", "instance": "collector:8888"}, "1x90 0x310"),
     ]
     query = 'attribution:unknown_check{installation="example-slurm", config="hourly"}'
-    labels = {**SLURM, "reason": "collector_down", "last_known": "current"}
+    labels = {**SLURM, "reason": "collector_down", "last_known": "current", "last_result": "succeeded"}
+    due = 'attribution:unknown_check_deadline_in_seconds{installation="example-slurm", config="hourly"}'
+    due_labels = (
+        'attribution:unknown_check_deadline_in_seconds{config="hourly", installation="example-slurm",'
+        ' last_result="succeeded", path="production"}'
+    )
     _run(
         tmp_path,
         rules,
@@ -576,6 +581,10 @@ def test_an_unknown_check_says_why_what_it_was_and_whether_it_is_already_late(tm
                 "exp_samples": [{"labels": _labels(labels, "not_passed"), "value": 3600}],
             },
             {"expr": query, "eval_time": "200m", "exp_samples": [{"labels": _labels(labels, "passed"), "value": 8400}]},
+            # Due in an hour at 120m; 20 minutes late at 200m.
+            {"expr": due, "eval_time": "120m", "exp_samples": [{"labels": due_labels, "value": 3600}]},
+            {"expr": due, "eval_time": "200m", "exp_samples": [{"labels": due_labels, "value": -1200}]},
+            {"expr": "attribution:unknown_check_deadline_in_seconds", "eval_time": "80m", "exp_samples": []},
             {
                 "expr": "attribution:monitoring_path_unknown_seconds",
                 "eval_time": "120m",
@@ -588,7 +597,7 @@ def test_an_unknown_check_says_why_what_it_was_and_whether_it_is_already_late(tm
 
 def test_a_check_unknown_from_the_start_has_no_known_state_and_no_report(tmp_path, rules):
     query = 'attribution:unknown_check{installation="example-slurm", config="hourly"}'
-    labels = {**SLURM, "reason": "collector_down", "last_known": "none"}
+    labels = {**SLURM, "reason": "collector_down", "last_known": "none", "last_result": "none"}
     _run(
         tmp_path,
         rules,
@@ -600,6 +609,31 @@ def test_a_check_unknown_from_the_start_has_no_known_state_and_no_report(tmp_pat
                 "expr": query,
                 "eval_time": "30m",
                 "exp_samples": [{"labels": _labels(labels, "passed"), "value": float("inf")}],
+            }
+        ],
+    )
+
+
+def test_an_unknown_check_keeps_the_result_of_its_latest_pass(tmp_path, rules):
+    # A success at 30m, a failure at 60m, the collector down from 90m.
+    finished = "attribution_pass_last_finished_timestamp_seconds"
+    series = [
+        _series(finished, {**SLURM, "status": "succeeded"}, "1800x400"),
+        _series(finished, {**SLURM, "status": "failed"}, "_x60 3600x340"),
+        _series("up", {"job": "attribution-collector", "instance": "collector:8888"}, "1x90 0x310"),
+    ]
+    labels = {**SLURM, "reason": "collector_down", "last_known": "current", "last_result": "failed"}
+    _run(
+        tmp_path,
+        rules,
+        series,
+        [],
+        collector=False,
+        exprs=[
+            {
+                "expr": 'attribution:unknown_check{installation="example-slurm", config="hourly"}',
+                "eval_time": "120m",
+                "exp_samples": [{"labels": _labels(labels, "not_passed"), "value": 3600}],
             }
         ],
     )

@@ -19,10 +19,14 @@ and [stalled](stalled.md), are held instead of firing for every check at
 once, and resume their pending period when the collector returns.
 
 The alert's description says how many checks are unknown and how many of them
-are already past their reporting deadline by their last report. For each
-check, `attribution:unknown_check` says why it is unknown, the state it had
-before the outage (`last_known`) and whether it is late (`deadline="passed"`);
-its value is the seconds since its last report.
+are already past their reporting deadline by their last report. It names up to
+ten late checks and up to ten checks still on time, soonest due first, each
+with the result of its last pass. For each check,
+`attribution:unknown_check` says why it is unknown, the state it had before
+the outage (`last_known`), the result of its last pass (`last_result`) and
+whether it is late (`deadline="passed"`); its value is the seconds since its
+last report. `attribution:unknown_check_deadline_in_seconds` is the time left
+before each check is late, negative once it is.
 
 What the alert does not mean:
 
@@ -84,7 +88,11 @@ What the alert does not mean:
 
    These checks were already late by their last report. Once the collector
    returns, they show as not reporting unless newer reports arrive with the
-   backlog; check them first.
+   backlog; check them first. Then the checks that turn late soonest:
+
+   ```promql
+   sort(attribution:unknown_check_deadline_in_seconds >= 0)
+   ```
 
 ## Confirm recovery
 

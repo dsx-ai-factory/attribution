@@ -309,12 +309,21 @@ one series for each unknown check, valued by the seconds since its last report
 | --- | --- | --- |
 | `reason` | `collector_down`, `metric_export_failing` | Why the check cannot be judged. When both apply, `collector_down`. |
 | `last_known` | `current`, `not_reporting`, `none` | The state the check had before the monitoring path failed, kept for the whole outage; `none` when it was never judged. |
+| `last_result` | a pass status, such as `succeeded` or `failed`, or `none` | The status of the check's latest finished pass, read from the lookback, so it stays readable during the outage; `none` when no pass finished. |
 | `deadline` | `passed`, `not_passed`, `none` | Whether its last report is already past its reporting deadline. A `passed` check shows as not reporting as soon as metrics arrive again, unless newer reports come with them. `none`: the check has no deadline. |
+
+`attribution:unknown_check_deadline_in_seconds` gives, for each unknown check
+that has reported, the seconds left before its reporting deadline, negative
+once the deadline has passed. It carries `last_result` too.
 
 `attribution:monitoring_path_unknown_seconds` is how long the checks have been
 unknown. The descriptions of `AttributionCollectorDown`, and of
 `AttributionExportFailing` for metrics, say how many checks are unknown and
-how many of them are already past their deadline. The Overview dashboard lists
+how many of them are already past their deadline. They name up to ten late
+checks, with the result of the last pass and how long ago it reported, and up
+to ten checks still on time, soonest due first, with the time left. They end
+with the first step to take, and say that nothing is known to be wrong with
+the checks themselves. The Overview dashboard lists
 the unknown checks, and the installation dashboard marks the moment the
 monitoring path failed on its timeline.
 
