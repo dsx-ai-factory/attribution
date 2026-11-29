@@ -30,9 +30,9 @@ What the alert does not mean:
 | --- | --- |
 | Source | Loki ruler |
 | Expression | `sum by (installation_id, destination) (count_over_time(<records> \| json \| installation_id="<installation>" \| kind="delivery" \| source="probe" \| status="failed" [<window>])) > 0` |
-| Window | The tier's window: 30 minutes (`M5`, `M4`), 1 hour (`M3`), 3 hours (`M2`, `M1`), 3 days (`M0`). |
-| Evaluation interval (tier) | 1 minute for `M5`, 5 minutes otherwise. |
-| Pending (`for`) | 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). |
+| Window | The tier's window: with the default tiers, 30 minutes (`M5`, `M4`), 1 hour (`M3`), 3 hours (`M2`, `M1`), 3 days (`M0`). |
+| Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
+| Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="ticket"`, `installation`, `owner`, `installation_id`, `destination`. |
 | Deduplication key | `attribution:<installation_id>:<destination>:read-back-failing` |
 | Expectation fields | `tier`, `retired`. The rule exists for every installation that is not retired. Maintenance applies only through alert manager inhibition. |

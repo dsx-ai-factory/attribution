@@ -28,13 +28,18 @@ rendered rule files, the dashboards and the collector configuration.
 
 ## Start
 
-1. Run the stack. It renders the rules from your expectations into `rules/`,
-   creates a Grafana administrator password in `grafana-admin-password` if
-   none exists, and starts every part on 127.0.0.1:
+1. Run the stack. Set `ATTRIBUTION_SERVICE_TARGET` and
+   `ATTRIBUTION_DAEMON_TARGET` to the `host:port` of the Attribution Service
+   and of the Kubernetes daemon metrics endpoint, if you run them; the
+   collector reads them only when it starts. The script renders the rules
+   from your expectations into `rules/`, creates a Grafana administrator
+   password in `grafana-admin-password` if none exists, and starts every part
+   on 127.0.0.1:
 
    ```bash
    ATTRIBUTION_INSTALLATION=example-slurm \
    ATTRIBUTION_RECORDS_DIR=/var/log/attribution \
+   ATTRIBUTION_SERVICE_TARGET=attribution-service.example:8000 \
      ./up.sh /etc/attribution/expectations.yaml
    ```
 
@@ -55,14 +60,12 @@ rendered rule files, the dashboards and the collector configuration.
    log_file = "/var/log/attribution/records.jsonl"
    ```
 
-3. Set `ATTRIBUTION_SERVICE_TARGET` and `ATTRIBUTION_DAEMON_TARGET` to the
-   `host:port` of the Attribution Service and of the Kubernetes daemon metrics
-   endpoint, if you run them.
-
-4. Open Grafana at `http://127.0.0.1:3000` and sign in as `admin` with the
+3. Open Grafana at `http://127.0.0.1:3000` and sign in as `admin` with the
    generated password. The dashboards are in the **Attribution** folder.
 
-Run `./up.sh` again after you change the expectations.
+Run `./up.sh` again, with the same variables, after you change the
+expectations or any of these variables. It restarts the parts whose settings
+changed and makes Prometheus reload its rules.
 
 ## Replace before production
 
@@ -123,4 +126,7 @@ A collector on each node that forwards over OTLP to a gateway collector
 scales the same configuration: point Blueprint at the node collector and
 move the exporters to the gateway. Size `sample_limit`, queue sizes and
 memory limits for your load; one Blueprint process returns at most 10,000
-samples per scrape.
+samples per scrape. The `deltatocumulative` processor keeps each pushed
+series for `max_stale` (8 days), so set it longer than the longest gap
+between passes, and raise `max_streams` above the number of pushed series:
+series beyond it are dropped.

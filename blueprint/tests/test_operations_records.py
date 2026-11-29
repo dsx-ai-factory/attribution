@@ -152,6 +152,17 @@ def test_example_passes_leave_room_for_the_records_of_their_attempts():
     assert [name for name, record in passes if record["seq"] <= 2 * record["counts"]["finished"]] == []
 
 
+def test_example_heartbeats_leave_room_for_the_records_of_their_attempts():
+    # A pass_started record has seq 0, each finished attempt sent a context_started and a context_finished record,
+    # and the attempt that a heartbeat names sent its context_started record, all before the heartbeat.
+    heartbeats = [
+        (name, record) for name, record in _examples() if record["kind"] == "heartbeat" and "counts" in record
+    ]
+
+    assert heartbeats
+    assert [name for name, record in heartbeats if record["seq"] <= 2 * record["counts"]["finished"] + 1] == []
+
+
 def _page_examples() -> list[str]:
     """The JSON examples of the reference page, in order."""
     return re.findall(r"```json\n(.*?)```", REFERENCE.read_text(), flags=re.S)
@@ -440,6 +451,34 @@ def test_new_record_fills_the_envelope():
     assert len(first["record_id"]) == 32
     assert first["record_id"] != second["record_id"]
     assert parse_timestamp(first["observed_at"]).tzinfo is not None
+
+
+@pytest.mark.parametrize(
+    ("fields", "problems"),
+    [
+        pytest.param({"record_id": "r1"}, ["field 'record_id' is set by new_record"], id="record-id"),
+        pytest.param({"schema_version": "1"}, ["field 'schema_version' is set by new_record"], id="schema-version"),
+        pytest.param(
+            {"record_id": "r1", "schema_version": "1"},
+            ["field 'schema_version' is set by new_record", "field 'record_id' is set by new_record"],
+            id="both",
+        ),
+    ],
+)
+def test_new_record_rejects_a_record_id_or_schema_version_from_its_caller(fields, problems):
+    # A record_id from the caller would replace the generated one, so two records could share an ID.
+    with pytest.raises(InvalidRecordError) as raised:
+        new_record(
+            "pass_started",
+            installation_id="example-slurm",
+            component="blueprint",
+            status="started",
+            pass_id="p",
+            seq=0,
+            **fields,
+        )
+
+    assert raised.value.problems == problems
 
 
 def test_new_record_keeps_a_path_label_that_is_given():
@@ -1465,6 +1504,78 @@ class PairMapping(Mapping):
 
 
 @pytest.mark.parametrize(
+    ("overrides", "problems"),
+    [
+        pytest.param({"kind": UnhashableName("evidence")}, [UNKNOWN_KIND_PROBLEM], id="kind"),
+        pytest.param({"status": UnhashableName("ok")}, [EVIDENCE_STATUS_PROBLEM], id="status"),
+        pytest.param(
+            {"component": UnhashableName("blueprint")},
+            ["component must be one of ['attribution_service', 'blueprint', 'kubernetes_daemon']"],
+            id="component",
+        ),
+        pytest.param(
+            {"reason": {"code": UnhashableName("timeout")}},
+            ["reason.code must be one of the documented reason codes"],
+            id="reason-code",
+        ),
+        pytest.param(
+            {"reason": {"code": "timeout", "details": {"operation": UnhashableName("collect")}}},
+            [
+                "reason.details.operation must be one of ['attribute', 'close', 'collect', 'discover', 'flush', "
+                "'ingest', 'probe', 'read_back', 'report', 'write']"
+            ],
+            id="operation-detail",
+        ),
+        pytest.param(
+            {"execution": PairMapping((UnhashableName("context_id"), "4242"))},
+            ["execution.'context_id' is not allowed", "execution is not a JSON value"],
+            id="execution-field-name",
+        ),
+        pytest.param(
+            {"reason": PairMapping((UnhashableName("code"), "timeout"))},
+            ["reason.'code' is not allowed", "reason is not a JSON value"],
+            id="reason-field-name",
+        ),
+        pytest.param(
+            {"reason": {"code": "timeout", "details": PairMapping((UnhashableName("operation"), "collect"))}},
+            ["reason.details.'operation' is not allowed", "reason.details is not a JSON value"],
+            id="detail-name",
+        ),
+    ],
+)
+def test_a_value_or_name_that_cannot_be_hashed_is_a_problem_rather_than_an_error(overrides, problems):
+    assert validate_record(_evidence(**overrides)) == problems
+
+
+@pytest.mark.parametrize(
+    ("overrides", "problems"),
+    [
+        pytest.param(
+            {
+                "window": PairMapping(
+                    (UnhashableName("start"), "2026-11-10T08:00:00.000Z"), (UnhashableName("end"), "x")
+                )
+            },
+            ["window.start and window.end must be YYYY-MM-DDTHH:MM:SS.mmmZ timestamps", "window is not a JSON value"],
+            id="window-field-name",
+        ),
+        pytest.param(
+            {"selectors": PairMapping((UnhashableName("ids"), ["4242"]))},
+            ["selectors.'ids' is not allowed", "selectors is not a JSON value"],
+            id="selectors-field-name",
+        ),
+    ],
+)
+def test_a_scope_field_name_that_cannot_be_hashed_is_a_problem_rather_than_an_error(overrides, problems):
+    assert validate_record(_pass_started(**overrides)) == problems
+
+
+def test_safe_reason_rejects_a_code_that_cannot_be_hashed():
+    with pytest.raises(InvalidRecordError):
+        safe_reason(UnhashableName("timeout"))
+
+
+@pytest.mark.parametrize(
     ("stage_ms", "problems"),
     [
         pytest.param(
@@ -1511,6 +1622,51 @@ def test_redact_text_removes_credentials(text):
     ):
         assert secret not in redacted
     assert not contains_credential(redacted)
+
+
+# Token forms whose credential is in none of the fragments above, so each case names the part that must go.
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        pytest.param(
+            "aws_secret_access_key = " + "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY",
+            "bPxRfiCYEXAMPLEKEY",
+            id="secret-access-key-pair",
+        ),
+        pytest.param("token ghp_" + "a" * 36 + " expired", "a" * 20, id="github-token"),
+        pytest.param("token github_pat_" + "a" * 30 + " expired", "a" * 20, id="github-fine-grained-token"),
+        pytest.param("token glpat-" + "Ab1" * 7 + " expired", "Ab1" * 7, id="gitlab-token"),
+        pytest.param("key " + "AKIA" + "ABCDEFGHIJKLMNOP" + " denied", "ABCDEFGHIJKLMNOP", id="access-key"),
+        pytest.param("key AIza" + "b" * 35 + " denied", "b" * 30, id="google-api-key"),
+        pytest.param("token hf_" + "c" * 30 + " expired", "c" * 20, id="hugging-face-token"),
+        pytest.param("token npm_" + "d" * 36 + " expired", "d" * 30, id="npm-token"),
+        pytest.param(
+            "token xoxb-" + "123456789012" + "-" + "AbCdEfGhIjKl" + " expired", "AbCdEfGhIjKl", id="slack-token"
+        ),
+        pytest.param(
+            "post to https://hooks.slack.com/services/" + "T000/B000/XXXX" + " failed", "T000/B000", id="slack-webhook"
+        ),
+        pytest.param(
+            "jwt " + "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl" + " rejected",
+            "eyJzdWIiOiIxMjMifQ",
+            id="json-web-token",
+        ),
+        pytest.param("-----BEGIN RSA " + "PRIVATE KEY-----", "PRIVATE KEY", id="private-key-header"),
+        pytest.param(
+            "retry with Basic " + "dXNlcjpwYXNz" + "d29yZA==" + " failed", "dXNlcjpwYXNz", id="basic-credentials"
+        ),
+    ],
+)
+def test_redact_text_removes_the_credential_of_each_token_form(text, secret):
+    assert secret not in redact_text(text)
+
+
+@pytest.mark.parametrize("prefix", range(150, 200))
+def test_redact_text_removes_an_encoded_url_password_that_truncation_would_leave(prefix):
+    # The cut can fall between the password and the encoded @, which detection needs to recognize the user info.
+    raw = "x" * prefix + " next=https%3A%2F%2Fadmin%3A" + SYNTHETIC_PASSWORD + "%40db.example.com"
+
+    assert redact_text(raw) == "[message removed: it may contain a credential]"
 
 
 @pytest.mark.parametrize("text", [t for t in ORDINARY_TEXT if "***" not in t])

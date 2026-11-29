@@ -18,8 +18,9 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 
 from attribution_blueprint import telemetry, tracing
+from attribution_blueprint.connectors.outputs.kafka.connector import KafkaDeliveryUncertainError
 from attribution_blueprint.reporting import PassScope, ReportingSettings
-from tests.test_reporting import WINDOW, _attribution, _ctx, _pipeline
+from tests.test_reporting import SYNTHETIC_TOKEN, WINDOW, _attribution, _collector, _ctx, _ListOutput, _pipeline
 
 
 @pytest.fixture(scope="module")
@@ -74,6 +75,39 @@ def test_a_pass_that_raises_records_the_exception(spans):
     (root,) = [s for s in spans.get_finished_spans() if s.name == "attribution.pass"]
     assert root.attributes["attribution.reason"] == "exception"
     assert root.events[0].name == "exception"
+
+
+def test_an_error_event_carries_its_class_and_code_but_never_its_message(spans):
+    attribution = _attribution()
+    attribution.create_attributor.side_effect = RuntimeError(f"token={SYNTHETIC_TOKEN}")
+    spans.clear()
+    pass_tracing = tracing.start_pass_tracing(PassScope(config="t"), None)
+    _pipeline([_ctx("1")], attribution=attribution, reporter=pass_tracing).analyze(since=WINDOW[0], until=WINDOW[1])
+    pass_tracing.finish_raised(ConnectionError(f"token={SYNTHETIC_TOKEN}"))
+    events = [event for span in spans.get_finished_spans() for event in span.events if event.name == "exception"]
+    assert [dict(event.attributes) for event in events] == [
+        {"exception.type": "RuntimeError", "attribution.reason": "exception"},
+        {"exception.type": "ConnectionError", "attribution.reason": "connection_failed"},
+    ]
+
+
+def test_an_unconfirmed_delivery_is_uncertain_in_the_trace(spans):
+    outputs = [_ListOutput(), _ListOutput(error=KafkaDeliveryUncertainError("unconfirmed"))]
+    _named, finished = _run(spans, [_ctx("1")], outputs=outputs)
+    (execution,) = [s for s in finished if s.name == "attribution.execution"]
+    results = [event.attributes["attribution.result"] for event in execution.events if event.name == "delivery"]
+    assert results == ["ok", "uncertain"]
+
+
+def test_an_interrupt_ends_the_execution_span_it_stopped(spans):
+    spans.clear()
+    pass_tracing = tracing.start_pass_tracing(PassScope(config="t"), None)
+    pipeline = _pipeline([_ctx("1")], collectors=[_collector(raises=KeyboardInterrupt())], reporter=pass_tracing)
+    with pytest.raises(KeyboardInterrupt):
+        pipeline.analyze(since=WINDOW[0], until=WINDOW[1])
+    pass_tracing.finish_raised(KeyboardInterrupt())
+    names = [s.name for s in spans.get_finished_spans()]
+    assert {"attribution.execution", "attribution.stage collect", "attribution.pass"} <= set(names)
 
 
 def test_tracing_is_off_without_a_provider(monkeypatch):

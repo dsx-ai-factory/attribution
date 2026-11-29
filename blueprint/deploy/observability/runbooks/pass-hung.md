@@ -35,8 +35,8 @@ What the alert does not mean:
 | Source | Prometheus |
 | Expression | `time() - max by (installation, path, config) (last_over_time(attribution_pass_last_started_timestamp_seconds[7d])) > attribution:expected_stall_seconds` while `attribution:pass_running_seconds` exists, unless `attribution_contexts_pending > 0` or an execution finished within the threshold, matched on `installation`, `path` and `config`. |
 | Window | None. The rule reads the current gauge values. |
-| Evaluation interval (tier) | 1 minute for `M5`, 5 minutes otherwise. |
-| Pending (`for`) | 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). |
+| Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
+| Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="page"`, `installation`, `path` (when set), `config`, `owner`, `tier`. |
 | Deduplication key | `attribution:<installation>:<path>:<config>:pass-hung` |
 | Expectation fields | `checks[].stall_after` (default 30 minutes), `tier`, `maintenance`, `retired`. |
@@ -63,8 +63,12 @@ What the alert does not mean:
 
    - Heartbeats arrive: the process is alive and waits. Go to step 3.
    - No record after `pass_started`: the process was killed or its host
-     stopped. Check the scheduler or Pod that runs it. The next pass clears
-     the alert when it finishes.
+     stopped, or it runs but its records do not reach the log platform. Check
+     the scheduler or Pod that runs it to learn whether the process still
+     runs, and check whether `AttributionReportingDropped`,
+     `AttributionCollectorDown` or `AttributionExportFailing` fires. If the
+     process stopped, the next pass clears the alert when it finishes. If it
+     runs, go to step 3.
 
 3. A pass waiting in `discover` waits on its scheduler adapter. Check that the
    scheduler answers, such as `sacct` for Slurm or the Kubernetes API, and the

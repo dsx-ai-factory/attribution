@@ -3,7 +3,10 @@
 
 """Check the daemon's readiness, disabled-watch and history-gap gauges."""
 
+import json
+import re
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -45,6 +48,30 @@ def _gauge(reader, name):
         if point.attributes.get("cluster") == "cluster-d"
     ]
     return points[0].value if points else None
+
+
+def test_each_gauge_names_the_namespace_the_daemon_watches(reader, daemon):
+    data = reader.get_metrics_data()
+    namespaces = {
+        metric.name: {point.attributes.get("namespace") for point in metric.data.data_points}
+        for resource in data.resource_metrics
+        for scope in resource.scope_metrics
+        for metric in scope.metrics
+        if metric.name.startswith("attribution.daemon.")
+    }
+    assert namespaces == dict.fromkeys(
+        ("attribution.daemon.ready", "attribution.daemon.watches.disabled", "attribution.daemon.coverage.gaps"),
+        {"team-a"},
+    )
+
+
+def test_the_metrics_port_cannot_be_the_health_port():
+    chart = Path(__file__).parents[3] / "deploy" / "kubernetes-daemon"
+    schema = json.loads((chart / "values.schema.json").read_text())
+    health_port = re.search(
+        r"name: health\s+containerPort: (\d+)", (chart / "templates" / "statefulset.yaml").read_text()
+    )
+    assert schema["properties"]["metrics"]["properties"]["port"]["not"] == {"const": int(health_port.group(1))}
 
 
 def test_readiness_follows_the_health_state(reader, daemon):

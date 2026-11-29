@@ -604,9 +604,17 @@ def test_a_note_is_added_to_the_explanation_of_a_check_that_applies():
             id="expected-since-without-milliseconds",
         ),
         pytest.param(
+            {**HOURLY, "expected_since": None},
+            "expected_since must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp",
+            id="expected-since-as-none",
+        ),
+        pytest.param(
             {**HOURLY, "maintenance": {"start": "2026-11-10T08:00:00.000Z", "end": "2026-11-10T10:00:00.000Z"}},
             "maintenance must be a list of windows",
             id="maintenance-not-a-list",
+        ),
+        pytest.param(
+            {**HOURLY, "maintenance": None}, "maintenance must be a list of windows", id="maintenance-as-none"
         ),
         pytest.param(
             {**HOURLY, "maintenance": ["x"]},
@@ -740,7 +748,7 @@ def test_maintenance_pauses_only_a_check_that_is_not_yet_late(observed_at, now, 
     )
 
 
-def test_overlapping_windows_are_merged():
+def test_overlapping_windows_pause_the_check_until_the_later_end():
     windows = [
         {"start": "2026-11-10T08:00:00.000Z", "end": "2026-11-10T09:00:00.000Z"},
         {"start": "2026-11-10T08:30:00.000Z", "end": "2026-11-10T10:00:00.000Z"},
@@ -752,6 +760,13 @@ def test_overlapping_windows_are_merged():
     )
 
     assert assessment["state"] == "healthy"
+
+
+def test_an_expectation_without_expected_since_or_maintenance_or_with_no_windows_is_valid():
+    latest = _record("probe", "ok")
+
+    assert derive_health(latest, NOW, HOURLY)["state"] == "healthy"
+    assert derive_health(latest, NOW, {**HOURLY, "maintenance": []})["state"] == "healthy"
 
 
 def test_a_short_window_inside_a_long_one_does_not_shorten_the_pause():
@@ -972,6 +987,29 @@ WINDOW_AFTER_THE_PASS = {"start": "2026-10-25T01:00:00.000Z", "end": "2026-10-25
 )
 def test_a_maintenance_window_never_makes_a_calendar_day_check_due_sooner(latest, window, now, state):
     expectation = {**DAILY_LONDON, "maintenance": [window]}
+
+    assert derive_health(latest, _at_time(now), expectation)["state"] == state
+
+
+# Clocks go back on 2026-10-25 in London: at 01:00 UTC, 02:00 BST becomes 01:00 GMT. A calendar day after the first
+# window's end, 01:59 BST, is 01:59 GMT on 2026-10-26. A calendar day after the second window's end, one minute later
+# but after the change, is 01:00 GMT, which is sooner. The record alone is due at 01:10 GMT.
+OVERLAPPING_WINDOWS_ACROSS_THE_CHANGE = [
+    {"start": "2026-10-25T00:20:00.000Z", "end": "2026-10-25T00:59:00.000Z"},
+    {"start": "2026-10-25T00:30:00.000Z", "end": "2026-10-25T01:00:00.000Z"},
+]
+
+
+@pytest.mark.parametrize(
+    ("now", "state"),
+    [
+        pytest.param("2026-10-26T01:30:00", "healthy", id="before-a-calendar-day-after-the-first-windows-end"),
+        pytest.param("2026-10-26T01:59:00.001", "not_reporting", id="after-a-calendar-day-after-the-first-windows-end"),
+    ],
+)
+def test_an_overlapping_window_never_shortens_the_pause_of_another_across_a_clock_change(now, state):
+    latest = _record("probe", "ok", "2026-10-25T00:10:00.000Z")
+    expectation = {**DAILY_LONDON, "maintenance": OVERLAPPING_WINDOWS_ACROSS_THE_CHANGE}
 
     assert derive_health(latest, _at_time(now), expectation)["state"] == state
 

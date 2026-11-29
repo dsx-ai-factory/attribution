@@ -409,7 +409,29 @@ def test_a_killed_pass_leaves_its_start_without_an_end(tmp_path):
     # The process is killed here: nothing more runs, and every line written so far is already on disk.
     records = [json.loads(line) for line in log_file.read_text().splitlines()]
     assert [r["kind"] for r in records] == ["pass_started", "context_started"]
+    reporter.finish()  # stops the heartbeat thread before the log closes
     logs.close()
+
+
+def test_no_heartbeat_follows_the_end_of_a_pass(tmp_path):
+    reporter, logs, log_file = _reporter(tmp_path)
+    reporter.finish()
+    reporter.beat()  # a heartbeat thread that resumes only after the pass has ended
+    logs.close()
+    assert [json.loads(line)["kind"] for line in log_file.read_text().splitlines()] == ["pass_started", "pass_finished"]
+
+
+def test_an_interrupt_during_an_execution_finishes_it_before_the_pass(tmp_path):
+    reporter, logs, log_file = _reporter(tmp_path)
+    pipeline = _pipeline([_ctx("1")], collectors=[_collector(raises=KeyboardInterrupt())], reporter=reporter)
+    with pytest.raises(KeyboardInterrupt):
+        pipeline.analyze(since=WINDOW[0], until=WINDOW[1])
+    reporter.finish_raised(KeyboardInterrupt())
+    logs.close()
+    records = [json.loads(line) for line in log_file.read_text().splitlines()]
+    (attempt,) = _of(records, "context_finished")
+    assert (attempt["status"], attempt["stage"], attempt["reason"]["code"]) == ("failed", "collect", "interrupted")
+    assert (records[-1]["kind"], records[-1]["reason"]["code"]) == ("pass_finished", "interrupted")
 
 
 def test_incomplete_discovery_fails_the_pass(tmp_path):
@@ -514,6 +536,16 @@ def test_configurations_after_a_failed_one_are_reported_skipped(tmp_path, monkey
     ]
     assert records[-1]["reason"] == {"code": "earlier_config_failed"}
     assert records[0]["producer_id"] == records[-1]["producer_id"]
+
+
+def test_a_skipped_configuration_that_cannot_be_read_does_not_stop_the_others(tmp_path):
+    log_file = tmp_path / "records.jsonl"
+    later = _write_config(tmp_path / "later.toml", log_file)
+    logs = RecordLogs()
+    cli._report_skipped([tmp_path / "removed.toml", later], {}, {}, logs, "producer-1")
+    logs.close()
+    records = [json.loads(line) for line in log_file.read_text().splitlines()]
+    assert [(r["config"], r["kind"], r["status"]) for r in records] == [("later", "pass_finished", "skipped")]
 
 
 def test_a_metrics_connector_is_named_by_its_metrics_section(tmp_path):

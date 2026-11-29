@@ -37,6 +37,11 @@ def _re2_escape(s: str) -> str:
 # Hard cap on paginated requests per template so a pathologically chatty query
 # can't run forever; at DEFAULT_LIMIT=5000 this is up to 100k entries.
 MAX_PAGES = 20
+# Why a collection is truncated, for each way a query can leave entries unread.
+_TRUNCATION_REASONS = {
+    QueryTruncation.PAGE_LIMIT: "a query reached MAX_PAGES={max_pages}",
+    QueryTruncation.WINDOW_START: "a full page reached the window start, so entries there may be unread",
+}
 
 
 class LokiConnector:
@@ -111,7 +116,7 @@ class LokiConnector:
         issues: list[str] = []
         first_error: Exception | None = None
         answered = 0
-        truncated = False
+        truncations: set[QueryTruncation] = set()
         for index, tmpl in enumerate(self._templates):
             try:
                 query = tmpl.format(
@@ -126,14 +131,14 @@ class LokiConnector:
             query = self._inject_node_filter(query, nodes)
             # One failed query leaves the others' evidence usable; the collection is then partial, not ok.
             try:
-                streams, hit_limit = self._query_paginated(query, start_ns, end_ns)
+                streams, query_truncations = self._query_paginated(query, start_ns, end_ns)
             except Exception as e:
                 logger.warning(f"loki query {index} failed: {type(e).__name__}")
                 issues.append(f"query {index} failed: {type(e).__name__}")
                 first_error = first_error or e
                 continue
             answered += 1
-            truncated = truncated or hit_limit
+            truncations |= query_truncations
             all_streams.extend(streams)
 
         if first_error is not None and answered == 0:
@@ -143,10 +148,14 @@ class LokiConnector:
             if all_streams
             else []
         )
+        # A query that may have left entries unread makes the collection truncated, whatever else went wrong.
+        if truncations:
+            reasons = [
+                _TRUNCATION_REASONS[truncation].format(max_pages=MAX_PAGES) for truncation in sorted(truncations)
+            ]
+            raise TruncatedCollectionError("; ".join([*reasons, *issues]), observations)
         if issues:
             raise PartialCollectionError("; ".join(issues), observations)
-        if truncated:
-            raise TruncatedCollectionError(f"a query reached MAX_PAGES={MAX_PAGES}", observations)
         return observations
 
     def _entries(self, streams: list[dict]) -> list[TimeseriesEntry]:
@@ -199,7 +208,7 @@ class LokiConnector:
                 merged[key]["values"].append(entry)
         return list(merged.values())
 
-    def _query_paginated(self, query: str, start_ns: int, end_ns: int) -> tuple[list[dict], bool]:
+    def _query_paginated(self, query: str, start_ns: int, end_ns: int) -> tuple[list[dict], set[QueryTruncation]]:
         """Walk Loki's query_range backward in time until the result is unsaturated.
 
         Loki returns entries newest-first and caps at `limit` per response, so a
@@ -210,7 +219,8 @@ class LokiConnector:
         POST keeps the LogQL out of the URL (Loki's GET path caps at ~8 KiB and
         a long `host_name=~"n1|n2|..."` regex for multi-node attempts blows past it).
 
-        Returns the streams, and whether MAX_PAGES stopped the walk before it read the whole window.
+        Returns the streams, and each reason the walk may have left entries unread: MAX_PAGES stopped it, or a
+        full page reached the window start, where entries with the oldest timestamp can be cut.
         """
         out: list[dict] = []
         cur_end = end_ns
@@ -243,7 +253,7 @@ class LokiConnector:
             )
             truncations.add(QueryTruncation.PAGE_LIMIT)
         record_paginated_query("loki", QUERY_PATH, entries=entries, pages=pages, truncations=truncations)
-        return out, QueryTruncation.PAGE_LIMIT in truncations
+        return out, truncations
 
     def _inject_node_filter(self, query: str, nodes: list[str]) -> str:
         """Inject `<node_label>=~"<n1|n2|...>"` into every top-level stream

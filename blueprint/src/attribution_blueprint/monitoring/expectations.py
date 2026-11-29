@@ -14,7 +14,7 @@ never reports stays visible because its expectation exists.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +22,7 @@ from typing import Any
 
 import yaml
 
+from attribution_blueprint.exceptions import BlueprintComponentError
 from attribution_blueprint.operations import is_label, is_version
 
 _DURATION = re.compile(r"(\d+)([smhd])")
@@ -32,10 +33,32 @@ SCHEDULES = ("scheduled", "continuous", "on_demand")
 ALERT_LEVELS = ("page", "ticket", "none")
 COMPONENTS = ("blueprint", "attribution_service", "kubernetes_daemon")
 VERSIONED_COMPONENTS = ("blueprint", "attribution_service")
+# Labels that every log-flood alert sets itself, so a host label of the same name would lose the host.
+_ALERT_LABELS = ("severity", "installation", "owner")
+# One LogQL label matcher with a double-quoted value, such as job=~"app[0-9]{2}".
+_MATCHER = r'[a-zA-Z_][a-zA-Z0-9_]*\s*(?:=~|!~|!=|=)\s*"(?:[^"\\]|\\.)*"'
+_STREAM_SELECTOR = re.compile(rf"\{{\s*{_MATCHER}(?:\s*,\s*{_MATCHER})*\s*\}}")
 
 
-class ExpectationsError(ValueError):
+class ExpectationsError(BlueprintComponentError):
     """The expectations file breaks the format; the message lists every problem."""
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """A safe loader that rejects a repeated mapping key, which would otherwise silently replace the first value."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        seen = set()
+        for key_node, _value in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, Hashable):
+                continue  # The safe loader reports an unhashable key itself.
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping", node.start_mark, f"found duplicate key {key!r}", key_node.start_mark
+                )
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
 
 
 @dataclass(frozen=True)
@@ -138,13 +161,20 @@ class Expectations:
     installations: tuple[Installation, ...]
     tiers: Mapping[str, Tier]
 
+    def __post_init__(self) -> None:
+        unknown = sorted({inst.tier for inst in self.installations} - set(self.tiers))
+        if unknown:
+            raise ExpectationsError(f"installations use tiers with no timing: {', '.join(unknown)}")
+
     @classmethod
     def load(cls, path: str | Path) -> Expectations:
         """Read and check an expectations file. Raises ExpectationsError listing every problem."""
         with open(path, encoding="utf-8") as stream:
             try:
-                document = yaml.safe_load(stream)
-            except yaml.YAMLError as error:
+                document = yaml.load(stream, Loader=_UniqueKeyLoader)
+            # A file that is not UTF-8 fails while it is read, and an impossible date such as 2026-02-30 while
+            # YAML builds it; UnicodeDecodeError is a ValueError.
+            except (yaml.YAMLError, ValueError) as error:
                 raise ExpectationsError(f"not valid YAML: {error}") from error
         return cls.parse(document)
 
@@ -168,7 +198,8 @@ class _Parser:
         if not isinstance(document, Mapping):
             self.problems.append("the file must be a mapping with an installations list")
             return Expectations((), DEFAULT_TIERS)
-        tiers = {**DEFAULT_TIERS, **self._tiers(document.get("tiers") or {})}
+        custom = document.get("tiers")
+        tiers = {**DEFAULT_TIERS, **self._tiers({} if custom is None else custom)}
         entries = document.get("installations")
         if not isinstance(entries, list) or not entries:
             self.problems.append("installations must be a non-empty list")
@@ -177,6 +208,10 @@ class _Parser:
         names = [inst.installation for inst in installations]
         for name in sorted({n for n in names if names.count(n) > 1}):
             self.problems.append(f"installation {name!r} is listed twice")
+        # Consumer metrics carry no installation label, so one group's lag would count for every installation.
+        groups = [inst.kafka.consumer_group for inst in installations if inst.kafka is not None]
+        for group in sorted({g for g in groups if groups.count(g) > 1}):
+            self.problems.append(f"kafka consumer group {group!r} is used by more than one installation")
         return Expectations(installations, tiers)
 
     def _tiers(self, value: Any) -> dict[str, Tier]:
@@ -190,7 +225,7 @@ class _Parser:
                 self.problems.append(f"{where} needs a label name and window, interval and consecutive_checks")
                 continue
             checks = timing.get("consecutive_checks")
-            if not isinstance(checks, int) or checks < 1:
+            if isinstance(checks, bool) or not isinstance(checks, int) or checks < 1:
                 self.problems.append(f"{where}: consecutive_checks must be a positive whole number")
                 checks = 1
             tiers[name] = Tier(
@@ -208,14 +243,16 @@ class _Parser:
         name = self._label(entry.get("installation"), f"{where}.installation")
         where = f"installation {name!r}"
         tier = entry.get("tier", DEFAULT_TIER)
-        if tier not in tiers:
+        if not isinstance(tier, str) or tier not in tiers:
             self.problems.append(f"{where}: tier must be one of {', '.join(sorted(tiers))}")
             tier = DEFAULT_TIER
         components = self._labels(entry.get("components", ["blueprint"]), f"{where}.components")
         for component in components:
             if component not in COMPONENTS:
                 self.problems.append(f"{where}: component {component!r} must be one of {', '.join(COMPONENTS)}")
-        versions = entry.get("target_versions") or {}
+        versions = entry.get("target_versions")
+        if versions is None:
+            versions = {}
         if not isinstance(versions, Mapping) or not all(
             c in VERSIONED_COMPONENTS and is_version(str(v)) for c, v in versions.items()
         ):
@@ -236,9 +273,7 @@ class _Parser:
             if entry.get("environment") is None
             else self._label(entry["environment"], f"{where}.environment"),
             retired=retired is True,
-            checks=tuple(
-                self._check(where, i, c) for i, c in enumerate(self._list(entry.get("checks"), f"{where}.checks"))
-            ),
+            checks=self._checks(where, entry.get("checks")),
             required_outputs=self._labels(entry.get("required_outputs", []), f"{where}.required_outputs"),
             required_sources=self._labels(entry.get("required_sources", []), f"{where}.required_sources"),
             components=components,
@@ -252,6 +287,14 @@ class _Parser:
             kafka=self._kafka(entry.get("kafka"), f"{where}.kafka"),
             log_flood=self._log_flood(entry.get("log_flood"), f"{where}.log_flood"),
         )
+
+    def _checks(self, where: str, value: Any) -> tuple[Check, ...]:
+        checks = tuple(self._check(where, i, c) for i, c in enumerate(self._list(value, f"{where}.checks")))
+        # Two entries for one check would record its expectation series twice with different values.
+        keys = [(c.path, c.config) for c in checks]
+        for path, config in sorted({k for k in keys if keys.count(k) > 1}, key=str):
+            self.problems.append(f"{where}: check {config!r} on path {path!r} is listed twice")
+        return checks
 
     def _check(self, where: str, index: int, entry: Any) -> Check:
         where = f"{where}.checks[{index}]"
@@ -319,12 +362,12 @@ class _Parser:
             self.problems.append(f"{where} must be a mapping with selector, host_label and max_lines_per_minute")
             return None
         selector = value.get("selector")
-        if not isinstance(selector, str) or not re.fullmatch(r"\{[^{}`]+\}", selector.strip()):
+        if not isinstance(selector, str) or not _STREAM_SELECTOR.fullmatch(selector.strip()):
             self.problems.append(f'{where}.selector must be one LogQL stream selector, such as {{job="syslog"}}')
             selector = "{}"
         host = value.get("host_label", "host_name")
-        if not isinstance(host, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", host):
-            self.problems.append(f"{where}.host_label must be a label name")
+        if not isinstance(host, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", host) or host in _ALERT_LABELS:
+            self.problems.append(f"{where}.host_label must be a label name other than {', '.join(_ALERT_LABELS)}")
             host = "host_name"
         limit = value.get("max_lines_per_minute")
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:

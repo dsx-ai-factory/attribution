@@ -113,7 +113,8 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="RECORDS",
         help=(
             "Instead of attributing, look up each result that the operational records in RECORDS say an output "
-            "acknowledged, report a verified or failed read-back record for each, and exit 1 if any is not verified."
+            "acknowledged, report a verified or failed read-back record for each result it can look up, and exit 1 "
+            "if any is not verified or cannot be looked up."
         ),
     )
     return parser
@@ -333,9 +334,6 @@ def _run_config(
     fingerprint = config_fingerprint(merged)
     tracing = start_pass_tracing(scope, config.reporting)
     records = start_pass(config.reporting, logs or RecordLogs(), scope, outputs, producer_id, fingerprint)
-    service_url = getattr(config.attribution, "service_url", None)
-    if config.reporting is not None and isinstance(service_url, str) and not scope.not_configured:
-        records.service_probed(probe_service(service_url))
     reporter = PassObservers(
         (
             records,
@@ -354,7 +352,11 @@ def _run_config(
         reporter=reporter,
     )
 
+    service_url = getattr(config.attribution, "service_url", None)
     try:
+        # Inside the guard, so an interrupt while the probe waits still ends the pass with a record.
+        if config.reporting is not None and isinstance(service_url, str) and not scope.not_configured:
+            records.service_probed(probe_service(service_url))
         pipeline.analyze(ids=effective_ids, since=since, until=until, nodelist=nodelist)
     except KeyboardInterrupt as e:
         reporter.finish_raised(e)
@@ -402,7 +404,7 @@ def _report_skipped(
         try:
             merged = deep_merge(load_toml(toml_path) if toml_path else {}, env_dict, cli_dict)
             settings = ReportingSettings.from_section(merged.get("reporting"))
-        except (MCAError, ValueError) as e:
+        except (MCAError, ValueError, OSError) as e:
             logger.warning(f"cannot report skipped config {toml_path}: {e}")
             continue
         scope = PassScope(config=toml_path.stem if toml_path else None)
@@ -485,8 +487,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         export = telemetry.enable_metrics_from_env(os.environ)
+    except (ValueError, RuntimeError) as e:
+        parser.error(str(e))
+    try:
         traces = telemetry.enable_traces_from_env(os.environ)
     except (ValueError, RuntimeError) as e:
+        export.shutdown()
         parser.error(str(e))
     previous = signal.signal(signal.SIGTERM, _terminate)
     try:

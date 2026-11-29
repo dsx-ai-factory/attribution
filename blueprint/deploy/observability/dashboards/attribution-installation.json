@@ -52,10 +52,10 @@
         },
         "enable": true,
         "iconColor": "blue",
-        "expr": "attribution:running_version{installation=~\"$installation\"} unless attribution:running_version{installation=~\"$installation\"} offset 10m",
+        "expr": "attribution:running_version{installation=\"$installation\"} unless attribution:running_version{installation=\"$installation\"} offset 10m",
         "target": {
           "refId": "Anno",
-          "expr": "attribution:running_version{installation=~\"$installation\"} unless attribution:running_version{installation=~\"$installation\"} offset 10m"
+          "expr": "attribution:running_version{installation=\"$installation\"} unless attribution:running_version{installation=\"$installation\"} offset 10m"
         },
         "step": "1m",
         "titleFormat": "{{component}} {{version}}",
@@ -69,10 +69,10 @@
         },
         "enable": true,
         "iconColor": "purple",
-        "expr": "last_over_time({__name__=~\"attribution_config_info(_ratio)?\", installation=~\"$installation\"}[1d]) unless last_over_time({__name__=~\"attribution_config_info(_ratio)?\", installation=~\"$installation\"}[1d] offset 10m)",
+        "expr": "last_over_time({__name__=~\"attribution_config_info(_ratio)?\", installation=\"$installation\"}[1d]) unless last_over_time({__name__=~\"attribution_config_info(_ratio)?\", installation=\"$installation\"}[1d] offset 10m)",
         "target": {
           "refId": "Anno",
-          "expr": "last_over_time({__name__=~\"attribution_config_info(_ratio)?\", installation=~\"$installation\"}[1d]) unless last_over_time({__name__=~\"attribution_config_info(_ratio)?\", installation=~\"$installation\"}[1d] offset 10m)"
+          "expr": "last_over_time({__name__=~\"attribution_config_info(_ratio)?\", installation=\"$installation\"}[1d]) unless last_over_time({__name__=~\"attribution_config_info(_ratio)?\", installation=\"$installation\"}[1d] offset 10m)"
         },
         "step": "1m",
         "titleFormat": "{{config}} {{fingerprint}}",
@@ -86,10 +86,10 @@
         },
         "enable": true,
         "iconColor": "red",
-        "expr": "ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=~\"$installation\"} unless ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=~\"$installation\"} offset 5m",
+        "expr": "ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=\"$installation\"} unless ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=\"$installation\"} offset 5m",
         "target": {
           "refId": "Anno",
-          "expr": "ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=~\"$installation\"} unless ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=~\"$installation\"} offset 5m"
+          "expr": "ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=\"$installation\"} unless ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=\"$installation\"} offset 5m"
         },
         "step": "1m",
         "titleFormat": "{{alertname}}",
@@ -103,10 +103,10 @@
         },
         "enable": true,
         "iconColor": "orange",
-        "expr": "{service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"pass_finished\" | status=~\"failed|partial\"",
+        "expr": "{service_name=\"attribution-records\"} | json | installation_id=\"$installation\" | kind=\"pass_finished\" | status=~\"failed|partial\"",
         "target": {
           "refId": "Anno",
-          "expr": "{service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"pass_finished\" | status=~\"failed|partial\""
+          "expr": "{service_name=\"attribution-records\"} | json | installation_id=\"$installation\" | kind=\"pass_finished\" | status=~\"failed|partial\""
         },
         "step": "1m",
         "titleFormat": "{{config}} {{status}}",
@@ -120,10 +120,10 @@
         },
         "enable": true,
         "iconColor": "green",
-        "expr": "attribution:progress_state{state=\"recovering\", installation=~\"$installation\"} unless attribution:progress_state{state=\"recovering\", installation=~\"$installation\"} offset 5m",
+        "expr": "attribution:progress_state{state=\"recovering\", installation=\"$installation\"} unless attribution:progress_state{state=\"recovering\", installation=\"$installation\"} offset 5m",
         "target": {
           "refId": "Anno",
-          "expr": "attribution:progress_state{state=\"recovering\", installation=~\"$installation\"} unless attribution:progress_state{state=\"recovering\", installation=~\"$installation\"} offset 5m"
+          "expr": "attribution:progress_state{state=\"recovering\", installation=\"$installation\"} unless attribution:progress_state{state=\"recovering\", installation=\"$installation\"} offset 5m"
         },
         "step": "1m",
         "titleFormat": "{{config}} recovering",
@@ -179,7 +179,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=~\"$installation\"}",
+          "expr": "ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=\"$installation\"} or ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=\"\"}",
           "legendFormat": "{{alertname}}",
           "instant": true,
           "format": "table"
@@ -195,7 +195,7 @@
       "id": 2,
       "type": "table",
       "title": "Reporting state",
-      "description": "While a check is unknown, its second row says why, the state it had before, and whether its last report is already past the deadline; the value is the seconds since that report.",
+      "description": "While a check is unknown, its row also says why, the state it had before, and whether its last report is already past the deadline, with the seconds since that report.",
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"
@@ -209,14 +209,14 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "attribution:report_state{installation=~\"$installation\"}",
+          "expr": "attribution:report_state{installation=\"$installation\"}",
           "legendFormat": "{{config}} {{state}}",
           "instant": true,
           "format": "table"
         },
         {
           "refId": "B",
-          "expr": "attribution:unknown_check{installation=~\"$installation\"}",
+          "expr": "attribution:unknown_check{installation=\"$installation\"}",
           "legendFormat": "{{config}} unknown: {{reason}}, was {{last_known}}, deadline {{deadline}}",
           "instant": true,
           "format": "table"
@@ -226,7 +226,13 @@
         "defaults": {},
         "overrides": []
       },
-      "options": {}
+      "options": {},
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        }
+      ]
     },
     {
       "id": 3,
@@ -246,7 +252,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "attribution:progress_state{installation=~\"$installation\"}",
+          "expr": "attribution:progress_state{installation=\"$installation\"}",
           "legendFormat": "{{config}} {{state}}",
           "instant": true,
           "format": "table"
@@ -276,14 +282,14 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "attribution:pass_running_seconds{installation=~\"$installation\"}",
+          "expr": "attribution:pass_running_seconds{installation=\"$installation\"}",
           "legendFormat": "{{config}}",
           "instant": true,
           "format": "table"
         },
         {
           "refId": "B",
-          "expr": "attribution:current_stage{installation=~\"$installation\"}",
+          "expr": "attribution:current_stage{installation=\"$installation\"}",
           "legendFormat": "{{config}} {{stage}}",
           "instant": true,
           "format": "table"
@@ -293,7 +299,13 @@
         "defaults": {},
         "overrides": []
       },
-      "options": {}
+      "options": {},
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        }
+      ]
     },
     {
       "id": 5,
@@ -313,17 +325,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "attribution:progress_state{installation=~\"$installation\"}",
+          "expr": "attribution:progress_state{installation=\"$installation\"}",
           "legendFormat": "progress {{config}} {{state}}"
         },
         {
           "refId": "B",
-          "expr": "attribution:report_state{installation=~\"$installation\"}",
+          "expr": "attribution:report_state{installation=\"$installation\"}",
           "legendFormat": "reporting {{config}} {{state}}"
         },
         {
           "refId": "C",
-          "expr": "ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=~\"$installation\"}",
+          "expr": "ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=\"$installation\"} or ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=\"\"}",
           "legendFormat": "alert {{alertname}}"
         }
       ],
@@ -351,12 +363,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "attribution_contexts_pending{installation=~\"$installation\"}",
+          "expr": "attribution_contexts_pending{installation=\"$installation\"}",
           "legendFormat": "pending {{config}}"
         },
         {
           "refId": "B",
-          "expr": "time() - attribution_last_progress_timestamp_seconds{installation=~\"$installation\"}",
+          "expr": "time() - max by (installation, path, config) (last_over_time(attribution_last_progress_timestamp_seconds{installation=\"$installation\"}[7d]))",
           "legendFormat": "since progress {{config}}"
         }
       ],
@@ -384,12 +396,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "attribution:discovery_lag_seconds{installation=~\"$installation\"}",
+          "expr": "attribution:discovery_lag_seconds{installation=\"$installation\"}",
           "legendFormat": "lag {{config}}"
         },
         {
           "refId": "B",
-          "expr": "min_over_time(attribution:discovery_lag_seconds{installation=~\"$installation\"}[1h])",
+          "expr": "min_over_time(attribution:discovery_lag_seconds{installation=\"$installation\"}[1h])",
           "legendFormat": "floor {{config}}"
         }
       ],
@@ -419,7 +431,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (status) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"context_finished\" [$__interval]))",
+          "expr": "sum by (status) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=\"$installation\" | kind=\"context_finished\" [$__interval]))",
           "legendFormat": "{{status}}"
         }
       ],
@@ -447,7 +459,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "attribution_contexts_in_stage{installation=~\"$installation\"}",
+          "expr": "attribution_contexts_in_stage{installation=\"$installation\"}",
           "legendFormat": "{{config}} {{stage}}"
         }
       ],
@@ -475,7 +487,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (evidence_source, status) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"evidence\" | execution_context_id=\"\" | status=~\"collection_failed|unavailable|not_sent|truncated|rejected\" [$__interval]))",
+          "expr": "sum by (evidence_source, status) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=\"$installation\" | kind=\"evidence\" | execution_context_id=\"\" | status=~\"collection_failed|unavailable|not_sent|truncated|rejected\" [$__interval]))",
           "legendFormat": "{{evidence_source}} {{status}}"
         }
       ],
@@ -503,7 +515,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (destination, status) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"delivery\" | source=\"report\" | execution_context_id!=\"\" [$__interval]))",
+          "expr": "sum by (destination, status) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=\"$installation\" | kind=\"delivery\" | source=\"report\" | execution_context_id!=\"\" [$__interval]))",
           "legendFormat": "{{destination}} {{status}}"
         }
       ],
@@ -531,7 +543,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "time() - attribution_output_last_success_timestamp_seconds{installation=~\"$installation\"}",
+          "expr": "time() - max by (installation, output) (last_over_time(attribution_output_last_success_timestamp_seconds{installation=\"$installation\"}[7d]))",
           "legendFormat": "{{output}}",
           "instant": true,
           "format": "table"
@@ -548,7 +560,7 @@
     {
       "id": 13,
       "type": "table",
-      "title": "Running and target versions",
+      "title": "Running versions",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -557,21 +569,14 @@
       "gridPos": {
         "x": 12,
         "y": 46,
-        "w": 12,
+        "w": 6,
         "h": 8
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "attribution:running_version{installation=~\"$installation\"}",
-          "legendFormat": "running {{component}} {{version}}",
-          "instant": true,
-          "format": "table"
-        },
-        {
-          "refId": "B",
-          "expr": "attribution:target_version{installation=~\"$installation\"}",
-          "legendFormat": "target {{component}} {{version}}",
+          "expr": "attribution:running_version{installation=\"$installation\"}",
+          "legendFormat": "",
           "instant": true,
           "format": "table"
         }
@@ -584,6 +589,36 @@
     },
     {
       "id": 14,
+      "type": "table",
+      "title": "Target versions",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 46,
+        "w": 6,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution:target_version{installation=\"$installation\"}",
+          "legendFormat": "",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 15,
       "type": "logs",
       "title": "Recent pass outcomes",
       "description": "Each finished pass with its status, reason and counts. Open a record for its pass_id and follow it into the execution records and traces.",
@@ -600,7 +635,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"pass_finished\"",
+          "expr": "{service_name=\"attribution-records\"} | json | installation_id=\"$installation\" | kind=\"pass_finished\"",
           "legendFormat": ""
         }
       ],

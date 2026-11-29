@@ -7,6 +7,7 @@ import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from attribution_blueprint import (
     __version__ as PIPELINE_VERSION,
@@ -209,7 +210,9 @@ class SQLiteOutput:
             differences; ``mismatch`` when only older results are stored; ``not_found`` when none is.
         """
         ec_id = _short_hash(job_id, attempt_id, scheduler or self._scheduler_type_fallback or "")
-        with closing(sqlite3.connect(f"file:{self._path}?mode=ro", uri=True)) as conn:
+        # A percent-encoded file URI keeps characters such as '#' and '?' in the file name, as write() opens it.
+        read_only = f"{Path(self._path).resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(read_only, uri=True)) as conn:
             row = conn.execute(
                 "SELECT MAX(completed_at) FROM attribution_run WHERE execution_context_id = ?", (ec_id,)
             ).fetchone()

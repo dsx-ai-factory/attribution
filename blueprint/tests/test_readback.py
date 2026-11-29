@@ -33,9 +33,10 @@ def _stored(tmp_path) -> SQLiteOutput:
     return output
 
 
-def _delivery(job_id="101", *, observed_at=None, destination="db", installation_id="site-a") -> dict:
+def _delivery(job_id="101", *, observed_at=None, destination="db", installation_id="site-a", **labels) -> dict:
     when = observed_at or datetime.now(UTC)
     return {
+        **labels,
         "kind": "delivery",
         "source": "report",
         "status": "acknowledged",
@@ -46,10 +47,10 @@ def _delivery(job_id="101", *, observed_at=None, destination="db", installation_
     }
 
 
-def _run(tmp_path, records, outputs):
+def _run(tmp_path, records, outputs, *, path=None):
     log_path = tmp_path / "probes.jsonl"
     log = RecordLog(str(log_path))
-    results = ReadBack(ReportingSettings("site-a", environment="test"), outputs, log).run(records)
+    results = ReadBack(ReportingSettings("site-a", path=path, environment="test"), outputs, log).run(records)
     log.close()
     probes = [json.loads(line) for line in log_path.read_text().splitlines()] if log_path.exists() else []
     return results, probes
@@ -87,6 +88,26 @@ def test_outputs_without_read_back_and_other_installations_are_skipped(tmp_path)
     records = [_delivery(destination="console"), _delivery(installation_id="site-b"), {"kind": "pass_started"}]
     results, probes = _run(tmp_path, records, {"db": _stored(tmp_path), "console": StdoutOutput()})
     assert results == {} and probes == []
+
+
+def test_deliveries_labelled_with_another_path_are_skipped(tmp_path):
+    records = [_delivery(path="other"), _delivery(path="hourly"), _delivery()]
+    results, probes = _run(tmp_path, records, {"db": _stored(tmp_path)}, path="hourly")
+    assert results == {"verified": 2} and len(probes) == 2
+
+
+def test_a_malformed_destination_is_skipped_and_later_deliveries_are_checked(tmp_path):
+    results, _probes = _run(tmp_path, [_delivery(destination=[]), _delivery()], {"db": _stored(tmp_path)})
+    assert results == {"verified": 1}
+
+
+def test_a_database_whose_name_has_uri_characters_is_read(tmp_path):
+    output = SQLiteOutput(str(tmp_path / "results#archive?.db"))
+    output.write(CTX, {"verdict": {"attribution_outcome": "Fail User"}})
+    output.close()
+    results, _probes = _run(tmp_path, [_delivery()], {"db": output})
+    assert results == {"verified": 1}
+    assert not (tmp_path / "results").exists()  # the name is not cut at '#' into another database
 
 
 def test_a_lookup_that_fails_is_counted_as_an_error_without_a_record(tmp_path):

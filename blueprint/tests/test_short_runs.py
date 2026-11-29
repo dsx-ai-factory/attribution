@@ -11,12 +11,14 @@ import sys
 import textwrap
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
+from loguru import logger
 from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
 
-from attribution_blueprint import telemetry
-from attribution_blueprint.telemetry import EXIT_FLUSH_MILLIS, MetricsExport
+from attribution_blueprint import cli, telemetry
+from attribution_blueprint.telemetry import EXIT_FLUSH_MILLIS, MetricsExport, TracesExport
 
 
 class _Receiver:
@@ -92,7 +94,10 @@ def test_the_metrics_url_is_built_from_the_receiver_base_url(endpoint, url):
     assert telemetry._metrics_url(endpoint) == url
 
 
-@pytest.mark.parametrize("endpoint", ["collector:4318", "ftp://collector", "http://", "http://c:4318/?a=1"])
+@pytest.mark.parametrize(
+    "endpoint",
+    ["collector:4318", "ftp://collector", "http://", "http://c:4318/?a=1", "https://collector:bad", "http://c:70000"],
+)
 def test_a_malformed_receiver_url_is_rejected(endpoint):
     with pytest.raises(ValueError, match=telemetry.OTLP_ENDPOINT_VARIABLE):
         telemetry._metrics_url(endpoint)
@@ -115,6 +120,50 @@ def test_the_final_push_is_bounded_and_never_raises():
     export.shutdown()
     export.shutdown()  # A second shutdown does nothing.
     assert calls == [EXIT_FLUSH_MILLIS]
+
+
+def test_the_receiver_url_is_logged_without_its_credentials():
+    url = telemetry._metrics_url("https://user:placeholder@collector:4318")
+    messages = []
+    sink = logger.add(messages.append, format="{message}")
+    try:
+        reader = telemetry._otlp_reader(url, {})
+    finally:
+        logger.remove(sink)
+    reader.shutdown()
+    assert [m.strip() for m in messages] == ["Pushing metrics to https://collector:4318/v1/metrics"]
+    assert telemetry._without_credentials("http://collector:4318/v1/traces") == "http://collector:4318/v1/traces"
+
+
+def test_the_trace_shutdown_gives_up_when_the_time_is_up(monkeypatch):
+    release = threading.Event()
+
+    class Provider:
+        def force_flush(self, timeout_millis):
+            return False
+
+        def shutdown(self):
+            release.wait(10)  # an export worker that never finishes
+
+    monkeypatch.setattr(telemetry, "EXIT_FLUSH_MILLIS", 100)
+    messages = []
+    sink = logger.add(messages.append, format="{message}")
+    try:
+        TracesExport(Provider()).shutdown()
+    finally:
+        logger.remove(sink)
+        release.set()
+    assert [m.strip() for m in messages] == ["final traces were not all exported within 100 ms"]
+
+
+def test_metrics_stop_when_the_trace_settings_are_malformed(monkeypatch):
+    stopped = []
+    export = SimpleNamespace(shutdown=lambda: stopped.append(True))
+    monkeypatch.setattr(telemetry, "enable_metrics_from_env", lambda environ: export)
+    monkeypatch.setenv(telemetry.TRACES_ENDPOINT_VARIABLE, "collector:4318")
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main([])
+    assert (exit_info.value.code, stopped) == (2, [True])
 
 
 def test_a_malformed_receiver_url_stops_the_cli_with_exit_2(tmp_path):

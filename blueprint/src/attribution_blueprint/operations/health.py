@@ -176,7 +176,9 @@ def derive_health(
     Raises InvalidTimestampError when ``now`` has no UTC offset. Raises
     InvalidExpectationError when ``applicable``, ``enabled`` or ``required``
     is not a bool, ``deadline_seconds`` is not None or a positive integer, or
-    ``expected_since`` or a maintenance window is malformed. Both are raised
+    ``expected_since``, ``maintenance`` or a maintenance window is
+    malformed; an explicit None for ``expected_since`` or ``maintenance`` is
+    malformed, and only an omitted key means none. Both are raised
     before any rule applies, so a mistake is reported rather than skipped. An
     unknown ``timezone`` is not an error: whole days then count as elapsed
     time.
@@ -206,10 +208,10 @@ class _HealthRules:
         if now.utcoffset() is None:
             raise InvalidTimestampError("now must be timezone-aware")
         _check_flags_and_deadline(expectation)
-        since = expectation.get("expected_since")
-        self._since = None if since is None else _expected_since(since)
-        maintenance = expectation.get("maintenance")
-        self._windows = [] if maintenance is None else _windows(maintenance)
+        # Only an omitted key is absent: an explicit None is malformed, as any other value that is not a timestamp or
+        # a list of windows.
+        self._since = _expected_since(expectation["expected_since"]) if "expected_since" in expectation else None
+        self._windows = _windows(expectation["maintenance"]) if "maintenance" in expectation else []
         self._latest = latest
         self._now = now
         self._expectation = expectation
@@ -378,7 +380,7 @@ def _due(
     already due changes nothing, so a missed deadline is never erased. A
     window never makes the check due sooner: near a daylight-saving change,
     calendar days counted from the window's end can end before those counted
-    from ``reference`` or ``started``.
+    from ``reference``, ``started`` or the end of an overlapping window.
     """
     due = _after(reference, deadline, zone) if started is None else _after_pass(started, reference, deadline, zone)
     for start, end in windows:
@@ -501,19 +503,16 @@ def _expected_since(value: object) -> datetime:
 
 
 def _windows(raw: object) -> list[tuple[datetime, datetime]]:
-    """Return the maintenance windows as (start, end) pairs in time order, merged where they overlap or touch.
+    """Return the maintenance windows as (start, end) pairs in time order.
 
-    Raises InvalidExpectationError unless ``raw`` is a list of valid windows.
+    Overlapping windows are kept apart, not merged: near a daylight-saving
+    change, calendar days counted from an earlier end can end later than those
+    counted from a later one, so ``_due`` needs every end. Raises
+    InvalidExpectationError unless ``raw`` is a list of valid windows.
     """
     if not isinstance(raw, list):
         raise InvalidExpectationError("maintenance must be a list of windows")
-    merged: list[tuple[datetime, datetime]] = []
-    for start, end in sorted(_window(window) for window in raw):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
-    return merged
+    return sorted(_window(window) for window in raw)
 
 
 def _window(window: object) -> tuple[datetime, datetime]:

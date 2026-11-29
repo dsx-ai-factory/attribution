@@ -52,7 +52,10 @@ These steps apply when the dead man's switch reports that heartbeats stopped.
 4. Restart the program that stopped through its normal deployment.
 
 5. Escalate to the owner of the monitoring stack. While heartbeats are
-   missing, no attribution alert reaches anyone.
+   missing, delivery of attribution alerts is unverified. If only the path to
+   the dead man's switch failed, other receivers can still deliver; check
+   whether recent alerts reached your paging and ticketing receivers before
+   you report that no alerts reach anyone.
 
 ## Confirm recovery
 

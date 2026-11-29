@@ -29,7 +29,7 @@ import ssl
 import sys
 import unicodedata
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, TypeGuard, cast
@@ -329,6 +329,8 @@ _ALLOWED_BY_KIND: Mapping[str, frozenset[str]] = {
 }
 _EXECUTION_FIELDS = frozenset({"context_id", "scheduler", "job_id", "attempt_id", "cluster"})
 _REASON_FIELDS = frozenset({"code", "details"})
+# The fields that new_record always generates, never takes from its caller.
+_GENERATED_FIELDS = ("schema_version", "record_id")
 # The documented ranges of the http_status and errno reason details.
 _MIN_HTTP_STATUS = 100
 _MAX_HTTP_STATUS = 599
@@ -358,7 +360,7 @@ _DETAIL_CHECKS: Mapping[str, tuple[Callable[[Any], bool], str]] = {
         f"an integer from {_MIN_HTTP_STATUS} to {_MAX_HTTP_STATUS}",
     ),
     "errno": (lambda v: _is_count(v) and 0 < v <= _MAX_ERRNO, f"an integer from 1 to {_MAX_ERRNO}"),
-    "operation": (lambda v: isinstance(v, str) and v in _OPERATION_VALUES, f"one of {sorted(_OPERATION_VALUES)}"),
+    "operation": (lambda v: _is_one_of(v, _OPERATION_VALUES), f"one of {sorted(_OPERATION_VALUES)}"),
     "endpoint": (lambda v: isinstance(v, str) and _ENDPOINT.fullmatch(v) is not None, "scheme://host[:port]"),
     "attempts": (lambda v: _is_count(v), f"an integer from 0 to {MAX_INTEGER}"),
 }
@@ -639,9 +641,14 @@ def redact_text(text: str) -> str:
     only where no letter, digit, - or _ comes right before it.
     """
     text = " ".join(_mask(_normalize(_cut(text))).split())
-    if len(text) > MAX_REDACTED_TEXT:
-        # A mask cut here stays safe: detection reads asterisks before the truncation marker as a mask.
-        text = text[: MAX_REDACTED_TEXT - len(_TRUNCATION_MARKER)] + _TRUNCATION_MARKER
+    # Scanned before truncation too, because a cut can remove what detection needs to recognize, such as the @ of
+    # a URL-encoded user:password@host, and leave the password.
+    if contains_credential(text):
+        return REMOVED_MESSAGE
+    if len(text) <= MAX_REDACTED_TEXT:
+        return text
+    # A mask cut here stays safe: detection reads asterisks before the truncation marker as a mask.
+    text = text[: MAX_REDACTED_TEXT - len(_TRUNCATION_MARKER)] + _TRUNCATION_MARKER
     return REMOVED_MESSAGE if contains_credential(text) else text
 
 
@@ -661,7 +668,7 @@ def safe_reason(
     A detail that does not fit its format is left out, so the reason always
     passes validation. Raises InvalidRecordError for an undocumented code.
     """
-    if not isinstance(code, str) or code not in _REASON_CODE_VALUES:
+    if not _is_one_of(code, _REASON_CODE_VALUES):
         raise InvalidRecordError(["reason.code must be one of the documented reason codes"])
     found: dict[str, Any] = {}
     if isinstance(error, BaseException):
@@ -702,8 +709,12 @@ def new_record(
 
     ``path`` is the optional processing-path label from the deployment's
     configuration. There is no default, so an unlabeled run is never reported
-    as production.
+    as production. ``schema_version`` and ``record_id`` are always generated:
+    passing either is an error, so two records never share an ID.
     """
+    generated = [key for key in _GENERATED_FIELDS if key in fields]
+    if generated:
+        raise InvalidRecordError([f"field {key!r} is set by new_record" for key in generated])
     record: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "record_id": uuid.uuid4().hex,
@@ -734,7 +745,7 @@ def validate_record(record: object) -> list[str]:
     if not isinstance(record, dict):
         return ["record must be a JSON object"]
     kind = record.get("kind")
-    if not isinstance(kind, str) or kind not in STATUSES_BY_KIND:
+    if not _is_one_of(kind, STATUSES_BY_KIND):
         return [_KIND_PROBLEM]
     return _RecordValidator(record, kind).check()
 
@@ -843,7 +854,7 @@ class _RecordValidator:
 
     def _check_choice(self, key: str, choices: frozenset[str], suffix: str) -> None:
         record = self._record
-        if key in record and (not isinstance(record[key], str) or record[key] not in choices):
+        if key in record and not _is_one_of(record[key], choices):
             self._problems.append(f"{key} must be one of {sorted(choices)}{suffix}")
 
     def _check_pattern(self, key: str, pattern: re.Pattern[str]) -> None:
@@ -856,11 +867,11 @@ class _RecordValidator:
             self._problems.append("execution must be an object")
             return
         self._problems += [
-            f"execution.{_shown(key)} is not allowed" for key in execution if key not in _EXECUTION_FIELDS
+            f"execution.{_shown(key)} is not allowed" for key in execution if not _is_one_of(key, _EXECUTION_FIELDS)
         ]
         if "context_id" not in execution:
             self._problems.append("execution.context_id is required")
-        for key in _EXECUTION_FIELDS & set(execution):
+        for key in [key for key in execution if _is_one_of(key, _EXECUTION_FIELDS)]:
             value = execution[key]
             if not isinstance(value, str) or _IDENTIFIER.fullmatch(value) is None:
                 self._problems.append(
@@ -868,7 +879,11 @@ class _RecordValidator:
                 )
 
     def _check_window(self, window: object) -> None:
-        if not isinstance(window, Mapping) or set(window) != _WINDOW_FIELDS:
+        if (
+            not isinstance(window, Mapping)
+            or len(window) != len(_WINDOW_FIELDS)
+            or not all(field in window for field in _WINDOW_FIELDS)
+        ):
             self._problems.append("window must be an object with exactly start and end")
             return
         if not (_is_timestamp(window["start"]) and _is_timestamp(window["end"])):
@@ -895,9 +910,10 @@ class _RecordValidator:
         if not isinstance(reason, Mapping):
             self._problems.append("reason must be an object")
             return
-        self._problems += [f"reason.{_shown(key)} is not allowed" for key in reason if key not in _REASON_FIELDS]
-        code = reason.get("code")
-        if not isinstance(code, str) or code not in _REASON_CODE_VALUES:
+        self._problems += [
+            f"reason.{_shown(key)} is not allowed" for key in reason if not _is_one_of(key, _REASON_FIELDS)
+        ]
+        if not _is_one_of(reason.get("code"), _REASON_CODE_VALUES):
             self._problems.append("reason.code must be one of the documented reason codes")
         if "details" not in reason:
             return
@@ -906,7 +922,7 @@ class _RecordValidator:
             self._problems.append("reason.details must be an object")
             return
         self._problems += [
-            f"reason.details.{_shown(key)} is not allowed" for key in details if key not in _DETAIL_FIELDS
+            f"reason.details.{_shown(key)} is not allowed" for key in details if not _is_one_of(key, _DETAIL_FIELDS)
         ]
         for key, (valid, expected) in _DETAIL_CHECKS.items():
             if key in details and not valid(details[key]):
@@ -917,7 +933,7 @@ class _RecordValidator:
             self._problems.append("selectors must be an object with ids, nodelist or both")
             return
         self._problems += [
-            f"selectors.{_shown(key)} is not allowed" for key in selectors if key not in _SELECTOR_FIELDS
+            f"selectors.{_shown(key)} is not allowed" for key in selectors if not _is_one_of(key, _SELECTOR_FIELDS)
         ]
         ids = selectors.get("ids")
         if "ids" in selectors and (
@@ -935,7 +951,21 @@ class _RecordValidator:
 
 def _looks_like_a_credential(text: str) -> bool:
     """Return ``contains_credential(text)``, without scanning a name or fixed value of the format."""
-    return text not in _FORMAT_WORDS and contains_credential(text)
+    return not _is_one_of(text, _FORMAT_WORDS) and contains_credential(text)
+
+
+def _is_one_of(value: object, choices: Collection[str]) -> bool:
+    """Return True if ``value`` is a string in ``choices``.
+
+    A str subclass that cannot be hashed is in none, so validation reports it
+    as a problem instead of raising TypeError.
+    """
+    if not isinstance(value, str):
+        return False
+    try:
+        return value in choices
+    except TypeError:
+        return False
 
 
 def _normalize(text: str) -> str:

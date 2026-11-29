@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -37,6 +38,19 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _write_all(files: dict[Path, str]) -> None:
+    """Stage every file beside its destination, then replace the live ones; a failed write changes none of them."""
+    staged = {path: path.with_name(f".{path.name}.tmp") for path in files}
+    try:
+        for path, text in files.items():
+            staged[path].write_text(text)
+        for path, temporary in staged.items():
+            os.replace(temporary, path)
+    finally:
+        for temporary in staged.values():
+            temporary.unlink(missing_ok=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Check the expectations; unless ``--check``, write both rule files. Exit 1 for invalid expectations."""
     args = _parser().parse_args(argv)
@@ -51,9 +65,13 @@ def main(argv: list[str] | None = None) -> int:
     renderer = RuleRenderer(expectations, args.runbook_url, args.records_selector)
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    for name, document in ((PROMETHEUS_RULES, renderer.prometheus()), (LOKI_RULES, renderer.loki())):
-        (out / name).write_text(yaml.safe_dump(document, sort_keys=False, width=200))
-        print(out / name)
+    files = {
+        out / name: yaml.safe_dump(document, sort_keys=False, width=200)
+        for name, document in ((PROMETHEUS_RULES, renderer.prometheus()), (LOKI_RULES, renderer.loki()))
+    }
+    _write_all(files)
+    for path in files:
+        print(path)
     return 0
 
 

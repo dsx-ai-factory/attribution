@@ -12,12 +12,20 @@ dashboard imports into any Grafana with those data sources.
 
 from __future__ import annotations
 
+import copy
 import json
 from dataclasses import dataclass, field
 from typing import Any
 
-RECORDS = '{service_name="attribution-records"} | json | installation_id=~"$installation"'
+from attribution_blueprint.monitoring.rules import LOOKBACK
+
+_RECORD_STREAM = '{service_name="attribution-records"} | json'
+RECORDS = f'{_RECORD_STREAM} | installation_id=~"$installation"'
 _CHECK = 'installation=~"$installation"'
+# The detail dashboard selects one installation, which Grafana inserts unescaped: an exact match keeps a '.' literal.
+_ONE_RECORDS = f'{_RECORD_STREAM} | installation_id="$installation"'
+_ONE = 'installation="$installation"'
+_NO_INSTALLATION = 'installation=""'
 _WIDTH = 24
 
 
@@ -49,7 +57,7 @@ class Dashboard:
     single_installation: bool = False
 
     def to_json(self) -> dict[str, Any]:
-        """Return the Grafana dashboard model."""
+        """Return the Grafana dashboard model, which shares no mutable value with this or another dashboard."""
         x = y = row_height = 0
         panels = []
         for number, panel in enumerate(self.panels, start=1):
@@ -58,20 +66,22 @@ class Dashboard:
             panels.append(_panel_json(number, panel, x, y))
             x += panel.width
             row_height = max(row_height, panel.height)
-        return {
-            "uid": self.uid,
-            "title": self.title,
-            "description": self.description,
-            "tags": ["attribution", "observability"],
-            "schemaVersion": 39,
-            "editable": True,
-            "time": {"from": "now-24h", "to": "now"},
-            "refresh": "1m",
-            "templating": {"list": [*self._variables(), *self.variables]},
-            "annotations": {"list": self.annotations},
-            "links": [_LINKS],
-            "panels": panels,
-        }
+        return copy.deepcopy(
+            {
+                "uid": self.uid,
+                "title": self.title,
+                "description": self.description,
+                "tags": ["attribution", "observability"],
+                "schemaVersion": 39,
+                "editable": True,
+                "time": {"from": "now-24h", "to": "now"},
+                "refresh": "1m",
+                "templating": {"list": [*self._variables(), *self.variables]},
+                "annotations": {"list": self.annotations},
+                "links": [_LINKS],
+                "panels": panels,
+            }
+        )
 
     def _variables(self) -> list[dict[str, Any]]:
         if not self.single_installation:
@@ -89,6 +99,8 @@ def _panel_json(number: int, panel: Panel, x: int, y: int) -> dict[str, Any]:
             target.update({"instant": True, "format": "table"} if not panel.loki else {"queryType": "instant"})
         targets.append(target)
     defaults: dict[str, Any] = {} if panel.unit is None else {"unit": panel.unit}
+    # A table shows one query's result at a time unless the results are merged into one.
+    merged = {"transformations": [{"id": "merge", "options": {}}]} if panel.kind == "table" and len(targets) > 1 else {}
     return {
         "id": number,
         "type": panel.kind,
@@ -99,6 +111,7 @@ def _panel_json(number: int, panel: Panel, x: int, y: int) -> dict[str, Any]:
         "targets": targets,
         "fieldConfig": {"defaults": defaults, "overrides": []},
         "options": {},
+        **merged,
     }
 
 
@@ -127,8 +140,36 @@ _LINKS: dict[str, Any] = {
     "includeVars": True,
     "keepTime": True,
 }
-_FIRING = f'ALERTS{{alertname=~"Attribution.*", alertname!="AttributionWatchdog", alertstate="firing", {_CHECK}}}'
-_LAST_DELIVERY = f"time() - attribution_output_last_success_timestamp_seconds{{{_CHECK}}}"
+
+
+def _alerts(match: str) -> str:
+    """Attribution alerts firing now whose labels meet ``match``."""
+    return f'ALERTS{{alertname=~"Attribution.*", alertname!="AttributionWatchdog", alertstate="firing", {match}}}'
+
+
+def _firing(match: str) -> str:
+    """Alerts of the selected installations, and those of the monitoring path, which name no installation."""
+    return f"{_alerts(match)} or {_alerts(_NO_INSTALLATION)}"
+
+
+def _age(metric: str, labels: str, match: str) -> str:
+    """Seconds since a timestamp gauge's value; its last value counts for the lookback, as short runs stop reporting."""
+    return f"time() - max by ({labels}) (last_over_time({metric}{{{match}}}[{LOOKBACK}]))"
+
+
+def _last_delivery(match: str) -> str:
+    return _age("attribution_output_last_success_timestamp_seconds", "installation, output", match)
+
+
+def _last_progress(match: str) -> str:
+    return _age("attribution_last_progress_timestamp_seconds", "installation, path, config", match)
+
+
+# Panels of metrics that carry no installation label: they add up every installation that reports there.
+_STACK_WIDE = (
+    "Totals of every installation that reports to this Prometheus: these metrics carry no installation label, so"
+    " the Installation selector does not apply."
+)
 
 
 def _overview() -> Dashboard:
@@ -140,10 +181,10 @@ def _overview() -> Dashboard:
             Panel(
                 "Firing alerts",
                 "table",
-                [(_FIRING, "{{alertname}}")],
+                [(_firing(_CHECK), "{{alertname}}")],
                 width=24,
                 instant=True,
-                description="Every attribution alert firing now. Health dimensions are separate: one green panel never hides another's failure.",
+                description="Every attribution alert firing now, with the monitoring path's own alerts. Health dimensions are separate: one green panel never hides another's failure.",
             ),
             Panel(
                 "Time since each check last reported",
@@ -223,7 +264,7 @@ def _overview() -> Dashboard:
             Panel(
                 "Time since the last finished execution",
                 "timeseries",
-                [(f"time() - attribution_last_progress_timestamp_seconds{{{_CHECK}}}", "{{installation}} {{config}}")],
+                [(_last_progress(_CHECK), "{{installation}} {{config}}")],
                 unit="s",
                 description="Advances only when an execution finishes. A heartbeat does not reset it.",
             ),
@@ -321,6 +362,7 @@ def _processing() -> Dashboard:
                     )
                 ],
                 unit="s",
+                description=_STACK_WIDE,
             ),
             Panel(
                 "Discovery lag and estimated drain time",
@@ -358,6 +400,7 @@ def _processing() -> Dashboard:
                         "{{connector}} {{operation}} {{error_type}}",
                     )
                 ],
+                description=_STACK_WIDE,
             ),
             Panel(
                 "Queries that may have left entries unread",
@@ -368,6 +411,7 @@ def _processing() -> Dashboard:
                         "{{connector}} {{reason}}",
                     )
                 ],
+                description=_STACK_WIDE,
             ),
         ],
     )
@@ -395,7 +439,7 @@ def _delivery() -> Dashboard:
             Panel(
                 "Time since each output last accepted a result",
                 "table",
-                [(_LAST_DELIVERY, "{{installation}} {{output}}")],
+                [(_last_delivery(_CHECK), "{{installation}} {{output}}")],
                 unit="s",
                 instant=True,
                 description="The last successful delivery. Growing while the output's failures grow means results"
@@ -434,6 +478,7 @@ def _delivery() -> Dashboard:
                     )
                 ],
                 unit="s",
+                description=_STACK_WIDE,
             ),
             Panel(
                 "Delay from job end to result",
@@ -506,8 +551,7 @@ def _started(series: str, window: str = "5m") -> str:
     return f"{series} unless {series} offset {window}"
 
 
-_CONFIG_INFO = f'{{__name__=~"attribution_config_info(_ratio)?", {_CHECK}}}'
-_RECORD_STREAM = '{service_name="attribution-records"} | json | installation_id=~"$installation"'
+_CONFIG_INFO = f'{{__name__=~"attribution_config_info(_ratio)?", {_ONE}}}'
 
 
 def _installation() -> Dashboard:
@@ -518,26 +562,26 @@ def _installation() -> Dashboard:
         "One installation: reporting and progress state, the running pass and its stage, backlog, evidence,"
         " delivery and versions, over a timeline marked with changes, failures, alerts and recovery.",
         [
-            Panel("Firing alerts", "table", [(_FIRING, "{{alertname}}")], width=24, height=6, instant=True),
+            Panel("Firing alerts", "table", [(_firing(_ONE), "{{alertname}}")], width=24, height=6, instant=True),
             Panel(
                 "Reporting state",
                 "table",
                 [
-                    (f"attribution:report_state{{{_CHECK}}}", "{{config}} {{state}}"),
+                    (f"attribution:report_state{{{_ONE}}}", "{{config}} {{state}}"),
                     (
-                        f"attribution:unknown_check{{{_CHECK}}}",
+                        f"attribution:unknown_check{{{_ONE}}}",
                         "{{config}} unknown: {{reason}}, was {{last_known}}, deadline {{deadline}}",
                     ),
                 ],
                 width=8,
                 instant=True,
-                description="While a check is unknown, its second row says why, the state it had before, and"
-                " whether its last report is already past the deadline; the value is the seconds since that report.",
+                description="While a check is unknown, its row also says why, the state it had before, and"
+                " whether its last report is already past the deadline, with the seconds since that report.",
             ),
             Panel(
                 "Progress state",
                 "table",
-                [(f"attribution:progress_state{{{_CHECK}}}", "{{config}} {{state}}")],
+                [(f"attribution:progress_state{{{_ONE}}}", "{{config}} {{state}}")],
                 width=8,
                 instant=True,
             ),
@@ -545,8 +589,8 @@ def _installation() -> Dashboard:
                 "Running pass and stage",
                 "table",
                 [
-                    (f"attribution:pass_running_seconds{{{_CHECK}}}", "{{config}}"),
-                    (f"attribution:current_stage{{{_CHECK}}}", "{{config}} {{stage}}"),
+                    (f"attribution:pass_running_seconds{{{_ONE}}}", "{{config}}"),
+                    (f"attribution:current_stage{{{_ONE}}}", "{{config}} {{stage}}"),
                 ],
                 width=8,
                 instant=True,
@@ -555,9 +599,9 @@ def _installation() -> Dashboard:
                 "Timeline: progress, reporting and alerts",
                 "state-timeline",
                 [
-                    (f"attribution:progress_state{{{_CHECK}}}", "progress {{config}} {{state}}"),
-                    (f"attribution:report_state{{{_CHECK}}}", "reporting {{config}} {{state}}"),
-                    (_FIRING, "alert {{alertname}}"),
+                    (f"attribution:progress_state{{{_ONE}}}", "progress {{config}} {{state}}"),
+                    (f"attribution:report_state{{{_ONE}}}", "reporting {{config}} {{state}}"),
+                    (_firing(_ONE), "alert {{alertname}}"),
                 ],
                 width=24,
                 description="When each state held and each alert fired. The markers above the panels show"
@@ -567,16 +611,16 @@ def _installation() -> Dashboard:
                 "Pending executions and time since the last finished one",
                 "timeseries",
                 [
-                    (f"attribution_contexts_pending{{{_CHECK}}}", "pending {{config}}"),
-                    (f"time() - attribution_last_progress_timestamp_seconds{{{_CHECK}}}", "since progress {{config}}"),
+                    (f"attribution_contexts_pending{{{_ONE}}}", "pending {{config}}"),
+                    (_last_progress(_ONE), "since progress {{config}}"),
                 ],
             ),
             Panel(
                 "Discovery lag and its lowest point in each hour",
                 "timeseries",
                 [
-                    (f"attribution:discovery_lag_seconds{{{_CHECK}}}", "lag {{config}}"),
-                    (f"min_over_time(attribution:discovery_lag_seconds{{{_CHECK}}}[1h])", "floor {{config}}"),
+                    (f"attribution:discovery_lag_seconds{{{_ONE}}}", "lag {{config}}"),
+                    (f"min_over_time(attribution:discovery_lag_seconds{{{_ONE}}}[1h])", "floor {{config}}"),
                 ],
                 unit="s",
                 description="A rising floor means discovery falls further behind; a falling floor means it catches up.",
@@ -586,7 +630,7 @@ def _installation() -> Dashboard:
                 "timeseries",
                 [
                     (
-                        f'sum by (status) (count_over_time({RECORDS} | kind="context_finished" [$__interval]))',
+                        f'sum by (status) (count_over_time({_ONE_RECORDS} | kind="context_finished" [$__interval]))',
                         "{{status}}",
                     )
                 ],
@@ -595,14 +639,14 @@ def _installation() -> Dashboard:
             Panel(
                 "Work in each stage",
                 "timeseries",
-                [(f"attribution_contexts_in_stage{{{_CHECK}}}", "{{config}} {{stage}}")],
+                [(f"attribution_contexts_in_stage{{{_ONE}}}", "{{config}} {{stage}}")],
             ),
             Panel(
                 "Evidence failures by source",
                 "timeseries",
                 [
                     (
-                        f'sum by (evidence_source, status) (count_over_time({RECORDS} | kind="evidence"'
+                        f'sum by (evidence_source, status) (count_over_time({_ONE_RECORDS} | kind="evidence"'
                         ' | execution_context_id="" | status=~"collection_failed|unavailable|not_sent|truncated|rejected"'
                         " [$__interval]))",
                         "{{evidence_source}} {{status}}",
@@ -615,7 +659,7 @@ def _installation() -> Dashboard:
                 "timeseries",
                 [
                     (
-                        f'sum by (destination, status) (count_over_time({RECORDS} | kind="delivery" | source="report"'
+                        f'sum by (destination, status) (count_over_time({_ONE_RECORDS} | kind="delivery" | source="report"'
                         ' | execution_context_id!="" [$__interval]))',
                         "{{destination}} {{status}}",
                     )
@@ -625,23 +669,16 @@ def _installation() -> Dashboard:
             Panel(
                 "Time since each output last accepted a result",
                 "table",
-                [(_LAST_DELIVERY, "{{output}}")],
+                [(_last_delivery(_ONE), "{{output}}")],
                 unit="s",
                 instant=True,
             ),
-            Panel(
-                "Running and target versions",
-                "table",
-                [
-                    (f"attribution:running_version{{{_CHECK}}}", "running {{component}} {{version}}"),
-                    (f"attribution:target_version{{{_CHECK}}}", "target {{component}} {{version}}"),
-                ],
-                instant=True,
-            ),
+            Panel("Running versions", "table", [(f"attribution:running_version{{{_ONE}}}", "")], width=6, instant=True),
+            Panel("Target versions", "table", [(f"attribution:target_version{{{_ONE}}}", "")], width=6, instant=True),
             Panel(
                 "Recent pass outcomes",
                 "logs",
-                [(f'{RECORDS} | kind="pass_finished"', "")],
+                [(f'{_ONE_RECORDS} | kind="pass_finished"', "")],
                 loki=True,
                 width=24,
                 description="Each finished pass with its status, reason and counts. Open a record for its pass_id"
@@ -651,7 +688,7 @@ def _installation() -> Dashboard:
         annotations=[
             _annotation(
                 "Version change",
-                _started(f"attribution:running_version{{{_CHECK}}}", "10m"),
+                _started(f"attribution:running_version{{{_ONE}}}", "10m"),
                 "{{component}} {{version}}",
                 color="blue",
             ),
@@ -661,10 +698,10 @@ def _installation() -> Dashboard:
                 "{{config}} {{fingerprint}}",
                 color="purple",
             ),
-            _annotation("Alert fired", _started(_FIRING), "{{alertname}}", "{{config}}{{destination}}"),
+            _annotation("Alert fired", _started(_alerts(_ONE)), "{{alertname}}", "{{config}}{{destination}}"),
             _annotation(
                 "Pass failed",
-                f'{_RECORD_STREAM} | kind="pass_finished" | status=~"failed|partial"',
+                f'{_ONE_RECORDS} | kind="pass_finished" | status=~"failed|partial"',
                 "{{config}} {{status}}",
                 "{{reason_code}}",
                 color="orange",
@@ -672,7 +709,7 @@ def _installation() -> Dashboard:
             ),
             _annotation(
                 "Recovery started",
-                _started(f'attribution:progress_state{{state="recovering", {_CHECK}}}'),
+                _started(f'attribution:progress_state{{state="recovering", {_ONE}}}'),
                 "{{config}} recovering",
                 color="green",
             ),

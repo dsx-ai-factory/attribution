@@ -36,7 +36,8 @@ class DaemonMetrics:
         self._health = health
         self._store = store
         self._namespace = namespace
-        self._labels = {"cluster": cluster_id}
+        # The namespace keeps daemons of one cluster apart when their metrics are pushed without an instance label.
+        self._labels = {"cluster": cluster_id, "namespace": namespace}
 
     def register(self) -> None:
         """Register the gauges with the process meter."""

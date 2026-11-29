@@ -19,6 +19,7 @@ _INSTRUMENTS = {
     "create_histogram": Instrument.HISTOGRAM,
     "create_observable_gauge": Instrument.GAUGE,
     "create_gauge": Instrument.GAUGE,
+    "_RetainedGauge": Instrument.GAUGE,  # an observable gauge that keeps each last value
 }
 
 
@@ -27,9 +28,10 @@ def _instruments_in_code() -> dict[str, tuple[Instrument, str, tuple[float, ...]
     found = {}
     for path in _PACKAGE.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
-            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            if not isinstance(node, ast.Call):
                 continue
-            kind = _INSTRUMENTS.get(node.func.attr)
+            called = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+            kind = _INSTRUMENTS.get(called)
             if kind is None or not node.args or not isinstance(node.args[0], ast.Constant):
                 continue
             keywords = {keyword.arg: keyword.value for keyword in node.keywords}

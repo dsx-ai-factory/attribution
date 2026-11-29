@@ -31,7 +31,7 @@ class ProbeResult:
 
 
 def probe_service(service_url: str, session: requests.Session | None = None) -> ProbeResult:
-    """Return whether the Service at ``service_url`` is ready, within ``PROBE_TIMEOUT_SECONDS``.
+    """Return whether the Service at ``service_url`` is ready, within ``PROBE_TIMEOUT_SECONDS`` for both requests.
 
     Args:
         service_url: Base URL of the Service, as the attribution connector uses it.
@@ -39,7 +39,8 @@ def probe_service(service_url: str, session: requests.Session | None = None) -> 
 
     Returns:
         ``ok`` when it is ready, ``failed`` with reason ``unhealthy`` when it answers but is not ready, and
-        ``unreachable`` with the transport reason when it cannot be asked.
+        ``unreachable`` with the transport reason when it cannot be asked, or ``timeout`` when no time is left for
+        the fallback request.
     """
     started = monotonic_ns()
     http = session or requests.Session()
@@ -47,7 +48,11 @@ def probe_service(service_url: str, session: requests.Session | None = None) -> 
     try:
         response = http.get(f"{base}/readyz", timeout=PROBE_TIMEOUT_SECONDS)
         if response.status_code == 404:
-            response = http.get(f"{base}/v2/healthz", timeout=PROBE_TIMEOUT_SECONDS)
+            # The fallback gets only what is left of the probe's time, so the probe never delays the pass twice.
+            remaining = PROBE_TIMEOUT_SECONDS - _elapsed(started) / 1000
+            if remaining <= 0:
+                return ProbeResult("unreachable", _elapsed(started), safe_reason(ReasonCode.TIMEOUT))
+            response = http.get(f"{base}/v2/healthz", timeout=remaining)
     except requests.RequestException as error:
         return ProbeResult("unreachable", _elapsed(started), safe_reason(error_code(error), error))
     if response.status_code == 200:

@@ -9,10 +9,14 @@ Source: Prometheus metrics.
 
 Prometheus cannot scrape one program of the monitoring stack in the
 `attribution-monitoring` scrape job. The `monitoring_component` label names
-it.
+it. A failed scrape does not prove that the program stopped: a network or
+scrape configuration problem also sets `up` to `0` while the program works.
+Read the scrape error in step 2 before you conclude that it is down.
 
-- `loki`: the log store is down. Records are not stored or queried, and the
-  record alerts (evidence, delivery, read-back, completeness) cannot fire.
+If the program is down:
+
+- `loki`: records are not stored or queried, and the record alerts
+  (evidence, delivery, read-back, completeness) cannot fire.
 - `alertmanager`: alerts are not routed, so no notification arrives.
 - `tempo`: traces are not stored.
 - `grafana`: the dashboards cannot be opened.
@@ -47,6 +51,11 @@ What the alert does not mean:
    ```
 
 2. Read the last scrape error of the target in your Prometheus target view.
+   A connection refused error or a crashed process means the program is
+   down. A timeout, a name resolution error or a wrong address can mean that
+   only the path from Prometheus fails: query the program directly, such as
+   Loki's `/ready` endpoint, from the Prometheus host and from the collector,
+   and fix the network path or the scrape target if it answers.
 
 3. Check the program's process or Pods and its logs. Look for a full disk,
    an out-of-memory kill or a configuration error at start.

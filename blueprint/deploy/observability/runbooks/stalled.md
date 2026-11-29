@@ -8,7 +8,10 @@ Source: Prometheus metrics.
 
 A pass of one configuration has discovered executions that are not finished,
 and no execution has finished for longer than the check's stall threshold.
-The alert value is the number of pending executions.
+The alert value is the number of pending executions. The stall clock starts
+at the later of the last finished execution and the start of the running
+pass, so a pass whose first execution never finishes is stalled once it has
+run longer than the threshold.
 
 What the alert does not mean:
 
@@ -17,18 +20,16 @@ What the alert does not mean:
   `attribution_last_progress_timestamp_seconds`.
 - A slow but advancing pass is not stalled: each finished execution, whatever
   its outcome, resets the stall clock.
-- It does not fire before the first execution of a configuration ever
-  finishes, because the progress gauge does not exist yet.
 
 ## Parameters
 
 | Parameter | Value |
 | --- | --- |
 | Source | Prometheus |
-| Expression | `attribution_contexts_pending > 0` and `time() - attribution_last_progress_timestamp_seconds > attribution:expected_stall_seconds`, matched on `installation`, `path` and `config`. |
+| Expression | `attribution_contexts_pending > 0` and `time()` minus the later of `attribution_last_progress_timestamp_seconds` and `attribution:pass_last_start:timestamp` `> attribution:expected_stall_seconds`, matched on `installation`, `path` and `config`. |
 | Window | None. The rule reads the current gauge values. |
-| Evaluation interval (tier) | 1 minute for `M5`, 5 minutes otherwise. |
-| Pending (`for`) | 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). |
+| Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
+| Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="page"`, `installation`, `path` (when set), `config`, `owner`, `tier`. |
 | Deduplication key | `attribution:<installation>:<path>:<config>:stalled` |
 | Expectation fields | `checks[].stall_after` (default 30 minutes), `tier`, `maintenance`, `retired`. |
@@ -56,8 +57,13 @@ What the alert does not mean:
      every execution, such as after an error. Blueprint sets the pending gauge
      to `0` when a pass ends, so the alert resolves; follow
      [pass-failing](pass-failing.md) for that pass.
-   - No record arrives at all: the pass was killed. Follow
-     [not-reporting](not-reporting.md).
+   - No record arrives at all: the pass was killed, or it runs but its
+     records do not reach the log platform. Check the scheduler or Pod that
+     runs it to learn whether the process still runs, and check whether
+     `AttributionReportingDropped`, `AttributionCollectorDown`,
+     `AttributionExportFailing` or `AttributionNotReporting` fires. If the
+     process stopped, follow [not-reporting](not-reporting.md). If it runs, go
+     to step 3.
 
 3. Find the executions that started and did not finish in that pass:
 

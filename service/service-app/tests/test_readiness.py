@@ -42,7 +42,9 @@ def test_a_service_whose_startup_has_not_run_is_not_ready():
 
 
 def test_a_stopped_cleanup_task_makes_the_service_not_ready(running):
-    running.app.state.cleanup_task.cancel()
+    task = running.app.state.cleanup_task
+    # The task belongs to the client's event loop, which runs on another thread.
+    task.get_loop().call_soon_threadsafe(task.cancel)
     running.get("/livez")  # let the event loop process the cancellation
     response = running.get("/readyz")
     assert response.status_code == 503

@@ -28,8 +28,8 @@ What the alert does not mean:
 | Source | Prometheus |
 | Expression | `time() - attribution:pass_last_report:timestamp` is greater than `attribution:expected_pass_deadline_seconds`, or the deadline series exists without any `attribution:pass_last_report:timestamp` series. `attribution:pass_last_report:timestamp` is the latest `attribution_pass_last_finished_timestamp_seconds` over all statuses. |
 | Window | Gauges are read with `last_over_time(...[7d])`, so a pass older than 7 days counts as no report. |
-| Evaluation interval (tier) | The installation tier's interval: 1 minute for `M5`, 5 minutes otherwise. |
-| Pending (`for`) | `(consecutive_checks - 1) × interval`: 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). |
+| Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
+| Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="page"`, `installation`, `path` (when set), `config`, `owner`, `tier`. |
 | Deduplication key | `attribution:<installation>:<path>:<config>:not-reporting` |
 | Expectation fields | `checks[].deadline`, `checks[].schedule`, `checks[].config`, `checks[].path`, `tier`, `maintenance`, `retired`. |
@@ -43,8 +43,9 @@ What the alert does not mean:
      last_over_time(attribution_pass_last_finished_timestamp_seconds{installation="<installation>"}[7d]))
    ```
 
-   - No series at all: the metrics do not reach Prometheus, or the passes
-     carry no `installation` label. Go to step 4.
+   - No series at all: the launcher never started a pass, the metrics do not
+     reach Prometheus, or the passes carry no `installation` label. Check the
+     launcher in step 3, then the metric path in step 4.
    - Series exist, but with a different `config` or `path` than the alert:
      the expectations file does not match the deployment. `config` is the
      configuration file name without `.toml`; `path` is `[reporting] path`.
@@ -56,7 +57,7 @@ What the alert does not mean:
    ```logql
    {service_name="attribution-records"} | json | installation_id="<installation>" | config="<config>"
      | kind=~"pass_started|pass_finished|heartbeat"
-     | line_format "{{.observed_at}} {{.kind}} {{.status}} {{.pass_id}} {{.reason_code}}"
+     | line_format "{{.observed_at}} {{.kind}} {{.status}} {{.pass_id}} {{.reason_code}} finished={{.counts_finished}}"
    ```
 
    - A recent `pass_finished` record exists: the pass reported, but its
@@ -67,8 +68,11 @@ What the alert does not mean:
      [stalled](stalled.md). Otherwise the deadline is shorter than a pass
      takes; refer to step 5.
    - A `pass_started` record with no later record: the pass was killed, such
-     as with `SIGKILL`, by an out-of-memory kill or by losing its node. A
-     killed pass writes nothing more.
+     as with `SIGKILL`, by an out-of-memory kill or by losing its node, or its
+     records stopped reaching the log platform. Check whether the process
+     still runs, and whether `AttributionReportingDropped`,
+     `AttributionCollectorDown` or `AttributionExportFailing` fires. A killed
+     pass writes nothing more.
    - No `pass_started` record in the deadline: the launcher did not start a
      pass. Go to step 3.
 
@@ -102,6 +106,10 @@ falls below the deadline. The alert resolves at the next evaluation.
 
 During a maintenance window, the rule excludes the installation with
 `unless on(installation) attribution:maintenance`. The rule does not restart
-the deadline when the window ends: if no pass finished during the window, the
-alert fires after the pending period. Run a pass at the end of the window to
-avoid it. A retired installation never raises this alert.
+the deadline when the window ends: the deadline still counts from the last
+pass that finished. If that pass is already older than the deadline when the
+window ends, or the check has no report, the alert fires after the pending
+period. A pass that finished shortly before a short window can still be within
+its deadline, and the alert then stays clear until the deadline passes. Run a
+pass at the end of the window to avoid the alert. A retired installation never
+raises this alert.

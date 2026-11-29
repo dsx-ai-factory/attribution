@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
@@ -24,6 +25,7 @@ from typing import Any
 
 from loguru import logger
 from opentelemetry import metrics
+from opentelemetry.metrics import CallbackOptions, Observation
 
 from attribution_blueprint.build_info import installed_version
 from attribution_blueprint.operations import Stage, is_label
@@ -38,6 +40,29 @@ from attribution_blueprint.reporting import (
 from attribution_blueprint.result import ConnectorReport, IngestionReport
 
 _meter = metrics.get_meter("attribution_blueprint")
+
+
+class _RetainedGauge:
+    """A gauge that shows each label set's last value at every collection, until it is set again.
+
+    A synchronous gauge of an OpenTelemetry SDK before 1.45 reports a value at one collection only, so a pass
+    waiting in one stage for longer than a scrape interval would drop out of the later scrapes.
+    """
+
+    def __init__(self, name: str, *, unit: str, description: str) -> None:
+        self._values: dict[frozenset[tuple[str, str]], tuple[dict[str, str], float]] = {}
+        self._lock = threading.Lock()
+        _meter.create_observable_gauge(name, callbacks=[self._observe], unit=unit, description=description)
+
+    def set(self, value: float, attributes: Mapping[str, str]) -> None:
+        with self._lock:
+            self._values[frozenset(attributes.items())] = (dict(attributes), value)
+
+    def _observe(self, _options: CallbackOptions) -> list[Observation]:
+        with self._lock:
+            return [Observation(value, attributes) for attributes, value in self._values.values()]
+
+
 _passes = _meter.create_counter("attribution.passes", unit="{pass}", description="Passes that finished.")
 _pass_duration = _meter.create_histogram(
     "attribution.pass.duration",
@@ -45,22 +70,22 @@ _pass_duration = _meter.create_histogram(
     description="Time from a pass's start to its end.",
     explicit_bucket_boundaries_advisory=[1, 5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200],
 )
-_last_finished = _meter.create_gauge(
+_last_finished = _RetainedGauge(
     "attribution.pass.last_finished.timestamp", unit="s", description="Unix time a pass last finished."
 )
-_last_started = _meter.create_gauge(
+_last_started = _RetainedGauge(
     "attribution.pass.last_started.timestamp", unit="s", description="Unix time a pass last started."
 )
-_last_progress = _meter.create_gauge(
+_last_progress = _RetainedGauge(
     "attribution.last_progress.timestamp", unit="s", description="Unix time an execution last finished."
 )
-_in_stage = _meter.create_gauge(
+_in_stage = _RetainedGauge(
     "attribution.contexts.in_stage",
     unit="{context}",
     description="Work of the running pass in each stage: discovery, or executions not yet finished.",
 )
 _contexts = _meter.create_counter("attribution.contexts", unit="{context}", description="Executions that finished.")
-_pending = _meter.create_gauge(
+_pending = _RetainedGauge(
     "attribution.contexts.pending", unit="{context}", description="Executions discovered and not yet finished."
 )
 _context_duration = _meter.create_histogram(
@@ -75,7 +100,7 @@ _stage_duration = _meter.create_histogram(
     description="Time spent in each stage of an execution or pass.",
     explicit_bucket_boundaries_advisory=[0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200],
 )
-_watermark = _meter.create_gauge(
+_watermark = _RetainedGauge(
     "attribution.discovery.watermark.timestamp",
     unit="s",
     description="End of the last window that every adapter discovered completely.",
@@ -89,7 +114,7 @@ _ingest_failures = _meter.create_counter(
     description="Observations that failed to reach the Attribution Service.",
 )
 _writes = _meter.create_counter("attribution.output.writes", unit="{write}", description="Writes to each output.")
-_last_written = _meter.create_gauge(
+_last_written = _RetainedGauge(
     "attribution.output.last_success.timestamp", unit="s", description="Unix time an output last accepted a result."
 )
 _write_duration = _meter.create_histogram(
@@ -141,8 +166,8 @@ _SETTLE_OUTCOME = {
     "collection_failed": "retryable",
     "not_sent": "retryable",
 }
-_build_info = _meter.create_gauge("attribution.build.info", unit="1", description="The installed build.")
-_config_info = _meter.create_gauge("attribution.config.info", unit="1", description="Each configuration's fingerprint.")
+_build_info = _RetainedGauge("attribution.build.info", unit="1", description="The installed build.")
+_config_info = _RetainedGauge("attribution.config.info", unit="1", description="Each configuration's fingerprint.")
 
 COMMIT_VARIABLE = "ATTRIBUTION_BUILD_COMMIT"
 _COMMIT = re.compile(r"[0-9a-f]{7,40}")
@@ -326,14 +351,21 @@ class AttemptMetrics:
 
     @_contained
     def evidence(
-        self, framework: str, report: ConnectorReport, ingestion: IngestionReport, error: BaseException | None = None
+        self,
+        framework: str,
+        report: ConnectorReport,
+        ingestion: IngestionReport,
+        error: BaseException | None = None,
+        *,
+        collected_at: float,
     ) -> None:
+        """Count one source's evidence; its settle time ends at ``collected_at``, the Unix time its collector returned."""
         source = str(report.get("source", "")).lower()
         labels = {"source": source if is_label(source) else "unknown", "framework": framework, **self._cluster}
         status = evidence_status(report, ingestion, error)
         _collections.add(1, {**labels, "result": status})
         if isinstance(self._end_time, datetime) and self._end_time.tzinfo is not None:
-            delay = time.time() - self._end_time.timestamp()
+            delay = collected_at - self._end_time.timestamp()
             if delay >= 0:
                 outcome = _SETTLE_OUTCOME.get(status, "incomplete")
                 _settle.record(delay, {"source": labels["source"], "outcome": outcome, **self._pass.installation})
@@ -341,13 +373,12 @@ class AttemptMetrics:
             _ingest_failures.add(ingestion["failed"], {"source": labels["source"], **self._cluster})
 
     @_contained
-    def delivered(self, sink: object, error: BaseException | None = None) -> None:
-        now = time.monotonic()
+    def delivered(self, sink: object, error: BaseException | None = None, *, seconds: float) -> None:
+        """Count one write and the ``seconds`` it took, measured around the write alone."""
         result = "ok" if error is None else delivery_status(error)
         labels = {"output": self._pass.destination(sink), "result": result}
         _writes.add(1, labels)
-        _write_duration.record(now - self._mark, labels)
-        self._mark = now
+        _write_duration.record(seconds, labels)
         if error is None:
             _last_written.set(time.time(), {**self._pass.installation, "output": labels["output"]})
 
@@ -403,11 +434,17 @@ class _NoAttemptMetrics:
         pass
 
     def evidence(
-        self, framework: str, report: ConnectorReport, ingestion: IngestionReport, error: BaseException | None = None
+        self,
+        framework: str,
+        report: ConnectorReport,
+        ingestion: IngestionReport,
+        error: BaseException | None = None,
+        *,
+        collected_at: float,
     ) -> None:
         pass
 
-    def delivered(self, sink: object, error: BaseException | None = None) -> None:
+    def delivered(self, sink: object, error: BaseException | None = None, *, seconds: float) -> None:
         pass
 
     def attributed(self, accepted: bool) -> None:

@@ -50,7 +50,13 @@ processors:
   resource/runs:
     attributes:
       - {key: service.instance.id, action: delete}
-  deltatocumulative: {}
+  # The running sums must outlive the longest gap between passes, or each pass restarts its sum and increase()
+  # misses it. The default of 5m is shorter than any scheduled gap, so keep them for 8 days, longer than the
+  # 7 days the rules read. max_streams bounds the memory; new series beyond it are dropped, so raise it with
+  # the number of series you send.
+  deltatocumulative:
+    max_stale: 192h
+    max_streams: 20000
   resource/records:
     attributes:
       - {key: service.name, value: attribution-records, action: upsert}

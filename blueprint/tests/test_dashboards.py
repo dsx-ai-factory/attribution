@@ -111,3 +111,76 @@ def test_each_dashboard_is_importable(name):
         assert grid["x"] + grid["w"] <= 24, panel["title"]
         assert panel["datasource"]["uid"] in {"${prometheus}", "${loki}"}
         assert panel["targets"], panel["title"]
+
+
+def test_editing_one_generated_dashboard_changes_no_other_or_later_one():
+    first = dashboards()
+    first["attribution-overview.json"]["links"][0]["title"] = "edited"
+    first["attribution-overview.json"]["templating"]["list"][2]["multi"] = False
+    later = dashboards()
+    for dashboard in (first["attribution-delivery.json"], later["attribution-overview.json"]):
+        assert dashboard["links"][0]["title"] == "Attribution dashboards"
+        assert dashboard["templating"]["list"][2]["multi"] is True
+
+
+def _panel(dashboard: str, title: str) -> dict:
+    (panel,) = [p for p in dashboards()[dashboard]["panels"] if p["title"] == title]
+    return panel
+
+
+@pytest.mark.parametrize(
+    ("dashboard", "title"),
+    [
+        ("attribution-delivery.json", "Time since each output last accepted a result"),
+        ("attribution-installation.json", "Time since each output last accepted a result"),
+        ("attribution-overview.json", "Time since the last finished execution"),
+        ("attribution-installation.json", "Pending executions and time since the last finished one"),
+    ],
+)
+def test_time_since_panels_keep_the_last_value_of_short_runs(dashboard, title):
+    ages = [t["expr"] for t in _panel(dashboard, title)["targets"] if t["expr"].startswith("time() - ")]
+    assert ages and all("(last_over_time(attribution_" in expr and "[7d]))" in expr for expr in ages)
+
+
+def test_tables_with_several_queries_merge_them_into_one():
+    for dashboard in dashboards().values():
+        for panel in dashboard["panels"]:
+            merged = panel.get("transformations") == [{"id": "merge", "options": {}}]
+            assert merged is (panel["type"] == "table" and len(panel["targets"]) > 1), panel["title"]
+
+
+@pytest.mark.parametrize(
+    ("dashboard", "match"),
+    [
+        ("attribution-overview.json", 'installation=~"$installation"'),
+        ("attribution-installation.json", 'installation="$installation"'),
+    ],
+)
+def test_firing_alerts_include_the_monitoring_paths_alerts_without_an_installation(dashboard, match):
+    (target,) = _panel(dashboard, "Firing alerts")["targets"]
+    alerts = 'ALERTS{alertname=~"Attribution.*", alertname!="AttributionWatchdog", alertstate="firing", '
+    assert target["expr"] == f'{alerts}{match}}} or {alerts}installation=""}}'
+
+
+def test_the_detail_dashboard_matches_its_one_installation_exactly():
+    detail = dashboards()["attribution-installation.json"]
+    exprs = [t["expr"] for p in detail["panels"] for t in p["targets"]] + [
+        a["expr"] for a in detail["annotations"]["list"]
+    ]
+    assert all("$installation" not in expr or '="$installation"' in expr for expr in exprs)
+    assert not any('=~"$installation"' in expr for expr in exprs)
+
+
+@pytest.mark.parametrize(
+    ("dashboard", "title"),
+    [
+        ("attribution-processing.json", "Time per stage (95th percentile)"),
+        ("attribution-processing.json", "Connector errors by type"),
+        ("attribution-processing.json", "Queries that may have left entries unread"),
+        ("attribution-delivery.json", "Write time per output (95th percentile)"),
+    ],
+)
+def test_panels_of_metrics_without_an_installation_label_say_they_are_stack_wide(dashboard, title):
+    panel = _panel(dashboard, title)
+    assert "installation" not in panel["targets"][0]["expr"]
+    assert panel["description"].startswith("Totals of every installation that reports to this Prometheus")

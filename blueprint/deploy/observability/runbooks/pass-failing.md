@@ -29,8 +29,8 @@ What the alert does not mean:
 | Source | Prometheus |
 | Expression | `attribution:pass_last_failure:timestamp > attribution:pass_last_success:timestamp`, or a failure series without a success series, for each check in the expectations file. Failure is `status=~"failed\|partial"` and success is `status=~"succeeded\|no_work"` of `attribution_pass_last_finished_timestamp_seconds`. |
 | Window | Gauges are read with `last_over_time(...[7d])`. |
-| Evaluation interval (tier) | 1 minute for `M5`, 5 minutes otherwise. |
-| Pending (`for`) | 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). |
+| Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
+| Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="page"`, `installation`, `path` (when set), `config`, `owner`, `tier`. |
 | Deduplication key | `attribution:<installation>:<path>:<config>:pass-failing` |
 | Expectation fields | `checks[].config`, `checks[].path`, `tier`, `maintenance`, `retired`. |

@@ -162,10 +162,15 @@ class RuleRenderer:
                 yield _series("attribution:target_version", 1, {**base, "component": component, "version": version})
             if inst.latency_slo_seconds is not None:
                 yield _series("attribution:latency_slo_seconds", inst.latency_slo_seconds, base)
-            for window in inst.maintenance:
+            if inst.maintenance:
+                # One rule for every window, so overlapping windows do not write the same series at one timestamp.
+                within = " or ".join(
+                    f"((vector(time()) >= {window.start}) and on() (vector(time()) < {window.end}))"
+                    for window in inst.maintenance
+                )
                 yield {
                     "record": "attribution:maintenance",
-                    "expr": f"vector(1) and on() (vector(time()) >= {window.start}) and on() (vector(time()) < {window.end})",
+                    "expr": f"vector(1) and on() ({within})",
                     "labels": dict(base),
                 }
 
@@ -213,7 +218,7 @@ class RuleRenderer:
             "AttributionStalled",
             "("
             f"(attribution_contexts_pending > 0) * {scope} and {on_check}"
-            f" ((time() - attribution_last_progress_timestamp_seconds) > {on_check} attribution:expected_stall_seconds)"
+            f" ((time() - {_PROGRESS_SINCE}) > {on_check} attribution:expected_stall_seconds)"
             f" {quiet}" + ") * on(installation, path, config) group_left(alerts)"
             ' attribution:check_alerting{alerts!="none"}',
             tier,
@@ -451,9 +456,10 @@ class RuleRenderer:
     def _record_alerts(self, inst: Installation, tier: Tier) -> Iterator[dict[str, Any]]:
         window = f"{tier.window_seconds}s"
         records = f'{self._records} | json | installation_id="{inst.installation}"'
-        silenced = [check.config for check in inst.checks if check.alerts == "none"]
-        if silenced:
-            records += f' | config!~"{"|".join(silenced)}"'
+        for check in inst.checks:
+            if check.alerts == "none":
+                # Records omit an unset path, and an absent label equals "".
+                records += f' | (config!="{check.config}" or path!="{check.path or ""}")'
         summary = 'execution_context_id=""'
         if inst.required_sources:
             sources = "|".join(inst.required_sources)
@@ -558,6 +564,12 @@ class RuleRenderer:
         return (i for i in self._expectations.installations if i.tier == tier_name and not i.retired)
 
 
+# The stall clock: the later of the last finished execution and the start of the running pass. Until a pass finishes
+# its first execution its own progress gauge has no value, so a pass whose first execution hangs is still timed.
+_PROGRESS_SINCE = (
+    'max by (installation, path, config) (label_replace(attribution_last_progress_timestamp_seconds, "since", "progress",'
+    ' "", "") or label_replace(attribution:pass_last_start:timestamp, "since", "start", "", ""))'
+)
 _ON_CHECK = "on(installation, path, config)"
 _UNKNOWN_CHECKS = (
     "{{ with query `count(attribution:unknown_check)` }}{{ if . }}{{ . | first | value }}{{ else }}0{{ end }}{{ end }}"
@@ -578,6 +590,13 @@ def _with_unknown_checks(alert: dict[str, Any], when: str = "") -> dict[str, Any
 
 
 _LAST_JUDGED = f"last_over_time(attribution:report_last_judged:timestamp[{LOOKBACK}])"
+# When each build of the Blueprint last reported, by its exact sample time; the step equals the default lookback,
+# so every sample is seen.
+_BUILD_SEEN = (
+    "max by (installation, component, version) (max_over_time(timestamp("
+    + _INFO_METRIC.format(name="attribution_build_info")
+    + f")[{LOOKBACK}:5m]))"
+)
 
 
 def _unknown_check_rules() -> Iterator[dict[str, Any]]:
@@ -660,7 +679,7 @@ _STATE_RULES_RAW: list[dict[str, Any]] = [
     {
         "record": "attribution:progress_state",
         "expr": "(attribution_contexts_pending > 0) and on(installation, path, config)"
-        " ((time() - attribution_last_progress_timestamp_seconds) > on(installation, path, config)"
+        f" ((time() - {_PROGRESS_SINCE}) > on(installation, path, config)"
         " attribution:expected_stall_seconds)",
         "labels": {"state": "stalled"},
     },
@@ -719,7 +738,9 @@ _STATE_RULES_RAW: list[dict[str, Any]] = [
     },
     {
         "record": "attribution:report_state",
-        "expr": "attribution:expected_stall_seconds unless on(installation, path, config) attribution:report_state",
+        # Not every state: this rule's own series from the previous evaluation would drop the check every other time.
+        "expr": "attribution:expected_stall_seconds unless on(installation, path, config)"
+        ' attribution:report_state{state=~"unknown|not_reporting"}',
         "labels": {"state": "current"},
     },
     # What is known about an unknown check. The time each judged state was last seen is kept, so the state a
@@ -733,6 +754,8 @@ _STATE_RULES_RAW: list[dict[str, Any]] = [
         "expr": f"max by (installation, path, config, last_known) (label_replace({_LAST_JUDGED}"
         f" == {_ON_CHECK} group_left() max by (installation, path, config) ({_LAST_JUDGED}),"
         ' "last_known", "$1", "state", "(.*)"))'
+        # An outage longer than the lookback keeps the state from before it rather than forgetting it.
+        f" or {_ON_CHECK} (attribution:report_last_known_state and {_ON_CHECK} attribution:expected_stall_seconds)"
         f" or {_ON_CHECK} label_replace(max by (installation, path, config) (attribution:expected_stall_seconds),"
         ' "last_known", "none", "", "")',
     },
@@ -746,11 +769,13 @@ _STATE_RULES_RAW: list[dict[str, Any]] = [
         " and on() attribution:monitoring_path_failing",
     },
     *_unknown_check_rules(),
+    # Short runs leave the build of the last run visible for the lookback, but only the most recently seen
+    # version of each installation's component runs; a replaced version must not satisfy its target.
     {
         "record": "attribution:running_version",
-        "expr": "max by (installation, component, version) (last_over_time("
-        + _INFO_METRIC.format(name="attribution_build_info")
-        + f"[{LOOKBACK}])) or max by (installation, component, version) (label_replace("
+        "expr": f"max by (installation, component, version) ({_BUILD_SEEN} == on(installation, component)"
+        f" group_left() max by (installation, component) ({_BUILD_SEEN})) * 0 + 1"
+        " or max by (installation, component, version) (label_replace("
         + _INFO_METRIC.format(name="nvidia_attribution_service_version_info")
         + ', "component", "attribution_service", "", ""))',
     },

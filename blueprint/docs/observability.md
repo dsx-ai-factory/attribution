@@ -30,6 +30,10 @@ pushes once more as it exits, waiting at most five seconds. Counters and
 histograms are pushed as deltas, which the collector sums across runs, so
 rates and increases see every run; refer to
 [Push to an OTLP Receiver](CONFIGURATION.md#push-to-an-otlp-receiver). The
+collector must keep each running sum for longer than the longest gap between
+runs, or a run after the gap restarts the sum and its increase is lost; the
+reference collector sets `max_stale` of its `deltatocumulative` processor to
+8 days. The
 `pass_finished` record also carries the outcome of every run.
 
 A run stopped with `SIGTERM` ends its pass as `failed` with reason
@@ -134,7 +138,9 @@ lists the required outputs and evidence sources and the planned maintenance
 windows. The renderer turns them into `attribution:` series, so an installation
 that never reports still raises an alert, and into alerts timed by the tier.
 `--check` validates the file without writing. Every problem in the file is
-reported at once, and an invalid file exits with code 1.
+reported at once, and an invalid file exits with code 1. A repeated key, a
+check listed twice for the same path, and a Kafka consumer group used by two
+installations are errors.
 
 | Tier | Window | Interval | Failing checks before an alert |
 | --- | --- | --- | --- |
@@ -166,7 +172,9 @@ inject errors on purpose. `AttributionAlertNoise` raises a ticket when an
 installation pages for more than three different problems in 24 hours. With
 `log_flood` set, the Loki ruler raises `AttributionEvidenceLogFlood` for a
 host that writes more log lines a minute than the limit, counting in Loki so
-that Blueprint adds no series per host. `attribution.evidence.settle` shows
+that Blueprint adds no series per host. Its `host_label` cannot be
+`installation`, `owner` or `severity`, which the alert sets itself, and its
+`selector` must be one LogQL stream selector. `attribution.evidence.settle` shows
 how long after a job's end its evidence was collected from each source, and
 whether it was complete, worth collecting again later (`retryable`), or
 `incomplete`.
@@ -195,6 +203,10 @@ rendered expectation series.
 | Processing and evidence | Pass outcomes and durations, executions by outcome, running passes and their stage, pending work, time per stage, discovery lag and estimated drain time, evidence by source and result, connector errors and truncated queries. |
 | Delivery | Deliveries by destination and result, time since each output last accepted a result, read-back results, close failures, write time per output, delay from job end to result. |
 | Versions and configuration | Running and target versions, configuration fingerprints. |
+
+Time per stage, write time per output, connector errors and truncated
+queries come from metrics without an installation label, so those panels show
+every installation that reports to the same Prometheus.
 
 `python -m attribution_blueprint.monitoring.dashboards <directory>`
 regenerates the dashboards; a test keeps the committed files equal to the
@@ -290,7 +302,7 @@ one series for each unknown check, valued by the seconds since its last report
 | Label | Values | Meaning |
 | --- | --- | --- |
 | `reason` | `collector_down`, `metric_export_failing` | Why the check cannot be judged. When both apply, `collector_down`. |
-| `last_known` | `current`, `not_reporting`, `none` | The state the check had before the monitoring path failed; `none` when it was never judged. |
+| `last_known` | `current`, `not_reporting`, `none` | The state the check had before the monitoring path failed, kept for the whole outage; `none` when it was never judged. |
 | `deadline` | `passed`, `not_passed`, `none` | Whether its last report is already past its reporting deadline. A `passed` check shows as not reporting as soon as metrics arrive again, unless newer reports come with them. `none`: the check has no deadline. |
 
 `attribution:monitoring_path_unknown_seconds` is how long the checks have been
@@ -346,8 +358,8 @@ are exported today; `planned` metrics are being added.
 | `nvidia_attribution_service_readiness_check` | gauge | `1` | `check` | attribution_service | existing | 1 while one readiness check passes, otherwise 0. |
 | `nvidia_attribution_service_pending_cleanups` | gauge | `{attributor}` | none | attribution_service | existing | Attributors whose resources wait to be released after a failed cleanup. |
 | `attribution.reporting.dropped` | counter | `{record}` | none | blueprint | existing | Operational records that could not be written. |
-| `attribution.daemon.ready` | gauge | `1` | `cluster` | blueprint | existing | 1 while the Kubernetes daemon is ready. |
-| `attribution.daemon.watches.disabled` | gauge | `{watch}` | `cluster` | blueprint | existing | Watches the Kubernetes daemon has disabled. |
+| `attribution.daemon.ready` | gauge | `1` | `cluster`, `namespace` | blueprint | existing | 1 while the Kubernetes daemon is ready. |
+| `attribution.daemon.watches.disabled` | gauge | `{watch}` | `cluster`, `namespace` | blueprint | existing | Watches the Kubernetes daemon has disabled. |
 
 Records: `probe`.
 
@@ -451,6 +463,6 @@ Records: `pass_finished`.
 | Metric | Type | Unit | Labels | Component | Status | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
 | `attribution.discovery.watermark.timestamp` | gauge | `s` | `installation`, `path`, `config` | blueprint | existing | End of the last window that every adapter discovered completely. |
-| `attribution.daemon.coverage.gaps` | gauge | `{gap}` | `cluster` | blueprint | existing | History gaps the Kubernetes daemon has detected and not yet recovered. |
+| `attribution.daemon.coverage.gaps` | gauge | `{gap}` | `cluster`, `namespace` | blueprint | existing | History gaps the Kubernetes daemon has detected and not yet recovered. |
 
 Records: `pass_finished`.

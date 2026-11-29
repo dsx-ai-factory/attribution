@@ -155,7 +155,7 @@
     "component": "blueprint",
     "path": "production",
     "source": "report",
-    "status": "unavailable",
+    "status": "collection_failed",
     "observed_at": "2026-11-10T12:20:01.050Z",
     "config": "workload-48219",
     "pass_id": "pass-20261110T122000Z-f19b3d57-2c4e6a8b",

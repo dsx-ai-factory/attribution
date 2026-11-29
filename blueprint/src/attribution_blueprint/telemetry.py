@@ -4,13 +4,14 @@
 """Measure connector requests and query results through the optional OpenTelemetry provider."""
 
 import inspect
+import threading
 import time
 from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 import requests
 from loguru import logger
@@ -218,12 +219,29 @@ class TracesExport:
         self._provider = provider
 
     def shutdown(self) -> None:
-        """Send remaining spans within ``EXIT_FLUSH_MILLIS`` and stop; a failure is logged, never raised."""
+        """Send remaining spans and stop, within ``EXIT_FLUSH_MILLIS`` in all; a failure is logged, never raised.
+
+        Some supported SDK versions wait for the export worker without a time limit, so the provider stops on a
+        daemon thread that the process leaves behind when the time is up.
+        """
         if self._provider is None:
             return
         provider, self._provider = self._provider, None
+        deadline = time.monotonic() + EXIT_FLUSH_MILLIS / 1000
         try:
-            provider.force_flush(timeout_millis=EXIT_FLUSH_MILLIS)
+            flushed = provider.force_flush(timeout_millis=EXIT_FLUSH_MILLIS)
+        except Exception as error:
+            logger.warning(f"final traces were not exported: {type(error).__name__}")
+            return
+        stopping = threading.Thread(target=self._stop, args=(provider,), name="traces-shutdown", daemon=True)
+        stopping.start()
+        stopping.join(max(deadline - time.monotonic(), 0))
+        if not flushed or stopping.is_alive():
+            logger.warning(f"final traces were not all exported within {EXIT_FLUSH_MILLIS} ms")
+
+    @staticmethod
+    def _stop(provider: Any) -> None:
+        try:
             provider.shutdown()
         except Exception as error:
             logger.warning(f"final traces were not exported: {type(error).__name__}")
@@ -254,7 +272,7 @@ def enable_traces_from_env(environ: Mapping[str, str]) -> TracesExport:
     provider = TracerProvider(resource=resource)
     provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=url)))
     trace.set_tracer_provider(provider)
-    logger.info("Sending traces to {}", url)
+    logger.info("Sending traces to {}", _without_credentials(url))
     return TracesExport(provider)
 
 
@@ -292,7 +310,7 @@ def _otlp_reader(url: str, environ: Mapping[str, str]) -> Any:
     delta = None
     if not environ.get(TEMPORALITY_VARIABLE):
         delta = {kind: AggregationTemporality.DELTA for kind in (Counter, Histogram, ObservableCounter)}
-    logger.info("Pushing metrics to {}", url)
+    logger.info("Pushing metrics to {}", _without_credentials(url))
     return PeriodicExportingMetricReader(OTLPMetricExporter(endpoint=url, preferred_temporality=delta))
 
 
@@ -304,12 +322,33 @@ def _metrics_url(endpoint: str) -> str:
 def _signal_url(endpoint: str, signal: str, variable: str) -> str:
     """Return the OTLP/HTTP URL of one signal for a receiver's base URL."""
     parts = urlsplit(endpoint)
-    if parts.scheme not in ("http", "https") or not parts.hostname or parts.query or parts.fragment:
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or parts.query
+        or parts.fragment
+        or not _has_valid_port(parts)
+    ):
         raise ValueError(f"{variable} must be an http or https URL with a host, such as http://host:4318")
     path = parts.path.rstrip("/")
     if not path.endswith(f"/v1/{signal}"):
         path += f"/v1/{signal}"
     return f"{parts.scheme}://{parts.netloc}{path}"
+
+
+def _has_valid_port(parts: SplitResult) -> bool:
+    """Whether the URL's port, if it has one, is a number in range; ``urlsplit`` checks it only when it is read."""
+    try:
+        parts.port  # noqa: B018 - reading the port validates it
+    except ValueError:
+        return False
+    return True
+
+
+def _without_credentials(url: str) -> str:
+    """Return ``url`` without user information, for logging; the exporter still receives the URL as configured."""
+    parts = urlsplit(url)
+    return parts._replace(netloc=parts.netloc.rpartition("@")[2]).geturl()
 
 
 def _parse_address(address: str) -> tuple[str, int]:

@@ -20,12 +20,17 @@ from opentelemetry import trace
 from opentelemetry.trace import Span, Status, StatusCode
 
 from attribution_blueprint.operations import Stage
-from attribution_blueprint.reporting import PassScope, ReportingSettings, error_code, pass_outcome
+from attribution_blueprint.reporting import PassScope, ReportingSettings, delivery_status, error_code, pass_outcome
 from attribution_blueprint.result import ConnectorReport, IngestionReport
 
 TRACES_ENDPOINT_VARIABLE = "ATTRIBUTION_TRACES_OTLP_ENDPOINT"
 _tracer = trace.get_tracer("attribution_blueprint")
 _FAILED = {"output_failed", "no_result", "error"}
+
+
+def _add_error_event(span: Span, error: BaseException) -> None:
+    """Record an error on ``span`` by its class and reason code only: its message and traceback can hold secrets."""
+    span.add_event("exception", {"exception.type": type(error).__name__, "attribution.reason": error_code(error).value})
 
 
 def _contained(method: Callable[..., None]) -> Callable[..., None]:
@@ -82,7 +87,7 @@ class PassTracing:
 
     @_contained
     def finish_raised(self, error: BaseException) -> None:
-        self.span.record_exception(error, escaped=True)
+        _add_error_event(self.span, error)
         self._end("failed", error_code(error).value)
 
     @_contained
@@ -135,7 +140,13 @@ class AttemptTracing:
 
     @_contained
     def evidence(
-        self, framework: str, report: ConnectorReport, ingestion: IngestionReport, error: BaseException | None = None
+        self,
+        framework: str,
+        report: ConnectorReport,
+        ingestion: IngestionReport,
+        error: BaseException | None = None,
+        *,
+        collected_at: float,
     ) -> None:
         self._span.add_event(
             "evidence",
@@ -148,10 +159,10 @@ class AttemptTracing:
         )
 
     @_contained
-    def delivered(self, sink: object, error: BaseException | None = None) -> None:
+    def delivered(self, sink: object, error: BaseException | None = None, *, seconds: float) -> None:
         attributes = {
             "attribution.output": type(sink).__name__,
-            "attribution.result": "ok" if error is None else "failed",
+            "attribution.result": "ok" if error is None else delivery_status(error),
         }
         self._span.add_event("delivery", attributes)
 
@@ -169,7 +180,7 @@ class AttemptTracing:
 
     @_contained
     def raised(self, error: BaseException) -> None:
-        self._span.record_exception(error, escaped=False)
+        _add_error_event(self._span, error)
         self._end("error")
 
     def _child(self, stage: Stage) -> Span:

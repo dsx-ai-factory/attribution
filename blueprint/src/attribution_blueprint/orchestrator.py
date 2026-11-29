@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import time
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -161,6 +162,10 @@ class AttributionOrchestrator:
                     self.last_run_summaries.append(summary)
                     logger.warning(f"attribution conflict for ctx {summary['context_id']}: {e}")
                     continue
+                except KeyboardInterrupt as e:
+                    # An interrupt, such as SIGTERM, still ends the execution it stopped, then stops the pass.
+                    attempt.raised(e)
+                    raise
                 except Exception as e:
                     logger.warning(f"processing failed for ctx {ctx.get('id', '?')}: {e}")
                     attempt.raised(e)
@@ -191,6 +196,8 @@ class AttributionOrchestrator:
         # Kept beside the reports, which stay unchanged, so reporting can tell an unreachable backend or a truncated
         # query from other failures.
         collection_errors: list[Exception | None] = []
+        # When each collector returned, so the evidence settle time does not include the later sources and ingestion.
+        collected_at: list[float] = []
         for collector in collectors:
             status, reason = "ok", ""
             collection_errors.append(None)
@@ -207,6 +214,8 @@ class AttributionOrchestrator:
                 batches.append((connector_reports[-1], []))
                 collection_errors[-1] = e
                 continue
+            finally:
+                collected_at.append(time.time())
             connector_reports.append(_connector_report(collector, status, reason, len(collected)))
             batches.append((connector_reports[-1], collected))
         observations = [obs for _, collected in batches for obs in collected]
@@ -260,10 +269,11 @@ class AttributionOrchestrator:
                 )
             )
 
-        for collector, report, ingestion, error in zip(
-            collectors, connector_reports, ingestion_reports, collection_errors, strict=True
+        for collector, report, ingestion, error, returned_at in zip(
+            collectors, connector_reports, ingestion_reports, collection_errors, collected_at, strict=True
         ):
-            attempt.evidence("metrics" if collector in self.metrics_connectors else "log", report, ingestion, error)
+            framework = "metrics" if collector in self.metrics_connectors else "log"
+            attempt.evidence(framework, report, ingestion, error, collected_at=returned_at)
 
         # Get the verdict, then ALWAYS clean up via a finally so we don't
         # leave attributors behind on the service even when get_attribution
@@ -291,13 +301,15 @@ class AttributionOrchestrator:
         output_succeeded = False
         output_ctx = _context_with_workload_gpu_defaults(ctx, self.gpus_per_node)
         for sink in self.outputs:
+            started = time.monotonic()
             try:
                 sink.write(output_ctx, result)
             except Exception as e:
+                seconds = time.monotonic() - started
                 logger.warning(f"{type(sink).__name__}.write failed for ctx {ctx['id']}: {e}")
-                attempt.delivered(sink, e)
+                attempt.delivered(sink, e, seconds=seconds)
                 continue
-            attempt.delivered(sink)
+            attempt.delivered(sink, seconds=time.monotonic() - started)
             output_succeeded = True
         return result, output_succeeded
 

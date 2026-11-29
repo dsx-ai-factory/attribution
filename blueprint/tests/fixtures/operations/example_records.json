@@ -48,7 +48,7 @@
     "seq": 41,
     "stage": "collect",
     "execution": {"context_id": "sluid-aaaa-4242", "scheduler": "slurm", "job_id": "4242", "attempt_id": "sluid-aaaa-4242", "cluster": "cluster-a"},
-    "counts": {"discovered": 118, "finished": 40}
+    "counts": {"discovered": 118, "finished": 9}
   },
   {
     "schema_version": "1",
@@ -58,7 +58,7 @@
     "component": "blueprint",
     "path": "production",
     "source": "report",
-    "status": "collection_failed",
+    "status": "unavailable",
     "observed_at": "2026-11-10T08:01:10.250Z",
     "config": "hourly",
     "pass_id": "pass-20261110T080000Z-7d1e0c52-3a9f5c21",
@@ -201,14 +201,14 @@
     "component": "blueprint",
     "path": "production",
     "source": "report",
-    "status": "collection_failed",
+    "status": "unavailable",
     "observed_at": "2026-11-10T08:03:47.500Z",
     "config": "hourly",
     "pass_id": "pass-20261110T080000Z-7d1e0c52-3a9f5c21",
     "seq": 357,
     "connector": "log.applog",
     "evidence_source": "applog",
-    "counts": {"contexts_ok": 117, "contexts_collection_failed": 1}
+    "counts": {"contexts_ok": 117, "contexts_unavailable": 1}
   },
   {
     "schema_version": "1",

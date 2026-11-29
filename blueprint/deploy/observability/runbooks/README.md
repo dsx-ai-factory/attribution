@@ -91,6 +91,9 @@ the expectations file.
   | `M2`, `M1` | 3 hours | 5 minutes | 5 | 20 minutes |
   | `M0` | 3 days | 5 minutes | 5 | 20 minutes |
 
+  These are the default tiers. A `tiers` entry in the expectations file
+  changes a tier or adds one, so read the configured values when they differ.
+
   The global alerts on the monitoring path (`AttributionReportingDropped`,
   `AttributionCollectorDown`, `AttributionExportFailing`) evaluate every
   minute with a pending period of 4 minutes. `AttributionMaintenance` has no

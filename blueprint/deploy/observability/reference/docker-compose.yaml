@@ -77,6 +77,8 @@ services:
       GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
     secrets: [grafana_admin_password]
+    # The password file keeps its host owner, so Grafana reads it through the file's group; up.sh sets it.
+    group_add: ["${GRAFANA_SECRET_GID:-0}"]
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ../dashboards:/var/lib/grafana/dashboards/attribution:ro

@@ -316,8 +316,8 @@ def test_paginates_when_response_at_limit(mocker):
     assert [e["body"] for e in decoded] == ["e0", "e1", "e2", "last"]
 
 
-def test_pagination_stops_when_window_collapses(mocker):
-    # Saturated page whose oldest entry equals start_ns: nothing left to fetch.
+def test_pagination_stops_at_the_window_start_and_reports_truncation(mocker):
+    # Saturated page whose oldest entry equals start_ns: nothing older to fetch, but entries at start_ns may be cut.
     n = 2
     start_ns = int(_ctx()["start_time"].timestamp() * 1e9)
     page = [{"stream": {"host_name": "n1"}, "values": [[str(start_ns + 1), "a"], [str(start_ns), "b"]]}]
@@ -333,8 +333,10 @@ def test_pagination_stops_when_window_collapses(mocker):
         templates={Source.SYSLOG: ['{{service_name="{service_name}"}}']},
         limit=n,
     )
-    conn.collect(_ctx())
+    with pytest.raises(TruncatedCollectionError, match="window start") as error:
+        conn.collect(_ctx())
     assert post.call_count == 1  # didn't try to page below start_ns
+    assert len(error.value.observations) == 1
 
 
 def test_substitutes_job_id_into_template(mocker):
@@ -414,8 +416,10 @@ def test_node_names_are_regex_escaped(mocker):
 
 def test_streams_merged_and_values_deduped(mocker):
     """Two pages with overlapping (stream, ts) pairs should not double-count."""
-    page1 = [{"stream": {"host_name": "n1", "app": "x"}, "values": [["3", "c"], ["2", "b"], ["1", "a"]]}]
-    page2 = [{"stream": {"host_name": "n1", "app": "x"}, "values": [["2", "b"], ["1", "a"]]}]
+    start_ns = int(_ctx()["start_time"].timestamp() * 1e9)
+    ts1, ts2, ts3 = (str(start_ns + offset) for offset in (1, 2, 3))
+    page1 = [{"stream": {"host_name": "n1", "app": "x"}, "values": [[ts3, "c"], [ts2, "b"], [ts1, "a"]]}]
+    page2 = [{"stream": {"host_name": "n1", "app": "x"}, "values": [[ts2, "b"], [ts1, "a"]]}]
     fake1 = mocker.Mock()
     fake1.json.return_value = {"data": {"result": page1}}
     fake1.raise_for_status = mocker.Mock()
@@ -435,7 +439,7 @@ def test_streams_merged_and_values_deduped(mocker):
     obs = conn.collect(_ctx())
     body = json.loads(obs[0]["body"])
     # Only the three unique (timestamp, body) pairs survive.
-    assert sorted((e["ts"], e["body"]) for e in body) == [(1, "a"), (2, "b"), (3, "c")]
+    assert sorted((e["ts"], e["body"]) for e in body) == [(int(ts1), "a"), (int(ts2), "b"), (int(ts3), "c")]
 
 
 def test_string_template_accepted_for_pdf_compat():
@@ -510,4 +514,17 @@ def test_a_query_stopped_at_the_page_limit_is_truncated(mocker, monkeypatch):
     conn._limit = 2
     with pytest.raises(TruncatedCollectionError) as error:
         conn.collect(_ctx())
+    assert len(error.value.observations) == 1
+
+
+def test_a_page_limit_keeps_the_collection_truncated_when_another_query_fails(mocker, monkeypatch):
+    from attribution_blueprint.connectors.logs.loki import connector
+
+    monkeypatch.setattr(connector, "MAX_PAGES", 1)
+    full = _page(mocker, [["1777637000000000000", "a"], ["1777636900000000000", "b"]])
+    conn = _loki(mocker, [full, requests.ConnectionError("refused")], ['{{job="a"}}', '{{job="b"}}'])
+    conn._limit = 2
+    with pytest.raises(TruncatedCollectionError) as error:
+        conn.collect(_ctx())
+    assert str(error.value) == "a query reached MAX_PAGES=1; query 1 failed: ConnectionError"
     assert len(error.value.observations) == 1

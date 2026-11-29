@@ -13,8 +13,11 @@ partition, so this record holds back every later commit in its partition.
 
 What the alert does not mean:
 
-- It does not mean that the record is lost. If the consumer restarts, Kafka
-  replays it with every later record after the committed offset.
+- It does not by itself mean that the record is lost. If the consumer
+  restarts, Kafka replays it with every later record after the committed
+  offset, as long as the topic still retains them. Records older than the
+  topic's retention limit (`retention.ms`, `retention.bytes`) are deleted and
+  cannot be replayed.
 - It does not mean that the consumer stopped reading. Reading can continue
   while commits wait.
 
@@ -25,8 +28,8 @@ What the alert does not mean:
 | Source | Prometheus |
 | Expression | `max by (consumer_group, topic) (attribution_kafka_consumer_oldest_unacknowledged_age_seconds{consumer_group="<group>"}) > <max_unacknowledged_age>` |
 | Window | None. The rule reads the current gauges. |
-| Evaluation interval (tier) | 1 minute for `M5`, 5 minutes otherwise. |
-| Pending (`for`) | 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). |
+| Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
+| Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="page"`, `installation`, `owner`, `consumer_group`, `topic`. |
 | Deduplication key | `attribution:<consumer_group>:<topic>:kafka-unacknowledged-old` |
 | Expectation fields | `kafka.consumer_group`, `kafka.max_unacknowledged_age` (default 15 minutes), `tier`, `maintenance`, `retired`. |
@@ -60,7 +63,8 @@ What the alert does not mean:
 4. If the slow record is expected, such as for long attributions, raise
    `kafka.max_unacknowledged_age` and render the rules again. If the process
    is stuck, restart it through its normal deployment; Kafka replays the
-   uncommitted records.
+   uncommitted records that it still retains. Check the topic's retention
+   first when the record is old.
 
 5. Escalate to the owner of the consumer application when it does not
    acknowledge records, with the group, topic, partition and age.

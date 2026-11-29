@@ -8,8 +8,9 @@ Source: Prometheus metrics.
 
 The discovery watermark of one configuration lags more than its
 `catch_up_after` threshold. The watermark is the end of the last time window
-that a pass discovered completely. Jobs that ended after it are not attributed
-yet. The check is in the progress state `catching_up`.
+that a pass discovered completely. It does not show whether a job that ended
+later is attributed: a pass given job IDs can attribute such jobs without
+advancing it. The check is in the progress state `catching_up`.
 
 What the alert does not mean:
 
@@ -28,8 +29,8 @@ What the alert does not mean:
 | Source | Prometheus |
 | Expression | `attribution:progress_state{state="catching_up"}`: `attribution:discovery_lag_seconds` (that is, `time()` minus `attribution_discovery_watermark_timestamp_seconds`) is greater than `attribution:expected_catch_up_seconds`. |
 | Window | The watermark is read with `last_over_time(...[7d])`. A watermark older than 7 days drops out, and the alert then resolves without recovery. |
-| Evaluation interval (tier) | 1 minute for `M5`, 5 minutes otherwise. |
-| Pending (`for`) | 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). |
+| Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
+| Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="ticket"`, `installation`, `path` (when set), `config`, `owner`, `tier`. |
 | Deduplication key | `attribution:<installation>:<path>:<config>:discovery-behind` |
 | Expectation fields | `checks[].catch_up_after` (defaults to `deadline`; none for `on_demand`), `tier`, `maintenance`, `retired`. |

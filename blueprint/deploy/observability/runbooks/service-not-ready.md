@@ -6,9 +6,10 @@ Source: Prometheus metrics (`nvidia_attribution_service_ready`, scraped from the
 
 ## What the alert means
 
-The Attribution Service answers, but cannot attribute: at least one of its
-readiness checks fails. Passes that reach it then fail to get verdicts, while
-`/v2/healthz` still answers `200`.
+The Attribution Service answers, but cannot attribute: every instance of the
+Service that the installation scrapes reports not ready, because at least one
+of its readiness checks fails. Passes that reach it then fail to get verdicts,
+while `/v2/healthz` still answers `200`.
 
 | Check | Fails when |
 | --- | --- |
@@ -20,6 +21,9 @@ What the alert does not mean:
 
 - It does not mean that the Service is unreachable; that is
   [component-down](component-down.md).
+- It does not fire while at least one instance is ready, such as one of
+  several replicas. Passes routed to a replica that is not ready can still
+  fail; read `nvidia_attribution_service_ready` per instance to find it.
 - A short `startup` failure during a deployment or restart is expected; the
   tier wait keeps it from paging.
 

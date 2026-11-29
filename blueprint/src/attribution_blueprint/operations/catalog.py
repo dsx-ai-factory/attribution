@@ -193,6 +193,7 @@ OUTPUT = Label("output", 8)
 TOPIC = Label("topic", 2)
 PARTITION = Label("partition", 64)
 CONSUMER_GROUP = Label("consumer_group", 2)
+DAEMON_NAMESPACE = Label("namespace", 1)  # The one namespace a Kubernetes daemon watches.
 STAGE = _fixed("stage", "discover", "collect", "attribute", "output")
 PASS_STATUS = _fixed("status", "succeeded", "partial", "failed", "no_work", "skipped")
 CONTEXT_OUTCOME = _fixed("outcome", "ok", "output_failed", "no_result", "conflicted", "error")
@@ -683,7 +684,7 @@ _ADDED_BLUEPRINT = (
         "attribution.daemon.ready",
         Instrument.GAUGE,
         "1",
-        (CLUSTER,),
+        (CLUSTER, DAEMON_NAMESPACE),
         Area.AVAILABILITY,
         "1 while the Kubernetes daemon is ready.",
         max_series=1,
@@ -692,7 +693,7 @@ _ADDED_BLUEPRINT = (
         "attribution.daemon.watches.disabled",
         Instrument.GAUGE,
         "{watch}",
-        (CLUSTER,),
+        (CLUSTER, DAEMON_NAMESPACE),
         Area.AVAILABILITY,
         "Watches the Kubernetes daemon has disabled.",
         max_series=1,
@@ -701,7 +702,7 @@ _ADDED_BLUEPRINT = (
         "attribution.daemon.coverage.gaps",
         Instrument.GAUGE,
         "{gap}",
-        (CLUSTER,),
+        (CLUSTER, DAEMON_NAMESPACE),
         Area.RECOVERY,
         "History gaps the Kubernetes daemon has detected and not yet recovered.",
         max_series=1,

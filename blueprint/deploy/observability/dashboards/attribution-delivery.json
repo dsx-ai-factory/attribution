@@ -104,7 +104,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "time() - attribution_output_last_success_timestamp_seconds{installation=~\"$installation\"}",
+          "expr": "time() - max by (installation, output) (last_over_time(attribution_output_last_success_timestamp_seconds{installation=~\"$installation\"}[7d]))",
           "legendFormat": "{{installation}} {{output}}",
           "instant": true,
           "format": "table"
@@ -178,7 +178,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "Write time per output (95th percentile)",
-      "description": "",
+      "description": "Totals of every installation that reports to this Prometheus: these metrics carry no installation label, so the Installation selector does not apply.",
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"

@@ -7,11 +7,12 @@ The session reader accumulates across tests, so each test selects its own
 measurements by a configuration name that no other test uses.
 """
 
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from attribution_blueprint import cli, operational_metrics
+from attribution_blueprint import cli, operational_metrics, orchestrator
 from attribution_blueprint.connectors.outputs.kafka.connector import KafkaDeliveryUncertainError
 from attribution_blueprint.operational_metrics import (
     COMMIT_VARIABLE,
@@ -24,7 +25,8 @@ from attribution_blueprint.operational_metrics import (
 from attribution_blueprint.operations import Stage
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.reporting import PassScope, ReportingSettings
-from tests.test_reporting import WINDOW, _attribution, _collector, _ctx, _ListOutput, _pipeline
+from attribution_blueprint.types import Source
+from tests.test_reporting import WINDOW, _attribution, _collector, _ctx, _ListOutput, _obs, _pipeline
 
 
 def _points(reader, name, **match):
@@ -281,3 +283,56 @@ def test_the_last_successful_delivery_is_recorded_per_output(reader):
     _run("m-last", [_ctx("1")], outputs=[_ListOutput(), _ListOutput(error=OSError("disk full"))])
     assert _value(reader, "attribution.output.last_success.timestamp", installation="site-m", output="out0") > 0
     assert not _points(reader, "attribution.output.last_success.timestamp", installation="site-m", output="out1")
+
+
+def test_a_running_stage_stays_visible_across_collections(reader):
+    scope = PassScope(config="m-blocked", since=WINDOW[0], until=WINDOW[1])
+    start_pass_metrics(scope, ReportingSettings("site-m", path="test"))
+    labels = {"installation": "site-m", "path": "test", "config": "m-blocked", "stage": "discover"}
+    # Discovery has not returned: every scrape while it waits still shows it.
+    assert _value(reader, "attribution.contexts.in_stage", **labels) == 1
+    assert _value(reader, "attribution.contexts.in_stage", **labels) == 1
+
+
+def test_evidence_settles_when_its_collector_returns_not_when_it_is_reported(reader, monkeypatch):
+    now = [time.time()]
+    monkeypatch.setattr(orchestrator.time, "time", lambda: now[0])
+
+    def an_hour_later(ctx):
+        now[0] += 3600
+        return [_obs(Source.SYSLOG)]
+
+    slow = _collector(Source.SYSLOG)
+    slow.collect.side_effect = an_hour_later
+    ended = {**_ctx("e1"), "end_time": datetime.fromtimestamp(now[0], UTC) - timedelta(minutes=30)}
+    scope = PassScope(config="m-settle-each", since=WINDOW[0], until=WINDOW[1])
+    pass_metrics = start_pass_metrics(scope, ReportingSettings("site-settle"))
+    _pipeline([ended], collectors=[_collector(Source.APPLOG), slow], reporter=pass_metrics).analyze(
+        since=WINDOW[0], until=WINDOW[1]
+    )
+    pass_metrics.finish()
+    (applog,) = _points(reader, "attribution.evidence.settle", source="applog", installation="site-settle")
+    (syslog,) = _points(reader, "attribution.evidence.settle", source="syslog", installation="site-settle")
+    assert (applog.sum, syslog.sum) == pytest.approx((1800, 5400), abs=0.001)
+
+
+def test_a_write_is_timed_alone_and_the_output_stage_keeps_its_own_time(reader):
+    def output_stage_seconds():
+        return sum(point.sum for point in _points(reader, "attribution.stage.duration", stage="output"))
+
+    before = output_stage_seconds()
+    slow = _ListOutput()
+    write = slow.write
+
+    def slow_write(ctx, attribution):
+        time.sleep(0.2)
+        write(ctx, attribution)
+
+    slow.write = slow_write
+    scope = PassScope(config="m-write", since=WINDOW[0], until=WINDOW[1])
+    pass_metrics = start_pass_metrics(scope, ReportingSettings("site-m"), [(slow, "slow-out")])
+    _pipeline([_ctx("w1")], outputs=[slow], reporter=pass_metrics).analyze(since=WINDOW[0], until=WINDOW[1])
+    pass_metrics.finish()
+    (written,) = _points(reader, "attribution.output.write.duration", output="slow-out", result="ok")
+    assert 0.2 <= written.sum < 1
+    assert output_stage_seconds() - before >= 0.2

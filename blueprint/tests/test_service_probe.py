@@ -4,6 +4,7 @@
 """Check the readiness probe of the Attribution Service and its probe record."""
 
 import json
+import signal
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -72,3 +73,55 @@ def test_the_probe_becomes_a_valid_probe_record_of_the_service(tmp_path):
     assert (probe["reason"]["code"], probe["reason"]["details"]["http_status"]) == ("unhealthy", 503)
     assert (probe["installation_id"], probe["path"], probe["environment"]) == ("site-p", "test", "lab")
     assert "pass_id" not in probe and validate_record(probe) == []
+
+
+def test_the_fallback_request_gets_only_the_time_left(monkeypatch):
+    from attribution_blueprint import service_probe
+
+    calls = []
+
+    class Session:
+        def get(self, url, timeout):
+            calls.append((url.rsplit("/", 1)[-1], timeout))
+            return type("Response", (), {"status_code": 404 if url.endswith("/readyz") else 200})()
+
+    clock = iter([0, 3_000_000_000, 3_000_000_000, 3_000_000_000])
+    monkeypatch.setattr(service_probe, "monotonic_ns", lambda: next(clock))
+    assert probe_service("http://service", Session()).status == "ok"
+    assert calls == [("readyz", 5.0), ("healthz", 2.0)]
+
+
+def test_no_fallback_request_is_made_once_the_time_is_up(monkeypatch):
+    from attribution_blueprint import service_probe
+
+    calls = []
+
+    class Session:
+        def get(self, url, timeout):
+            calls.append(url)
+            return type("Response", (), {"status_code": 404})()
+
+    clock = iter([0, 6_000_000_000, 6_000_000_000])
+    monkeypatch.setattr(service_probe, "monotonic_ns", lambda: next(clock))
+    result = probe_service("http://service", Session())
+    assert (result.status, result.reason["code"]) == ("unreachable", "timeout")
+    assert calls == ["http://service/readyz"]
+
+
+def test_an_interrupt_during_the_probe_still_ends_the_pass(tmp_path, monkeypatch):
+    from attribution_blueprint import cli
+
+    def interrupted(url):
+        raise cli.Terminated
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "probe_service", interrupted)
+    log_file = tmp_path / "records.jsonl"
+    config = tmp_path / "probed.toml"
+    config.write_text(
+        f'[reporting]\ninstallation_id = "site-p"\nlog_file = "{log_file}"\n'
+        '[eca.slurm]\nstart_time = "2026-11-01T00:00:00Z"\nend_time = "2026-11-01T01:00:00Z"\n'
+    )
+    assert cli.main(["--config", str(config)]) == 128 + signal.SIGTERM
+    last = json.loads(log_file.read_text().splitlines()[-1])
+    assert (last["kind"], last["status"], last["reason"]["code"]) == ("pass_finished", "failed", "interrupted")

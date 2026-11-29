@@ -73,16 +73,25 @@ class ReadBack:
         return results
 
     def _deliveries(self, records: Iterable[Mapping[str, Any]]) -> Iterator[Mapping[str, Any]]:
-        for record in records:
-            if (
-                record.get("kind") == Kind.DELIVERY
-                and record.get("source") == SignalSource.REPORT
-                and record.get("status") == "acknowledged"
-                and record.get("installation_id") == self._settings.installation_id
-                and record.get("destination") in self._outputs
-                and isinstance(record.get("execution"), Mapping)
-            ):
-                yield record
+        return (record for record in records if self._selects(record))
+
+    def _selects(self, record: Mapping[str, Any]) -> bool:
+        """Whether ``record`` is an acknowledged delivery of this configuration to an output that can be read back.
+
+        A delivery labelled with another path came from another configuration, whose output of the same name can be
+        a different database; an unlabelled one is kept.
+        """
+        destination = record.get("destination")
+        return (
+            record.get("kind") == Kind.DELIVERY
+            and record.get("source") == SignalSource.REPORT
+            and record.get("status") == "acknowledged"
+            and record.get("installation_id") == self._settings.installation_id
+            and record.get("path") in (None, self._settings.path)
+            and isinstance(destination, str)
+            and destination in self._outputs
+            and isinstance(record.get("execution"), Mapping)
+        )
 
     def _check(self, delivery: Mapping[str, Any]) -> str:
         execution = delivery["execution"]

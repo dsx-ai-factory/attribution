@@ -8,9 +8,10 @@ Source: Prometheus metrics.
 
 Discovery of one configuration is behind (the check is `catching_up`), and the
 lowest discovery lag in the last window is higher than in the window before.
-Passes take longer than the time they cover, so work arrives faster than it is
-attributed. The alert value is how much further behind discovery fell over one
-window.
+The watermark advanced less than the time that passed, or not at all. Passes
+that take longer than the time they cover are one cause; passes that do not
+run, or that do not advance the watermark, are another. The alert value is how
+much further behind discovery fell over one window.
 
 [discovery-behind](discovery-behind.md) raises a ticket while a check is
 behind at all. This alert pages when it is not recovering from that.
@@ -28,9 +29,9 @@ What the alert does not mean:
 | --- | --- |
 | Source | Prometheus |
 | Expression | `min_over_time(attribution:discovery_lag_seconds[<window>]) - min_over_time(attribution:discovery_lag_seconds[<window>] offset <window>) > 0` and `attribution:progress_state{state="catching_up"}`, matched on `installation`, `path` and `config`. |
-| Window | The tier window: 30 minutes (`M5`, `M4`), 1 hour (`M3`), 3 hours (`M2`, `M1`), 3 days (`M0`). The rule needs two windows of history. |
-| Evaluation interval (tier) | 1 minute for `M5`, 5 minutes otherwise. |
-| Pending (`for`) | 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). |
+| Window | The tier window: with the default tiers, 30 minutes (`M5`, `M4`), 1 hour (`M3`), 3 hours (`M2`, `M1`), 3 days (`M0`). The rule needs two windows of history. |
+| Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
+| Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="page"`, `installation`, `path` (when set), `config`, `owner`, `tier`. |
 | Deduplication key | `attribution:<installation>:<path>:<config>:falling-behind` |
 | Expectation fields | `checks[].catch_up_after` (default: the deadline), `tier`, `maintenance`, `retired`. |
@@ -53,6 +54,10 @@ What the alert does not mean:
      | line_format "{{.observed_at}} {{.status}} {{.duration_ms}} ms discovered={{.counts_discovered}}"
    ```
 
+   - No recent `pass_finished` record: no pass finishes, so the watermark
+     stays where it is. Follow [not-reporting](not-reporting.md), and
+     [pass-hung](pass-hung.md) or [stalled](stalled.md) if a pass started but
+     does not finish.
    - Passes fail or end early: follow [pass-failing](pass-failing.md).
    - Passes succeed but take longer than the schedule interval: each pass
      covers a window shorter than the time it takes. Go to step 3.

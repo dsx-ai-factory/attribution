@@ -24,8 +24,12 @@ SLURM = {"installation": "example-slurm", "path": "production", "config": "hourl
 
 @pytest.fixture
 def rules(tmp_path):
+    return _rules_file(tmp_path, Expectations.load(EXAMPLE))
+
+
+def _rules_file(tmp_path, expectations):
     path = tmp_path / "rules.yaml"
-    path.write_text(yaml.safe_dump(RuleRenderer(Expectations.load(EXAMPLE), RUNBOOKS).prometheus()))
+    path.write_text(yaml.safe_dump(RuleRenderer(expectations, RUNBOOKS).prometheus(), sort_keys=False))
     return path
 
 
@@ -41,16 +45,21 @@ def _alert(name: str, slug: str, summary: str, labels: dict[str, str], dedup: st
     }
 
 
-def _run(tmp_path, rules, series, tests, *, collector=True, exprs=()):
-    """Evaluate alert tests, and PromQL tests given as ``exprs``, over the series; the collector is up by default."""
+def _run(tmp_path, rules, series, tests, *, collector=True, exprs=(), interval="1m"):
+    """Evaluate alert tests, and PromQL tests given as ``exprs``, over the series; the collector is up by default.
+
+    Groups evaluate in file order, expectation series before the state that reads them, so values at an
+    evaluation boundary do not depend on which group promtool happens to run first.
+    """
     series = [*series, _collector_up()] if collector else series
-    test = {"interval": "1m", "input_series": series, "alert_rule_test": tests}
+    test = {"interval": interval, "input_series": series, "alert_rule_test": tests}
     if exprs:
         test["promql_expr_test"] = list(exprs)
+    order = [group["name"] for group in yaml.safe_load(rules.read_text())["groups"]]
     test_file = tmp_path / "test.yaml"
     test_file.write_text(
         yaml.safe_dump(
-            {"rule_files": [str(rules)], "evaluation_interval": "1m", "tests": [test]},
+            {"rule_files": [str(rules)], "evaluation_interval": interval, "group_eval_order": order, "tests": [test]},
             sort_keys=False,
         )
     )
@@ -167,6 +176,45 @@ def test_pending_work_without_progress_is_stalled(tmp_path, rules):
     )
 
 
+def test_a_pass_whose_first_execution_hangs_is_stalled_from_its_start(tmp_path, rules):
+    # The pass started at 10m with work pending and has finished nothing, so it has no progress gauge yet.
+    series = [
+        _series("attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "succeeded"}, "0x400"),
+        _series("attribution_pass_last_started_timestamp_seconds", SLURM, "600x400"),
+        _series("attribution_contexts_pending", SLURM, "3x400"),
+        _fresh_events(),
+    ]
+    labels = {**SLURM, "severity": "page", "alerts": "page", "owner": "example-team", "tier": "M3"}
+    fired = _alert(
+        "AttributionStalled",
+        "stalled",
+        "3 executions of hourly on example-slurm are pending and none has finished within the stall threshold.",
+        labels,
+        "attribution:example-slurm:production:hourly:stalled",
+    )
+    state = (
+        'attribution:progress_state{config="hourly", installation="example-slurm", path="production", state="stalled"}'
+    )
+    _run(
+        tmp_path,
+        rules,
+        series,
+        [
+            {"eval_time": "45m", "alertname": "AttributionStalled", "exp_alerts": []},
+            {"eval_time": "60m", "alertname": "AttributionStalled", "exp_alerts": [fired]},
+            {"eval_time": "60m", "alertname": "AttributionPassHung", "exp_alerts": []},
+        ],
+        exprs=[
+            {"expr": f'{state.split("{")[0]}{{state="stalled"}}', "eval_time": "35m", "exp_samples": []},
+            {
+                "expr": f'{state.split("{")[0]}{{state="stalled"}}',
+                "eval_time": "45m",
+                "exp_samples": [{"labels": state, "value": 1}],
+            },
+        ],
+    )
+
+
 def test_promtool_accepts_every_rendered_rule(rules):
     result = subprocess.run([PROMTOOL, "check", "rules", str(rules)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -244,11 +292,22 @@ def test_a_pass_that_discovers_nothing_past_the_stall_threshold_is_hung(tmp_path
 
 
 def test_a_running_pass_with_pending_work_is_stalled_not_hung(tmp_path, rules):
+    labels = {**SLURM, "severity": "page", "alerts": "page", "owner": "example-team", "tier": "M3"}
+    stalled = _alert(
+        "AttributionStalled",
+        "stalled",
+        "5 executions of hourly on example-slurm are pending and none has finished within the stall threshold.",
+        labels,
+        "attribution:example-slurm:production:hourly:stalled",
+    )
     _run(
         tmp_path,
         rules,
         _running_pass("5x400"),
-        [{"eval_time": "70m", "alertname": "AttributionPassHung", "exp_alerts": []}],
+        [
+            {"eval_time": "70m", "alertname": "AttributionPassHung", "exp_alerts": []},
+            {"eval_time": "70m", "alertname": "AttributionStalled", "exp_alerts": [stalled]},
+        ],
     )
 
 
@@ -277,6 +336,128 @@ def test_discovery_that_falls_further_behind_alerts_and_catching_up_does_not(tmp
     ]
     _run(
         tmp_path, rules, catching_up, [{"eval_time": "120m", "alertname": "AttributionFallingBehind", "exp_alerts": []}]
+    )
+
+
+_STATE = 'attribution:report_state{{config="hourly", installation="example-slurm", path="production", state="{}"}}'
+_STATE_QUERY = 'attribution:report_state{installation="example-slurm", config="hourly"}'
+
+
+def _state_at(eval_time: str, state: str) -> dict:
+    return {"expr": _STATE_QUERY, "eval_time": eval_time, "exp_samples": [{"labels": _STATE.format(state), "value": 1}]}
+
+
+def test_a_healthy_check_stays_current_through_an_outage_and_after_it(tmp_path, rules):
+    series = [
+        _series("attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "succeeded"}, "0+60x400"),
+        _series("up", {"job": "attribution-collector", "instance": "collector:8888"}, "1x30 0x10 1x360"),
+    ]
+    _run(
+        tmp_path,
+        rules,
+        series,
+        [],
+        collector=False,
+        exprs=[
+            *(_state_at(f"{minute}m", "current") for minute in (10, 11, 12, 13)),
+            _state_at("35m", "unknown"),
+            *(_state_at(f"{minute}m", "current") for minute in (45, 46, 47)),
+        ],
+    )
+
+
+def test_a_blueprint_moved_off_its_target_version_mismatches_and_one_that_runs_rarely_does_not(tmp_path, rules):
+    def build(version: str, values: str) -> dict[str, str]:
+        return _series(
+            "attribution_build_info",
+            {"installation": "example-slurm", "component": "blueprint", "version": version},
+            values,
+        )
+
+    labels = {
+        "installation": "example-slurm",
+        "component": "blueprint",
+        "version": "0.2.0",
+        "severity": "ticket",
+        "owner": "example-team",
+        "tier": "M3",
+    }
+    mismatch = _alert(
+        "AttributionVersionMismatch",
+        "version-mismatch",
+        "blueprint of example-slurm does not run target version 0.2.0.",
+        labels,
+        "attribution:example-slurm:blueprint:version-mismatch",
+    )
+    running = 'attribution:running_version{component="blueprint", installation="example-slurm", version="{}"}'
+    _run(
+        tmp_path,
+        rules,
+        [build("0.2.0", "1x10 _x30 1x5"), build("0.3.0", "_x60 1x5"), _fresh_events()],
+        [
+            {"eval_time": "50m", "alertname": "AttributionVersionMismatch", "exp_alerts": []},
+            {"eval_time": "90m", "alertname": "AttributionVersionMismatch", "exp_alerts": [mismatch]},
+        ],
+        exprs=[
+            {
+                "expr": "attribution:running_version",
+                "eval_time": "50m",
+                "exp_samples": [{"labels": running.replace("{}", "0.2.0"), "value": 1}],
+            },
+            {
+                "expr": "attribution:running_version",
+                "eval_time": "90m",
+                "exp_samples": [{"labels": running.replace("{}", "0.3.0"), "value": 1}],
+            },
+        ],
+    )
+
+
+def test_overlapping_maintenance_windows_keep_maintenance_until_the_last_one_ends(tmp_path):
+    windows = [
+        {"start": "1970-01-01T00:10:00Z", "end": "1970-01-01T00:30:00Z"},
+        {"start": "1970-01-01T00:20:00Z", "end": "1970-01-01T00:40:00Z"},
+    ]
+    rules = _rules_file(
+        tmp_path, Expectations.parse({"installations": [{"installation": "m", "owner": "o", "maintenance": windows}]})
+    )
+    present = [{"labels": 'attribution:maintenance{installation="m"}', "value": 1}]
+    _run(
+        tmp_path,
+        rules,
+        [],
+        [],
+        exprs=[
+            {"expr": "attribution:maintenance", "eval_time": f"{minute}m", "exp_samples": samples}
+            for minute, samples in ((5, []), (15, present), (29, present), (30, present), (31, present), (40, []))
+        ],
+    )
+
+
+def test_a_check_keeps_its_last_known_state_through_an_outage_longer_than_the_lookback(tmp_path, rules):
+    # 4-minute steps keep a week short; the collector goes down at 80m and stays down for over a week.
+    series = [
+        _series(
+            "attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "succeeded"}, "0+240x15 3600x2600"
+        ),
+        _series("up", {"job": "attribution-collector", "instance": "collector:8888"}, "1x20 0x2600"),
+    ]
+    known = 'attribution:report_last_known_state{config="hourly", installation="example-slurm", last_known="{}",'
+    known += ' path="production"}'
+    _run(
+        tmp_path,
+        rules,
+        series,
+        [],
+        collector=False,
+        interval="4m",
+        exprs=[
+            {
+                "expr": 'attribution:report_last_known_state{installation="example-slurm", config="hourly"}',
+                "eval_time": "170h",
+                "exp_samples": [{"labels": known.replace("{}", "current"), "value": 1}],
+            }
+        ],
     )
 
 

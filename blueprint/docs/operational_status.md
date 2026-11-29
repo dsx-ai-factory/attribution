@@ -19,10 +19,13 @@ derives health. With reporting turned on (refer to
 [`[reporting]`](CONFIGURATION.md#reporting)), Blueprint writes each record of a
 pass as one JSON line, to a file or to standard error, for the deployment's log
 collector to pick up, and a `heartbeat` record every
-`[reporting] heartbeat_seconds` while a pass runs. Nothing in this repository
-collects records. Where this page says what the collector,
-the log platform or the supplied rules do, it states what they must do once
-they exist.
+`[reporting] heartbeat_seconds` while a pass runs. The
+[reference monitoring setup](../deploy/observability/reference/README.md)
+tails the `*.jsonl` record files in its records directory with an
+OpenTelemetry Collector and sends the records to Loki. A deployment that does
+not use the reference setup must supply its own collector. Where this page
+says what the collector, the log platform or the supplied rules do, it states
+what any collector and log platform must do.
 
 The code is in `attribution_blueprint.operations`:
 
@@ -210,28 +213,29 @@ The statuses mean:
     accepted, and no observation failed or came back empty. Dropped entries,
     whatever their reason, do not change this; `counts` give them by reason,
     so an alert rule that must catch heavy drops reads them.
-  - `partial`: the connector reported that its collection was incomplete, or
-    some entries were accepted but some observations failed or came back
-    empty.
+  - `partial`: the connector reported that its collection was incomplete
+    (`PartialCollectionError`), or some entries were accepted but some
+    observations failed or came back empty.
   - `empty`: the connector returned no observations.
-  - `truncated`: the source returned only part of the data, such as a
-    response cut at a size limit. No connector included with Blueprint
-    reports it yet. VictoriaLogs reports an incomplete collection, which is
-    `partial`. Loki, `local_file` and `kubectl_logs` stop at their page or
-    size limits without raising `PartialCollectionError`, so their
-    `ConnectorReport` stays `ok` and the record's status does not show the
-    limit. Loki logs a warning and counts the truncation in its metrics, and
-    `local_file` logs a debug message.
-  - `collection_failed`: the connector raised an error, so it returned no
-    observations.
+  - `truncated`: a query may have left entries of its window unread
+    (`TruncatedCollectionError`), and `reason.code` is `truncated`. Loki
+    reports it when a query reaches its page limit, or when a full page
+    reaches the start of the window, even if another of its queries failed
+    or could not run. `local_file` and `kubectl_logs` stop at their size
+    limits without raising an error, so their records do not show the limit.
+  - `collection_failed`: the connector raised an error other than an
+    unreachable backend, so it returned no observations. `reason.code` gives
+    the error's code, such as `missing_file`, `permission_denied` or
+    `exception`.
   - `not_sent`: no entry was accepted, and at least one observation failed.
   - `rejected`: observations were sent, but none failed and no entry was
     accepted, such as when the Service dropped every entry or every
     observation was a duplicate. `counts` give any drop reasons.
-  - `unavailable`: a configured source was missing or unreadable;
-    `reason.code` says which, such as `missing_file` or `permission_denied`.
-    No connector included with Blueprint reports it yet: a missing or
-    unreadable file returns no observations, which shows as `empty`.
+  - `unavailable`: the connector raised an error because its backend could
+    not be reached, timed out, or returned an HTTP 5xx or 429 status.
+    `reason.code` gives the error's code, such as `timeout`,
+    `connection_failed` or `http_error`. `local_file` returns no observations
+    for a missing or unreadable file, which shows as `empty`.
 - `delivery`: `acknowledged` means the output accepted the write, such as a
   Kafka broker acknowledgement. `verified` means the stored result was read
   back. `uncertain` means the outcome is unknown, such as after a timeout.
@@ -394,7 +398,9 @@ that may decide the check, with the check's expectation.
    check that is not yet late and restarts its deadline when the window ends;
    a check that was already late stays late. A window never makes a check due
    sooner than it would be without the window, as calendar days counted from
-   the window's end could otherwise do near a daylight-saving change.
+   the window's end could otherwise do near a daylight-saving change. Each
+   window counts on its own, so an overlapping window never shortens the pause
+   that another window gives.
 5. With no record yet, a check is `unknown` if its records could not be
    collected, if it has no reporting deadline (such as an on-demand
    installation), or while it is not late: it is waiting for the first record.
@@ -452,11 +458,13 @@ not collect; `None` means that it could.
 `derive_health` raises `InvalidTimestampError` when `now` has no UTC offset.
 It raises `InvalidExpectationError` when `applicable`, `enabled` or
 `required` is missing or is not `True` or `False`, when `deadline_seconds` is
-missing or is not `None` or a positive integer, when `expected_since` is not
-a record timestamp, or when a maintenance window is not an object with
-`start` and `end` record timestamps that ends after it starts. It raises
-them whichever rule would decide, so those mistakes are reported rather than
-skipped. An unknown `timezone` is not an error: whole days then count as
+missing or is not `None` or a positive integer, when `expected_since` is
+present and is not a record timestamp, when `maintenance` is present and is
+not a list, or when a maintenance window is not an object with `start` and
+`end` record timestamps that ends after it starts. An explicit `None` for
+`expected_since` or `maintenance` is an error; leave the field out instead.
+It raises them whichever rule would decide, so those mistakes are reported
+rather than skipped. An unknown `timezone` is not an error: whole days then count as
 elapsed time, as rule 4 says. An `idle_at` that is not a record timestamp is
 ignored.
 
@@ -539,10 +547,14 @@ proposal pending review, because they rely on producer clocks.
 A log query that picks the latest record of one check keeps one record per
 `record_id`, then orders the check's records by `observed_at` capped at five
 minutes after `collected_at`, the time the collector or log platform received
-them, then by `seq`, then by `record_id`. The latest record is the last in
-that order. While a producer's clock is at most five minutes ahead of the
-clock that sets `collected_at`, a record from it that arrives late or is
-resent never replaces a newer record from the same clock. A clock further
+them, then, for records of the same pass (`pass_id`), by `seq`, then by
+`record_id`. The latest record is the last in that order. `seq` counts within
+one pass only, so it does not order records of different passes. Two records
+of different passes with the same capped time have no defined order:
+`record_id` is random, so it picks one of them consistently, but not
+necessarily the newer one. While a producer's clock is at most five minutes
+ahead of the clock that sets `collected_at`, a record from it that arrives
+late or is resent never replaces a newer record from the same clock. A clock further
 ahead cannot pin a check's state, because its records are ranked by when they
 were received, and health shows `unknown` while the latest record's time is
 more than five minutes in the future.
@@ -576,13 +588,16 @@ reporting turned on.
 | A pass of a Slurm, Kueue or KAI configuration given neither job IDs nor a time window | `pass_finished` `failed`, `stage` `discover`, `reason.code` `not_configured` |
 | The pass raised an error | `pass_finished` `failed`, `reason.code` `exception`, or `missing_file` for a missing file |
 | The pass was interrupted with Ctrl-C | `pass_finished` `failed`, `reason.code` `interrupted` |
+| An execution was interrupted with Ctrl-C or SIGTERM | `context_finished` `failed` at the stage where it stopped, `reason.code` `interrupted`, before the `pass_finished` record |
 | A configuration not run after an earlier one failed | `pass_finished` `skipped`, `reason.code` `earlier_config_failed` |
 | A context whose verdict reached at least one output | `context_finished` `attributed` |
 | A verdict that no output accepted | `context_finished` `failed`, `stage` `output`, `reason.code` `no_output_accepted` |
 | A verdict request that raised, or a session that could not be created for a reason other than a conflict | `context_finished` `failed`, `stage` `attribute`, `reason.code` `verdict_failed` or the transport's code |
 | An existing session for the attempt | `context_finished` `conflicted` |
-| `ConnectorReport.status` `error` | `evidence` `collection_failed` |
-| `ConnectorReport.status` `partial` (`PartialCollectionError`) | `evidence` `partial`, without a reason code. Of the connectors included with Blueprint, only VictoriaLogs raises it: when paging may have missed entries, and also when some of its queries or pages fail, a query needs a template value that is not configured, or rows cannot be read. The error does not say which. |
+| `ConnectorReport.status` `error` because the backend could not be reached, timed out, or returned an HTTP 5xx or 429 status | `evidence` `unavailable`, with the error's `reason.code` |
+| `ConnectorReport.status` `error` for any other error | `evidence` `collection_failed`, with the error's `reason.code` |
+| `ConnectorReport.status` `partial` (`PartialCollectionError`) | `evidence` `partial`, without a reason code. Of the connectors included with Blueprint, VictoriaLogs raises it when paging may have missed entries, when some of its queries or pages fail, when a query needs a template value that is not configured, or when rows cannot be read. Loki and PromQL raise it when at least one query answered and another query failed or needs a template value that is not configured; Loki raises `TruncatedCollectionError` instead when a query may also have left entries unread. The error does not say which. |
+| `ConnectorReport.status` `partial` (`TruncatedCollectionError`) | `evidence` `truncated`, `reason.code` `truncated`. Loki raises it in place of `PartialCollectionError` when a query reaches its page limit or a full page reaches the start of the window, even if another query failed. |
 | A collector that returned no observations | `evidence` `empty` |
 | `IngestionReport.status` `ok`, `partial` | `evidence` `ok`, `partial` |
 | `IngestionReport.status` `error`: no entry was accepted, and at least one observation could not be validated or sent | `evidence` `not_sent` |
@@ -649,7 +664,7 @@ chose. `selectors.ids` lists job IDs, and `selectors.nodelist` names nodes.
 
 ## Example
 
-An evidence connector fails for one workload attempt:
+An evidence connector cannot reach its backend for one workload attempt:
 
 ```json
 {
@@ -660,7 +675,7 @@ An evidence connector fails for one workload attempt:
   "component": "blueprint",
   "path": "production",
   "source": "report",
-  "status": "collection_failed",
+  "status": "unavailable",
   "observed_at": "2026-11-10T08:01:10.250Z",
   "config": "hourly",
   "pass_id": "pass-20261110T080000Z-7d1e0c52-3a9f5c21",
@@ -690,9 +705,7 @@ An evidence connector fails for one workload attempt:
 
 More examples are in `blueprint/tests/fixtures/operations/example_records.json`
 and `blueprint/tests/fixtures/operations/example_outcomes.json`. Together they
-have an example of every status of every kind, including `truncated` and
-`unavailable` evidence, which the connectors included with Blueprint cannot
-report yet.
+have an example of every status of every kind.
 `example_outcomes.json` also follows four passes of one configuration: one
 succeeds, one fails, one is interrupted and one is killed.
 

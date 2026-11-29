@@ -13,8 +13,11 @@ commit that failed or whose outcome is uncertain.
 
 What the alert does not mean:
 
-- It does not mean that records are lost. A failed commit leaves the offset
-  where it was, and a restarted consumer replays the records after it.
+- It does not by itself mean that records are lost. A commit that failed
+  leaves the committed offset where it was. A commit whose outcome is
+  uncertain may have reached the broker, so the offset may have advanced and
+  a restarted consumer does not replay those records. Read the committed
+  offset of the group instead of assuming either outcome; refer to step 3.
 - A transient error that the client retried successfully still raises it.
 
 ## Parameters
@@ -23,9 +26,9 @@ What the alert does not mean:
 | --- | --- |
 | Source | Prometheus |
 | Expression | `sum by (consumer_group, topic) (increase({__name__=~"attribution_kafka_consumer_(errors\|commit_errors)_total", consumer_group="<group>"}[<window>])) > 0`: poll and commit errors together. |
-| Window | The tier's window: 30 minutes (`M5`, `M4`), 1 hour (`M3`), 3 hours (`M2`, `M1`), 3 days (`M0`). |
-| Evaluation interval (tier) | 1 minute for `M5`, 5 minutes otherwise. |
-| Pending (`for`) | 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). |
+| Window | The tier's window: with the default tiers, 30 minutes (`M5`, `M4`), 1 hour (`M3`), 3 hours (`M2`, `M1`), 3 days (`M0`). |
+| Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
+| Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="ticket"`, `installation`, `owner`, `consumer_group`, `topic`. |
 | Deduplication key | `attribution:<consumer_group>:<topic>:kafka-errors` |
 | Expectation fields | `kafka.consumer_group`, `tier`, `maintenance`, `retired`. |
@@ -50,7 +53,10 @@ What the alert does not mean:
      Check `attribution_kafka_consumer_rebalances_total` by `change`.
 
 3. Check the effect: commit errors stop commits, so lag grows. Follow
-   [kafka-lag-high](kafka-lag-high.md) if it also fires.
+   [kafka-lag-high](kafka-lag-high.md) if it also fires. Before you restart
+   the consumer after an uncertain commit, read the group's committed
+   offsets, such as with `kafka-consumer-groups.sh --describe --group <group>`
+   or your Kafka administration tool, to learn where it resumes.
 
 4. Fix what is in the consumer's configuration, such as the broker list or
    credentials, and restart it through its normal deployment.

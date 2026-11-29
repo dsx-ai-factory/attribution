@@ -318,8 +318,14 @@ class PassReporter:
         self._heartbeat.start()
 
     def beat(self) -> None:
-        """Report that the pass is still running, with its cumulative counts. Proves liveness, not progress."""
-        self.emit(Kind.HEARTBEAT, "running", stage=self.stage, counts={n: self.counts[n] for n in _PASS_COUNTS})
+        """Report that the pass is still running, with its cumulative counts. Proves liveness, not progress.
+
+        The check and the write share the lock with ``_finish``, so no heartbeat follows ``pass_finished``.
+        """
+        with self._lock:
+            if self._finished:
+                return
+            self._write(Kind.HEARTBEAT, "running", stage=self.stage, counts={n: self.counts[n] for n in _PASS_COUNTS})
 
     @_contained
     def discovered(self, count: int) -> None:
@@ -410,23 +416,28 @@ class PassReporter:
         The heartbeat thread also emits, so building, writing and numbering a record happen under one lock.
         """
         with self._lock:
-            try:
-                record = new_record(kind, status=status, seq=self._seq, **self._common, **fields)
-            except InvalidRecordError as error:
-                self._log.drop(error)
-            else:
-                self._log.write(record)
-            # A dropped record still takes its sequence number, so the gap shows that a record was lost.
-            self._seq += 1
+            self._write(kind, status, **fields)
 
     # --- internals ---------------------------------------------------------
+
+    def _write(self, kind: Kind, status: str, **fields: Any) -> None:
+        """Build, write and number one record. The caller holds ``_lock``."""
+        try:
+            record = new_record(kind, status=status, seq=self._seq, **self._common, **fields)
+        except InvalidRecordError as error:
+            self._log.drop(error)
+        else:
+            self._log.write(record)
+        # A dropped record still takes its sequence number, so the gap shows that a record was lost.
+        self._seq += 1
 
     def _finish(
         self, status: str, *, stage: Stage | None = None, reason: Reason | None = None, summaries: bool = True
     ) -> None:
-        if self._finished:
-            return
-        self._finished = True
+        with self._lock:
+            if self._finished:
+                return
+            self._finished = True
         self._heartbeat.stop()
         if summaries:
             self._report_summaries()
@@ -512,9 +523,18 @@ class AttemptReporter:
 
     @_contained
     def evidence(
-        self, framework: str, report: ConnectorReport, ingestion: IngestionReport, error: BaseException | None = None
+        self,
+        framework: str,
+        report: ConnectorReport,
+        ingestion: IngestionReport,
+        error: BaseException | None = None,
+        *,
+        collected_at: float,
     ) -> None:
-        """Report one connector's evidence; ``framework`` is its configuration section, ``log`` or ``metrics``."""
+        """Report one connector's evidence; ``framework`` is its configuration section, ``log`` or ``metrics``.
+
+        ``collected_at``, the Unix time the collector returned, is for the metrics; records carry their own time.
+        """
         connector, evidence_source = _connector_names(framework, report)
         status = evidence_status(report, ingestion, error)
         self._pass.evidence_seen(connector, evidence_source, status)
@@ -527,7 +547,7 @@ class AttemptReporter:
         self._pass.emit(Kind.EVIDENCE, status, execution=self._execution, **fields)
 
     @_contained
-    def delivered(self, sink: object, error: BaseException | None = None) -> None:
+    def delivered(self, sink: object, error: BaseException | None = None, *, seconds: float) -> None:
         destination = self._pass.destination(sink)
         status = "acknowledged" if error is None else delivery_status(error)
         self._pass.delivery_seen(destination, status)
@@ -585,11 +605,17 @@ class _NoAttempt:
         pass
 
     def evidence(
-        self, framework: str, report: ConnectorReport, ingestion: IngestionReport, error: BaseException | None = None
+        self,
+        framework: str,
+        report: ConnectorReport,
+        ingestion: IngestionReport,
+        error: BaseException | None = None,
+        *,
+        collected_at: float,
     ) -> None:
         pass
 
-    def delivered(self, sink: object, error: BaseException | None = None) -> None:
+    def delivered(self, sink: object, error: BaseException | None = None, *, seconds: float) -> None:
         pass
 
     def attributed(self, accepted: bool) -> None:

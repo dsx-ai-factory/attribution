@@ -179,7 +179,13 @@
         "defaults": {},
         "overrides": []
       },
-      "options": {}
+      "options": {},
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        }
+      ]
     },
     {
       "id": 5,
@@ -213,7 +219,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Time per stage (95th percentile)",
-      "description": "",
+      "description": "Totals of every installation that reports to this Prometheus: these metrics carry no installation label, so the Installation selector does not apply.",
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"
@@ -306,7 +312,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Connector errors by type",
-      "description": "",
+      "description": "Totals of every installation that reports to this Prometheus: these metrics carry no installation label, so the Installation selector does not apply.",
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"
@@ -334,7 +340,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "Queries that may have left entries unread",
-      "description": "",
+      "description": "Totals of every installation that reports to this Prometheus: these metrics carry no installation label, so the Installation selector does not apply.",
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"

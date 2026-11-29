@@ -62,7 +62,7 @@
       "id": 1,
       "type": "table",
       "title": "Firing alerts",
-      "description": "Every attribution alert firing now. Health dimensions are separate: one green panel never hides another's failure.",
+      "description": "Every attribution alert firing now, with the monitoring path's own alerts. Health dimensions are separate: one green panel never hides another's failure.",
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"
@@ -76,7 +76,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=~\"$installation\"}",
+          "expr": "ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=~\"$installation\"} or ALERTS{alertname=~\"Attribution.*\", alertname!=\"AttributionWatchdog\", alertstate=\"firing\", installation=\"\"}",
           "legendFormat": "{{alertname}}",
           "instant": true,
           "format": "table"
@@ -187,7 +187,13 @@
         },
         "overrides": []
       },
-      "options": {}
+      "options": {},
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        }
+      ]
     },
     {
       "id": 5,
@@ -356,7 +362,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "time() - attribution_last_progress_timestamp_seconds{installation=~\"$installation\"}",
+          "expr": "time() - max by (installation, path, config) (last_over_time(attribution_last_progress_timestamp_seconds{installation=~\"$installation\"}[7d]))",
           "legendFormat": "{{installation}} {{config}}"
         }
       ],

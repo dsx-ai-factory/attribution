@@ -28,10 +28,10 @@ What the alert does not mean:
 | Parameter | Value |
 | --- | --- |
 | Source | Prometheus |
-| Expression | `max by (installation, cluster) (attribution_daemon_ready) == 0`, also matching the name with a `_ratio` suffix that some collectors add. The daemon labels the gauge with `cluster`; your scrape must add `installation`. |
+| Expression | `max by (installation, cluster) (attribution_daemon_ready) == 0`, also matching the name with a `_ratio` suffix that some collectors add. The daemon labels the gauge with `cluster` and `namespace`; your scrape must add `installation`. |
 | Window | None. The rule reads the current gauge. |
-| Evaluation interval (tier) | 1 minute for `M5`, 5 minutes otherwise. |
-| Pending (`for`) | 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). |
+| Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
+| Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="page"`, `installation`, `cluster`, `owner`, `tier`. |
 | Deduplication key | `attribution:<installation>:<cluster>:daemon-not-ready` |
 | Expectation fields | `tier`, `maintenance`, `retired`. |
@@ -41,16 +41,23 @@ What the alert does not mean:
 1. Read the daemon's readiness and its related gauges:
 
    ```promql
-   attribution_daemon_ready{installation="<installation>", cluster="<cluster>"}
-   attribution_daemon_watches_disabled{installation="<installation>", cluster="<cluster>"}
-   attribution_daemon_coverage_gaps{installation="<installation>", cluster="<cluster>"}
+   attribution_daemon_ready{installation="<installation>", cluster="<cluster>", namespace="<namespace>"}
+   attribution_daemon_watches_disabled{installation="<installation>", cluster="<cluster>", namespace="<namespace>"}
+   attribution_daemon_coverage_gaps{installation="<installation>", cluster="<cluster>", namespace="<namespace>"}
    ```
 
 2. Request `/readyz` on the daemon. The body gives `status` (`ready` or
-   `not-ready`) and `disabledWatches`. For example, with a port forward:
+   `not-ready`) and `disabledWatches`. For example, start a port forward in
+   one terminal; it runs until you stop it:
 
    ```bash
    kubectl -n <namespace> port-forward <daemon-pod> 18080:8080
+   ```
+
+   In a second terminal, request the endpoint, then stop the port forward
+   with Ctrl+C in the first terminal:
+
+   ```bash
    curl -sS http://127.0.0.1:18080/readyz
    ```
 

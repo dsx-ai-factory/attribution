@@ -27,8 +27,8 @@ What the alert does not mean:
 | Source | Prometheus |
 | Expression | `max by (installation, component) (up{component=~".+"}) == 0` for a component in `attribution:expected_component`. Your scrape configuration must add the `installation` and `component` labels to the targets, as the reference collector does. |
 | Window | None. The rule reads the latest `up` value. |
-| Evaluation interval (tier) | 1 minute for `M5`, 5 minutes otherwise. |
-| Pending (`for`) | 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). |
+| Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
+| Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="page"`, `installation`, `component`, `owner`, `tier`. |
 | Deduplication key | `attribution:<installation>:<component>:component-down` |
 | Expectation fields | `components` (`blueprint`, `attribution_service`, `kubernetes_daemon`), `tier`, `maintenance`, `retired`. |
@@ -64,6 +64,10 @@ What the alert does not mean:
      it runs, so a fixed scrape target for it reads `0` between runs and
      raises this alert. Push Blueprint metrics with
      `ATTRIBUTION_METRICS_OTLP_ENDPOINT` instead, and remove the scrape target.
+     [component-not-monitored](component-not-monitored.md) does not cover
+     `blueprint`, so after you remove the target neither alert fires for it.
+     Confirm recovery from the pushed metrics, as described under
+     "Confirm recovery".
 
 4. Restart the component through its normal deployment, such as its service
    manager or Kubernetes controller, when its logs show that it stopped.
@@ -76,6 +80,13 @@ What the alert does not mean:
 
 `max by (installation, component) (up{installation="<installation>", component="<component>"})`
 returns `1`. The alert resolves at the next evaluation.
+
+For `blueprint` after you remove its scrape target, this query returns no
+series, which does not prove recovery. Instead, confirm that the next pass
+pushes its metrics:
+`attribution:pass_last_report:timestamp{installation="<installation>"}`
+shows the time of that pass for each configuration, and
+[not-reporting](not-reporting.md) does not fire.
 
 ## Maintenance and retired installations
 

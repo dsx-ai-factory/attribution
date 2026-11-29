@@ -17,8 +17,11 @@ its partition, and lag grows behind it.
 
 What the alert does not mean:
 
-- It does not mean that records are lost. Kafka keeps them, and a restarted
-  consumer replays every record after the committed offset.
+- It does not by itself mean that records are lost. A restarted consumer
+  replays the records after the committed offset that Kafka still retains.
+  Kafka deletes old records when the topic's time or size retention limit
+  (`retention.ms`, `retention.bytes`) is reached, and records deleted before
+  the consumer reads them cannot be replayed.
 - A consumer that reads quickly can still have high lag if acknowledgements
   are slow; compare with [kafka-unacknowledged-old](kafka-unacknowledged-old.md).
 - Only long-lived consumers report lag. A `discover()` run reads to the end of
@@ -31,8 +34,8 @@ What the alert does not mean:
 | Source | Prometheus |
 | Expression | `sum by (consumer_group, topic) (attribution_kafka_consumer_lag{consumer_group="<group>"}) > <max_lag>` |
 | Window | None. The rule reads the current gauges. |
-| Evaluation interval (tier) | 1 minute for `M5`, 5 minutes otherwise. |
-| Pending (`for`) | 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). |
+| Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
+| Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="page"`, `installation`, `owner`, `consumer_group`, `topic`. |
 | Deduplication key | `attribution:<consumer_group>:<topic>:kafka-lag-high` |
 | Expectation fields | `kafka.consumer_group`, `kafka.max_lag` (default 10,000 records), `tier`, `maintenance`, `retired`. |
@@ -73,9 +76,14 @@ What the alert does not mean:
    [kafka-unacknowledged-old](kafka-unacknowledged-old.md). No commits:
    follow [kafka-errors](kafka-errors.md).
 
-4. If the producer rate rose and the consumer keeps up again over time, no
-   action is needed. If the normal lag of this installation is above
-   `max_lag`, raise `kafka.max_lag` and render the rules again.
+4. Before you leave a backlog to clear on its own or raise the threshold,
+   compare the age of the backlog with the topic's retention, such as with
+   `kafka-configs.sh --describe --entity-type topics --entity-name <topic>`
+   or your Kafka administration tool. If the consumer cannot read the backlog
+   before retention deletes it, act now. If the producer rate rose and the
+   consumer keeps up again well within retention, no action is needed. If the
+   normal lag of this installation is above `max_lag`, raise `kafka.max_lag`
+   and render the rules again.
 
 5. Escalate to the Kafka administrator when the broker is slow or partitions
    cannot be assigned, with the group, topic, partitions and time range.

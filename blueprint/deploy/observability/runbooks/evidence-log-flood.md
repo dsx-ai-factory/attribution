@@ -37,11 +37,17 @@ Loki counts the lines itself, so Blueprint adds no metric series per host.
 ## Steps
 
 1. Confirm the volume of the host in Grafana Explore against your log data
-   source:
+   source. Replace `<selector>` with the installation's `log_flood.selector`
+   and `<host_label>` with its `log_flood.host_label`, such as
+   `{service_name="syslog"}` and `host_name`. The alert's label of the same
+   name gives the host:
 
    ```logql
-   sum by (host_name) (rate({service_name="syslog"} [5m])) * 60
+   sum by (<host_label>) (rate(<selector> [5m])) * 60
    ```
+
+   To read only the alerted host, add `<host_label>="<host>"` inside the
+   braces of the selector.
 
 2. Read a sample of the host's lines to find the repeating message.
 3. Check whether evidence for jobs on that host was affected:
