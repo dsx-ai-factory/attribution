@@ -46,7 +46,8 @@ services:
     command: ["-config.file=/etc/loki/loki.yaml"]
     volumes:
       - ./loki.yaml:/etc/loki/loki.yaml:ro
-      - ./rules/attribution-loki-rules.yaml:/etc/loki/rules/fake/attribution.yaml:ro
+      # A directory, so a rendered rule file that replaces the old one shows in the running container.
+      - ./rules/loki:/etc/loki/rules:ro
       - loki-data:/loki
     ports: ["127.0.0.1:3100:3100"]
     mem_limit: 1g
@@ -77,8 +78,8 @@ services:
       GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
     secrets: [grafana_admin_password]
-    # The password file keeps its host owner, so Grafana reads it through the file's group; up.sh sets it.
-    group_add: ["${GRAFANA_SECRET_GID:-0}"]
+    # The password file keeps its host owner and mode, so Grafana runs as that owner; up.sh sets it.
+    user: "${GRAFANA_UID:-472}:0"
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ../dashboards:/var/lib/grafana/dashboards/attribution:ro

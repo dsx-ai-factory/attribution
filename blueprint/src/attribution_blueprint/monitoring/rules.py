@@ -590,12 +590,11 @@ def _with_unknown_checks(alert: dict[str, Any], when: str = "") -> dict[str, Any
 
 
 _LAST_JUDGED = f"last_over_time(attribution:report_last_judged:timestamp[{LOOKBACK}])"
-# When each build of the Blueprint last reported, by its exact sample time; the step equals the default lookback,
-# so every sample is seen.
+# The end of the latest 5-minute step in which each build of the Blueprint reported. Each step reads the range
+# since the previous one, which ignores staleness markers, so a sample that goes stale between two steps still counts.
 _BUILD_SEEN = (
-    "max by (installation, component, version) (max_over_time(timestamp("
-    + _INFO_METRIC.format(name="attribution_build_info")
-    + f")[{LOOKBACK}:5m]))"
+    "max by (installation, component, version) (max_over_time(timestamp(max by (installation, component, version)"
+    " (last_over_time(" + _INFO_METRIC.format(name="attribution_build_info") + f"[5m])))[{LOOKBACK}:5m]))"
 )
 
 

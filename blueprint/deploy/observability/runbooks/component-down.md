@@ -19,6 +19,9 @@ What the alert does not mean:
   [stalled](stalled.md) and [not-reporting](not-reporting.md).
 - A component that is not scraped at all raises
   [component-not-monitored](component-not-monitored.md), not this alert.
+  The exception is `blueprint`: component-not-monitored does not cover it,
+  so a Blueprint with no scrape target raises neither alert. Step 3 explains
+  how to monitor it instead.
 
 ## Parameters
 

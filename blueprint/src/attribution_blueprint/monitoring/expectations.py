@@ -38,6 +38,25 @@ _ALERT_LABELS = ("severity", "installation", "owner")
 # One LogQL label matcher with a double-quoted value, such as job=~"app[0-9]{2}".
 _MATCHER = r'[a-zA-Z_][a-zA-Z0-9_]*\s*(?:=~|!~|!=|=)\s*"(?:[^"\\]|\\.)*"'
 _STREAM_SELECTOR = re.compile(rf"\{{\s*{_MATCHER}(?:\s*,\s*{_MATCHER})*\s*\}}")
+# The operator and quoted value of each matcher, read left to right through a well-formed selector.
+_MATCHER_VALUE = re.compile(r'(=~|!~|!=|=)\s*"((?:[^"\\]|\\.)*)"')
+# Loki compiles regex values as RE2, which has no lookaround and no backreferences.
+_NOT_RE2 = re.compile(r"\(\?<?[=!]|\\[1-9]")
+
+
+def _regexes_compile(selector: str) -> bool:
+    """Whether every regex matcher value of a well-formed stream selector is a regex that Loki can compile."""
+    for operator, quoted in _MATCHER_VALUE.findall(selector):
+        if operator not in ("=~", "!~"):
+            continue
+        pattern = re.sub(r"\\(.)", r"\1", quoted)
+        if _NOT_RE2.search(pattern):
+            return False
+        try:
+            re.compile(pattern)
+        except re.error:
+            return False
+    return True
 
 
 class ExpectationsError(BlueprintComponentError):
@@ -365,6 +384,8 @@ class _Parser:
         if not isinstance(selector, str) or not _STREAM_SELECTOR.fullmatch(selector.strip()):
             self.problems.append(f'{where}.selector must be one LogQL stream selector, such as {{job="syslog"}}')
             selector = "{}"
+        elif not _regexes_compile(selector):
+            self.problems.append(f"{where}.selector has a regex matcher value that Loki cannot compile")
         host = value.get("host_label", "host_name")
         if not isinstance(host, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", host) or host in _ALERT_LABELS:
             self.problems.append(f"{where}.host_label must be a label name other than {', '.join(_ALERT_LABELS)}")

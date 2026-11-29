@@ -31,7 +31,11 @@ class ProbeResult:
 
 
 def probe_service(service_url: str, session: requests.Session | None = None) -> ProbeResult:
-    """Return whether the Service at ``service_url`` is ready, within ``PROBE_TIMEOUT_SECONDS`` for both requests.
+    """Return whether the Service at ``service_url`` is ready.
+
+    ``/readyz`` gets a socket timeout of ``PROBE_TIMEOUT_SECONDS``, and the ``/v2/healthz`` fallback gets only what is
+    left of it. Requests applies each timeout to every connect and read wait, not to the whole response, so a Service
+    that keeps sending slowly can hold the probe longer than ``PROBE_TIMEOUT_SECONDS``.
 
     Args:
         service_url: Base URL of the Service, as the attribution connector uses it.

@@ -42,6 +42,8 @@ class Panel:
     unit: str | None = None
     instant: bool = False
     description: str = ""
+    # The table's queries describe the same checks, so each check's results share one row.
+    join_rows: bool = False
 
 
 @dataclass
@@ -100,7 +102,7 @@ def _panel_json(number: int, panel: Panel, x: int, y: int) -> dict[str, Any]:
         targets.append(target)
     defaults: dict[str, Any] = {} if panel.unit is None else {"unit": panel.unit}
     # A table shows one query's result at a time unless the results are merged into one.
-    merged = {"transformations": [{"id": "merge", "options": {}}]} if panel.kind == "table" and len(targets) > 1 else {}
+    merged = {"transformations": _merge(panel.join_rows)} if panel.kind == "table" and len(targets) > 1 else {}
     return {
         "id": number,
         "type": panel.kind,
@@ -113,6 +115,14 @@ def _panel_json(number: int, panel: Panel, x: int, y: int) -> dict[str, Any]:
         "options": {},
         **merged,
     }
+
+
+def _merge(join_rows: bool) -> list[dict[str, Any]]:
+    """Merge a table's query results; rows join only where every shared field is equal, metric name included."""
+    merge = {"id": "merge", "options": {}}
+    if not join_rows:
+        return [merge]
+    return [{"id": "filterFieldsByName", "options": {"exclude": {"names": ["__name__"]}}}, merge]
 
 
 _VARIABLES: list[dict[str, Any]] = [
@@ -343,6 +353,7 @@ def _processing() -> Dashboard:
                     (f"attribution:current_stage{{{_CHECK}}}", "{{installation}} {{config}} {{stage}}"),
                 ],
                 instant=True,
+                join_rows=True,
                 description="A pass runs from its start until it finishes. Its stage counts are the work waiting"
                 " in each stage; a pass hung in discovery shows 1 in discover.",
             ),
@@ -575,6 +586,7 @@ def _installation() -> Dashboard:
                 ],
                 width=8,
                 instant=True,
+                join_rows=True,
                 description="While a check is unknown, its row also says why, the state it had before, and"
                 " whether its last report is already past the deadline, with the seconds since that report.",
             ),
@@ -594,6 +606,7 @@ def _installation() -> Dashboard:
                 ],
                 width=8,
                 instant=True,
+                join_rows=True,
             ),
             Panel(
                 "Timeline: progress, reporting and alerts",

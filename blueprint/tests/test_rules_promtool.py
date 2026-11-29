@@ -366,7 +366,14 @@ def test_a_healthy_check_stays_current_through_an_outage_and_after_it(tmp_path, 
     )
 
 
-def test_a_blueprint_moved_off_its_target_version_mismatches_and_one_that_runs_rarely_does_not(tmp_path, rules):
+@pytest.mark.parametrize(
+    "newer",
+    ["_x60 1x5", "_x61 1 stale"],
+    ids=["reports-across-steps", "goes-stale-between-steps"],
+)
+def test_a_blueprint_moved_off_its_target_version_mismatches_and_one_that_runs_rarely_does_not(tmp_path, rules, newer):
+    """The newer version wins even when its only sample goes stale before the next 5-minute step."""
+
     def build(version: str, values: str) -> dict[str, str]:
         return _series(
             "attribution_build_info",
@@ -393,7 +400,7 @@ def test_a_blueprint_moved_off_its_target_version_mismatches_and_one_that_runs_r
     _run(
         tmp_path,
         rules,
-        [build("0.2.0", "1x10 _x30 1x5"), build("0.3.0", "_x60 1x5"), _fresh_events()],
+        [build("0.2.0", "1x10 _x30 1x5"), build("0.3.0", newer), _fresh_events()],
         [
             {"eval_time": "50m", "alertname": "AttributionVersionMismatch", "exp_alerts": []},
             {"eval_time": "90m", "alertname": "AttributionVersionMismatch", "exp_alerts": [mismatch]},

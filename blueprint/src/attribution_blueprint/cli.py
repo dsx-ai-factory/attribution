@@ -486,12 +486,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
+        telemetry.check_export_settings(os.environ)
         export = telemetry.enable_metrics_from_env(os.environ)
     except (ValueError, RuntimeError) as e:
         parser.error(str(e))
     try:
         traces = telemetry.enable_traces_from_env(os.environ)
-    except (ValueError, RuntimeError) as e:
+    except (ValueError, RuntimeError) as e:  # settings are checked above; this covers a failure to start
         export.shutdown()
         parser.error(str(e))
     previous = signal.signal(signal.SIGTERM, _terminate)

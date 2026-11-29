@@ -744,10 +744,10 @@ def validate_record(record: object) -> list[str]:
     """
     if not isinstance(record, dict):
         return ["record must be a JSON object"]
-    kind = record.get("kind")
+    kind = _text(record.get("kind"))
     if not _is_one_of(kind, STATUSES_BY_KIND):
         return [_KIND_PROBLEM]
-    return _RecordValidator(record, kind).check()
+    return _RecordValidator(record, cast(str, kind)).check()
 
 
 class _RecordValidator:
@@ -776,7 +776,7 @@ class _RecordValidator:
         record, kind = self._record, self._kind
         allowed = _ALLOWED_BY_KIND[kind]
         self._problems += [
-            f"field {_shown(key)} is not allowed for {kind} records" for key in record if key not in allowed
+            f"field {_shown(key)} is not allowed for {kind} records" for key in record if not _is_one_of(key, allowed)
         ]
         for key in self._required_fields():
             if key not in record:
@@ -845,10 +845,11 @@ class _RecordValidator:
     def _required_fields(self) -> list[str]:
         record, kind = self._record, self._kind
         required = [*_REQUIRED, *_REQUIRED_BY_KIND[kind]]
+        probe = _text(record.get("source")) == _PROBE_SOURCE
         if kind == _DELIVERY_KIND:
             # A Blueprint delivery belongs to a pass; a monitoring read-back names the attempt it checked.
-            required += ["pass_id", "seq"] if record.get("source") != _PROBE_SOURCE else ["execution"]
-        if kind in _PASS_SUMMARY_KINDS and "execution" not in record and record.get("source") != _PROBE_SOURCE:
+            required += ["pass_id", "seq"] if not probe else ["execution"]
+        if kind in _PASS_SUMMARY_KINDS and "execution" not in record and not probe:
             required.append("counts")  # a pass summary for one connector or output
         return required
 
@@ -896,10 +897,10 @@ class _RecordValidator:
             self._problems.append(f"{where} must be an object with at most {_MAX_COUNTS} entries")
             return
         for key, value in counts.items():
-            # A name is compared with each stage rather than hashed, so a stage_ms that is a mapping but not a dict,
-            # with a name that cannot be hashed, is reported as not plain JSON instead of raising.
-            valid_key = isinstance(key, str) and (
-                key in _STAGE_VALUES if key_pattern is None else key_pattern.fullmatch(key)
+            valid_key = (
+                _is_one_of(key, _STAGE_VALUES)
+                if key_pattern is None
+                else isinstance(key, str) and key_pattern.fullmatch(key) is not None
             )
             if not valid_key:
                 self._problems.append(f"{where} has an invalid name {_shown(key)}")
@@ -955,17 +956,18 @@ def _looks_like_a_credential(text: str) -> bool:
 
 
 def _is_one_of(value: object, choices: Collection[str]) -> bool:
-    """Return True if ``value`` is a string in ``choices``.
+    """Return True if ``value`` is a string whose text is in ``choices``.
 
-    A str subclass that cannot be hashed is in none, so validation reports it
-    as a problem instead of raising TypeError.
+    The text is compared, not the value, so a str subclass with its own hash or equality is checked as the plain
+    string that JSON stores for it.
     """
-    if not isinstance(value, str):
-        return False
-    try:
-        return value in choices
-    except TypeError:
-        return False
+    text = _text(value)
+    return text is not None and text in choices
+
+
+def _text(value: object) -> str | None:
+    """Return the text of a string as a plain ``str``, or None for any other value."""
+    return str.__str__(value) if isinstance(value, str) else None
 
 
 def _normalize(text: str) -> str:

@@ -229,6 +229,16 @@
       "options": {},
       "transformations": [
         {
+          "id": "filterFieldsByName",
+          "options": {
+            "exclude": {
+              "names": [
+                "__name__"
+              ]
+            }
+          }
+        },
+        {
           "id": "merge",
           "options": {}
         }
@@ -301,6 +311,16 @@
       },
       "options": {},
       "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "exclude": {
+              "names": [
+                "__name__"
+              ]
+            }
+          }
+        },
         {
           "id": "merge",
           "options": {}

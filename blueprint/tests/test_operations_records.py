@@ -315,8 +315,8 @@ def test_a_problem_names_an_enum_member_by_its_value():
     assert raised.value.problems == ["source must be one of ['report'] for evidence records"]
 
 
-# A str subclass may define its own equality. Validation compares a record's values only with plain strings, so it
-# gives such a value the result of that equality against the documented values, as before the value sets were enums.
+# A str subclass may define its own hash or equality. JSON stores only its text, so validation compares the text of
+# each value and name with the documented values, and a record means the same before and after a JSON round trip.
 
 
 class OwnEquality(str):
@@ -357,46 +357,49 @@ class CaseInsensitive(str):
 
 
 @pytest.mark.parametrize(
+    "record",
+    [
+        pytest.param(_evidence(kind=OwnEquality("evidence")), id="kind"),
+        pytest.param(_evidence(component=OwnEquality("blueprint")), id="component"),
+        pytest.param(_evidence(source=OwnEquality("report")), id="source"),
+        pytest.param(_pass_started(kind="pass_finished", status="succeeded", stage=OwnEquality("collect")), id="stage"),
+        pytest.param(
+            _pass_started(kind="pass_finished", status="succeeded", stage_ms={OwnEquality("collect"): 5}),
+            id="stage-ms-name",
+        ),
+        pytest.param(_evidence(status="collection_failed", reason=_reason(OwnEquality("timeout"))), id="reason-code"),
+        pytest.param(
+            _evidence(status="collection_failed", reason=_reason(operation=OwnEquality("collect"))), id="operation"
+        ),
+        pytest.param(_evidence(**{OwnEquality("counts"): {"jobs": 1}}), id="field-name"),
+    ],
+)
+def test_a_value_that_equals_only_itself_is_checked_by_its_text(record):
+    assert validate_record(record) == []
+    assert validate_record(json.loads(json.dumps(record))) == []
+
+
+@pytest.mark.parametrize(
     ("record", "problems"),
     [
-        pytest.param(_evidence(kind=OwnEquality("evidence")), [UNKNOWN_KIND_PROBLEM], id="kind"),
         pytest.param(
-            _evidence(component=OwnEquality("blueprint")),
+            _pass_started(kind=CaseInsensitive("PASS_FINISHED"), status="succeeded"), [UNKNOWN_KIND_PROBLEM], id="kind"
+        ),
+        pytest.param(
+            _evidence(component=CaseInsensitive("BLUEPRINT")),
             ["component must be one of ['attribution_service', 'blueprint', 'kubernetes_daemon']"],
             id="component",
         ),
         pytest.param(
-            _evidence(source=OwnEquality("report")),
-            ["source must be one of ['report'] for evidence records"],
-            id="source",
-        ),
-        pytest.param(
-            _pass_started(kind="pass_finished", status="succeeded", stage=OwnEquality("collect")),
-            ["stage must be one of ['attribute', 'collect', 'discover', 'output']"],
-            id="stage",
-        ),
-        pytest.param(
-            _pass_started(kind="pass_finished", status="succeeded", stage_ms={OwnEquality("collect"): 5}),
-            ["stage_ms has an invalid name 'collect'"],
-            id="stage-ms-name",
-        ),
-        pytest.param(
-            _evidence(status="collection_failed", reason=_reason(OwnEquality("timeout"))),
+            _evidence(status="collection_failed", reason=_reason(CaseInsensitive("TIMEOUT"))),
             ["reason.code must be one of the documented reason codes"],
             id="reason-code",
         ),
-        pytest.param(
-            _evidence(status="collection_failed", reason=_reason(operation=OwnEquality("collect"))),
-            [
-                "reason.details.operation must be one of ['attribute', 'close', 'collect', 'discover', 'flush', "
-                "'ingest', 'probe', 'read_back', 'report', 'write']"
-            ],
-            id="operation",
-        ),
     ],
 )
-def test_a_value_that_equals_only_itself_is_not_a_documented_value(record, problems):
+def test_a_value_that_equals_a_documented_value_only_by_its_own_equality_is_rejected(record, problems):
     assert validate_record(record) == problems
+    assert validate_record(json.loads(json.dumps(record))) == problems
 
 
 def test_a_delivery_whose_kind_equals_only_a_plain_string_still_belongs_to_a_pass():
@@ -416,22 +419,17 @@ def test_a_read_back_whose_source_equals_only_a_plain_string_still_names_its_att
     assert validate_record(read_back) == ["field 'execution' is required for delivery records"]
 
 
-def test_a_kind_that_equals_evidence_in_any_case_is_checked_as_a_pass_summary():
-    summary = _evidence(kind=CaseInsensitive("EVIDENCE"))
-    del summary["execution"]
+def test_safe_reason_checks_a_code_and_an_operation_by_their_text():
+    reason = safe_reason(OwnEquality("timeout"), operation=OwnEquality("collect"))
 
-    assert validate_record(summary) == ["field 'counts' is required for EVIDENCE records"]
-
-
-def test_safe_reason_rejects_a_code_that_equals_only_itself():
+    assert json.loads(json.dumps(reason)) == {
+        "code": "timeout",
+        "details": {"operation": "collect"},
+    }
     with pytest.raises(InvalidRecordError) as raised:
-        safe_reason(OwnEquality("timeout"))
+        safe_reason(CaseInsensitive("TIMEOUT"))
 
     assert raised.value.problems == ["reason.code must be one of the documented reason codes"]
-
-
-def test_safe_reason_leaves_out_an_operation_that_equals_only_itself():
-    assert safe_reason("timeout", operation=OwnEquality("collect")) == {"code": "timeout"}
 
 
 # Building records
@@ -1504,75 +1502,59 @@ class PairMapping(Mapping):
 
 
 @pytest.mark.parametrize(
-    ("overrides", "problems"),
+    "overrides",
     [
-        pytest.param({"kind": UnhashableName("evidence")}, [UNKNOWN_KIND_PROBLEM], id="kind"),
-        pytest.param({"status": UnhashableName("ok")}, [EVIDENCE_STATUS_PROBLEM], id="status"),
+        pytest.param({"kind": UnhashableName("evidence")}, id="kind"),
+        pytest.param({"status": UnhashableName("ok")}, id="status"),
+        pytest.param({"component": UnhashableName("blueprint")}, id="component"),
+        pytest.param({"reason": {"code": UnhashableName("timeout")}}, id="reason-code"),
         pytest.param(
-            {"component": UnhashableName("blueprint")},
-            ["component must be one of ['attribution_service', 'blueprint', 'kubernetes_daemon']"],
-            id="component",
-        ),
-        pytest.param(
-            {"reason": {"code": UnhashableName("timeout")}},
-            ["reason.code must be one of the documented reason codes"],
-            id="reason-code",
-        ),
-        pytest.param(
-            {"reason": {"code": "timeout", "details": {"operation": UnhashableName("collect")}}},
-            [
-                "reason.details.operation must be one of ['attribute', 'close', 'collect', 'discover', 'flush', "
-                "'ingest', 'probe', 'read_back', 'report', 'write']"
-            ],
-            id="operation-detail",
-        ),
-        pytest.param(
-            {"execution": PairMapping((UnhashableName("context_id"), "4242"))},
-            ["execution.'context_id' is not allowed", "execution is not a JSON value"],
-            id="execution-field-name",
-        ),
-        pytest.param(
-            {"reason": PairMapping((UnhashableName("code"), "timeout"))},
-            ["reason.'code' is not allowed", "reason is not a JSON value"],
-            id="reason-field-name",
-        ),
-        pytest.param(
-            {"reason": {"code": "timeout", "details": PairMapping((UnhashableName("operation"), "collect"))}},
-            ["reason.details.'operation' is not allowed", "reason.details is not a JSON value"],
-            id="detail-name",
+            {"reason": {"code": "timeout", "details": {"operation": UnhashableName("collect")}}}, id="operation-detail"
         ),
     ],
 )
-def test_a_value_or_name_that_cannot_be_hashed_is_a_problem_rather_than_an_error(overrides, problems):
-    assert validate_record(_evidence(**overrides)) == problems
+def test_a_value_that_cannot_be_hashed_is_checked_by_its_text_rather_than_raising(overrides):
+    assert validate_record(_evidence(**overrides)) == []
 
 
 @pytest.mark.parametrize(
-    ("overrides", "problems"),
+    ("record", "problems"),
     [
         pytest.param(
-            {
-                "window": PairMapping(
-                    (UnhashableName("start"), "2026-11-10T08:00:00.000Z"), (UnhashableName("end"), "x")
-                )
-            },
+            _evidence(execution=PairMapping((UnhashableName("context_id"), "4242"))),
+            ["execution is not a JSON value"],
+            id="execution-field-name",
+        ),
+        pytest.param(
+            _evidence(reason=PairMapping((UnhashableName("code"), "timeout"))),
+            ["reason is not a JSON value"],
+            id="reason-field-name",
+        ),
+        pytest.param(
+            _evidence(reason={"code": "timeout", "details": PairMapping((UnhashableName("operation"), "collect"))}),
+            ["reason.details is not a JSON value"],
+            id="detail-name",
+        ),
+        pytest.param(
+            _pass_started(
+                window=PairMapping((UnhashableName("start"), "2026-11-10T08:00:00.000Z"), (UnhashableName("end"), "x"))
+            ),
             ["window.start and window.end must be YYYY-MM-DDTHH:MM:SS.mmmZ timestamps", "window is not a JSON value"],
             id="window-field-name",
         ),
         pytest.param(
-            {"selectors": PairMapping((UnhashableName("ids"), ["4242"]))},
-            ["selectors.'ids' is not allowed", "selectors is not a JSON value"],
+            _pass_started(selectors=PairMapping((UnhashableName("ids"), ["4242"]))),
+            ["selectors is not a JSON value"],
             id="selectors-field-name",
         ),
     ],
 )
-def test_a_scope_field_name_that_cannot_be_hashed_is_a_problem_rather_than_an_error(overrides, problems):
-    assert validate_record(_pass_started(**overrides)) == problems
+def test_a_field_name_that_cannot_be_hashed_is_checked_by_its_text_rather_than_raising(record, problems):
+    assert validate_record(record) == problems
 
 
-def test_safe_reason_rejects_a_code_that_cannot_be_hashed():
-    with pytest.raises(InvalidRecordError):
-        safe_reason(UnhashableName("timeout"))
+def test_safe_reason_accepts_a_code_that_cannot_be_hashed_by_its_text():
+    assert safe_reason(UnhashableName("timeout")) == {"code": "timeout"}
 
 
 @pytest.mark.parametrize(
@@ -1806,6 +1788,14 @@ def test_redact_text_keeps_ordinary_messages(text):
             "client-key-data: " + "LS0tLS1CRUdJTi" + "BSU0EgUFJJVkFURSBLRVktLS0tLQ==",
             "client-key-data: ***",
             id="base64-private-key",
+        ),
+        pytest.param(
+            "key sk-" + "0123456789abcdef" * 2 + " denied", "key *** denied", id="sk-key-of-32-lowercase-hex-digits"
+        ),
+        pytest.param(
+            "key sk-or-v1-" + "0123456789abcdef" * 4 + " denied",
+            "key *** denied",
+            id="sk-key-of-64-lowercase-hex-digits",
         ),
     ],
 )

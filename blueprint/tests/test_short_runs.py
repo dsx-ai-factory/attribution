@@ -6,10 +6,12 @@
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import textwrap
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -135,11 +137,14 @@ def test_the_receiver_url_is_logged_without_its_credentials():
     assert telemetry._without_credentials("http://collector:4318/v1/traces") == "http://collector:4318/v1/traces"
 
 
-def test_the_trace_shutdown_gives_up_when_the_time_is_up(monkeypatch):
+@pytest.mark.parametrize("blocked", ["force_flush", "shutdown"])
+def test_the_trace_shutdown_gives_up_when_the_time_is_up(monkeypatch, blocked):
     release = threading.Event()
 
     class Provider:
         def force_flush(self, timeout_millis):
+            if blocked == "force_flush":
+                release.wait(10)  # an export on the calling thread that ignores the timeout
             return False
 
         def shutdown(self):
@@ -156,14 +161,77 @@ def test_the_trace_shutdown_gives_up_when_the_time_is_up(monkeypatch):
     assert [m.strip() for m in messages] == ["final traces were not all exported within 100 ms"]
 
 
-def test_metrics_stop_when_the_trace_settings_are_malformed(monkeypatch):
-    stopped = []
-    export = SimpleNamespace(shutdown=lambda: stopped.append(True))
-    monkeypatch.setattr(telemetry, "enable_metrics_from_env", lambda environ: export)
+def test_a_blocked_trace_receiver_does_not_hold_up_interpreter_exit(tmp_path):
+    accepted = []
+    server = socket.create_server(("127.0.0.1", 0))  # accepts connections and never answers
+    threading.Thread(target=lambda: accepted.append(server.accept()), daemon=True).start()
+    script = (
+        """
+        from opentelemetry import trace
+        from attribution_blueprint import telemetry
+        telemetry.EXIT_FLUSH_MILLIS = 1000
+        traces = telemetry.enable_traces_from_env({telemetry.TRACES_ENDPOINT_VARIABLE: %r})
+        trace.get_tracer("test").start_span("pass").end()
+        traces.shutdown()
+    """
+        % f"http://127.0.0.1:{server.getsockname()[1]}"
+    )
+    process = _cli(script, {"OTEL_EXPORTER_OTLP_TRACES_TIMEOUT": "60"}, cwd=tmp_path)
+    started = time.monotonic()
+    try:
+        _out, err = process.communicate(timeout=30)
+    finally:
+        process.kill()
+        server.close()
+    assert time.monotonic() - started < 15, err
+    assert accepted, err  # the export was in flight when the process exited
+    assert "final traces were not all exported within 1000 ms" in err
+
+
+def test_metrics_do_not_start_when_the_trace_settings_are_malformed(monkeypatch):
+    started = []
+    monkeypatch.setattr(telemetry, "enable_metrics_from_env", started.append)
     monkeypatch.setenv(telemetry.TRACES_ENDPOINT_VARIABLE, "collector:4318")
     with pytest.raises(SystemExit) as exit_info:
         cli.main([])
+    assert (exit_info.value.code, started) == (2, [])
+
+
+def test_metrics_stop_when_traces_cannot_start(monkeypatch):
+    stopped = []
+    export = SimpleNamespace(shutdown=lambda: stopped.append(True))
+    monkeypatch.setattr(telemetry, "enable_metrics_from_env", lambda environ: export)
+
+    def missing_extra(environ):
+        raise RuntimeError("the metrics extra is not installed")
+
+    monkeypatch.setattr(telemetry, "enable_traces_from_env", missing_extra)
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main([])
     assert (exit_info.value.code, stopped) == (2, [True])
+
+
+@pytest.mark.parametrize(
+    "environ",
+    [
+        {"ATTRIBUTION_METRICS_ADDR": "collector"},
+        {telemetry.OTLP_ENDPOINT_VARIABLE: "collector:4318"},
+        {telemetry.TRACES_ENDPOINT_VARIABLE: "https://collector:bad"},
+    ],
+)
+def test_each_malformed_export_setting_is_rejected_before_any_export_starts(environ):
+    with pytest.raises(ValueError, match=next(iter(environ))):
+        telemetry.check_export_settings(environ)
+
+
+def test_well_formed_export_settings_pass_the_check():
+    telemetry.check_export_settings(
+        {
+            "ATTRIBUTION_METRICS_ADDR": "127.0.0.1:9464",
+            telemetry.OTLP_ENDPOINT_VARIABLE: "http://collector:4318",
+            telemetry.TRACES_ENDPOINT_VARIABLE: "http://collector:4318",
+        }
+    )
 
 
 def test_a_malformed_receiver_url_stops_the_cli_with_exit_2(tmp_path):

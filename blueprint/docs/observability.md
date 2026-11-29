@@ -142,6 +142,12 @@ reported at once, and an invalid file exits with code 1. A repeated key, a
 check listed twice for the same path, and a Kafka consumer group used by two
 installations are errors.
 
+The Kafka consumer metrics have no installation label, so the Kafka alerts
+select an installation's series by its consumer group alone. Use a consumer
+group that no other installation reporting to the same Prometheus uses, and
+list every installation that reports to that Prometheus in one expectations
+file so that the check can find a repeated group.
+
 | Tier | Window | Interval | Failing checks before an alert |
 | --- | --- | --- | --- |
 | `M5` | 30 minutes | 1 minute | 3 |
@@ -174,7 +180,8 @@ installation pages for more than three different problems in 24 hours. With
 host that writes more log lines a minute than the limit, counting in Loki so
 that Blueprint adds no series per host. Its `host_label` cannot be
 `installation`, `owner` or `severity`, which the alert sets itself, and its
-`selector` must be one LogQL stream selector. `attribution.evidence.settle` shows
+`selector` must be one LogQL stream selector whose regex values Loki can
+compile, without lookaround or backreferences. `attribution.evidence.settle` shows
 how long after a job's end its evidence was collected from each source, and
 whether it was complete, worth collecting again later (`retryable`), or
 `incomplete`.

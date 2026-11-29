@@ -554,7 +554,10 @@ of different passes with the same capped time have no defined order:
 `record_id` is random, so it picks one of them consistently, but not
 necessarily the newer one. While a producer's clock is at most five minutes
 ahead of the clock that sets `collected_at`, a record from it that arrives
-late or is resent never replaces a newer record from the same clock. A clock further
+late or is resent never replaces a newer record from the same clock that has a
+later capped time. With an equal capped time, a late record of the same pass
+still never replaces a newer one, because `seq` orders them, but a late record
+of another pass can, because `record_id` picks between them. A clock further
 ahead cannot pin a check's state, because its records are ranked by when they
 were received, and health shows `unknown` while the latest record's time is
 more than five minutes in the future.

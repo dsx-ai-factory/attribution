@@ -71,11 +71,12 @@ def test_the_example_is_valid_and_renders():
 def _uncatalogued(expr: str) -> set[str]:
     """Return the Blueprint metric names an expression reads that the catalog lacks.
 
-    Names in ``__name__`` matchers count too: an optional suffix group such as ``(_ratio)?`` is an exporter's
-    variant and is dropped, and each branch of one alternative group such as ``(errors|commit_errors)`` must exist.
+    Names in positive ``__name__`` matchers (``=`` or ``=~``, with or without spaces) count too: an optional
+    suffix group such as ``(_ratio)?`` is an exporter's variant and is dropped, and each branch of one alternative
+    group such as ``(errors|commit_errors)`` must exist.
     """
     used = set(re.findall(r"\battribution_[a-z_]+\b", re.sub(r'"[^"]*"', '""', expr)))
-    for pattern in re.findall(r'__name__=~"(attribution_[^"]*)"', expr):
+    for pattern in re.findall(r'__name__\s*=~?\s*"(attribution_[^"]*)"', expr):
         pattern = re.sub(r"\([^()]*\)\?", "", pattern)
         group = re.search(r"\(([^()]*)\)", pattern)
         branches = group.group(1).split("|") if group else [""]
@@ -96,9 +97,21 @@ def test_every_metric_the_rules_read_is_in_the_catalog():
             'increase({__name__=~"attribution_kafka_consumer_(errors|comit_errors)_total"}[5m])',
             {"attribution_kafka_consumer_comit_errors_total"},
         ),
+        ('last_over_time({__name__="attribution_buld_info"}[7d])', {"attribution_buld_info"}),
+        ('last_over_time({__name__ =~ "attribution_buld_info(_ratio)?"}[7d])', {"attribution_buld_info"}),
+        ('last_over_time({__name__ = "attribution_buld_info"}[7d])', {"attribution_buld_info"}),
         ('last_over_time({__name__=~"attribution_build_info(_ratio)?"}[7d])', set()),
+        ('last_over_time({__name__ = "attribution_build_info"}[7d])', set()),
     ],
-    ids=["misspelled-name-matcher", "misspelled-branch", "catalogued"],
+    ids=[
+        "misspelled-name-matcher",
+        "misspelled-branch",
+        "misspelled-equality-matcher",
+        "misspelled-matcher-with-spaces",
+        "misspelled-equality-matcher-with-spaces",
+        "catalogued",
+        "catalogued-equality-matcher-with-spaces",
+    ],
 )
 def test_metric_names_inside_name_matchers_are_checked_against_the_catalog(expr, missing):
     assert _uncatalogued(expr) == missing
@@ -489,8 +502,22 @@ def test_alert_levels_and_log_flood_settings_are_checked(entry, message):
         ("{job=}", False),
         ('{job="a"} |= "x"', False),
         ('{job="a"', False),
+        ('{job=~"["}', False),
+        ('{job!~"(?=a)"}', False),
+        ('{job=~"\\\\d+"}', True),
+        ('{job="["}', True),
     ],
-    ids=["quantifier", "two-matchers", "no-value", "line-filter", "unclosed"],
+    ids=[
+        "quantifier",
+        "two-matchers",
+        "no-value",
+        "line-filter",
+        "unclosed",
+        "malformed-regex",
+        "lookahead",
+        "escaped-class",
+        "bracket-in-equality",
+    ],
 )
 def test_a_log_flood_selector_must_be_one_logql_stream_selector(selector, valid):
     document = {

@@ -156,6 +156,23 @@ def enable_prometheus_endpoint_from_env(environ: Mapping[str, str]) -> None:
     enable_prometheus_endpoint(*_parse_address(address))
 
 
+def check_export_settings(environ: Mapping[str, str]) -> None:
+    """Check every metrics and traces export setting, so a malformed one stops the CLI before any export starts.
+
+    Args:
+        environ: Environment variables for this process.
+
+    Raises:
+        ValueError: A setting is malformed.
+    """
+    if address := environ.get("ATTRIBUTION_METRICS_ADDR"):
+        _parse_address(address)
+    if endpoint := environ.get(OTLP_ENDPOINT_VARIABLE):
+        _metrics_url(endpoint)
+    if endpoint := environ.get(TRACES_ENDPOINT_VARIABLE):
+        _signal_url(endpoint, "traces", TRACES_ENDPOINT_VARIABLE)
+
+
 class MetricsExport:
     """The metric export this process started; ``shutdown`` pushes the final values before the process exits."""
 
@@ -221,30 +238,36 @@ class TracesExport:
     def shutdown(self) -> None:
         """Send remaining spans and stop, within ``EXIT_FLUSH_MILLIS`` in all; a failure is logged, never raised.
 
-        Some supported SDK versions wait for the export worker without a time limit, so the provider stops on a
-        daemon thread that the process leaves behind when the time is up.
+        Supported SDK versions can block past the time limit: some export on the calling thread when flushing, and
+        some wait for the export worker without a limit when stopping. Both steps therefore run on a daemon thread
+        that the process leaves behind when the time is up. The provider is created without the SDK's own exit
+        handler, which would wait for that worker again, without a limit, when the interpreter exits.
         """
         if self._provider is None:
             return
         provider, self._provider = self._provider, None
-        deadline = time.monotonic() + EXIT_FLUSH_MILLIS / 1000
+        outcome: list[str] = []
+        stopping = threading.Thread(target=self._stop, args=(provider, outcome), name="traces-shutdown", daemon=True)
+        stopping.start()
+        stopping.join(EXIT_FLUSH_MILLIS / 1000)
+        problem = outcome[0] if outcome else self._timed_out()
+        if problem:
+            logger.warning(problem)
+
+    @classmethod
+    def _stop(cls, provider: Any, outcome: list[str]) -> None:
+        """Flush and stop ``provider``, then append the problem to report, or an empty string when there is none."""
         try:
             flushed = provider.force_flush(timeout_millis=EXIT_FLUSH_MILLIS)
-        except Exception as error:
-            logger.warning(f"final traces were not exported: {type(error).__name__}")
-            return
-        stopping = threading.Thread(target=self._stop, args=(provider,), name="traces-shutdown", daemon=True)
-        stopping.start()
-        stopping.join(max(deadline - time.monotonic(), 0))
-        if not flushed or stopping.is_alive():
-            logger.warning(f"final traces were not all exported within {EXIT_FLUSH_MILLIS} ms")
-
-    @staticmethod
-    def _stop(provider: Any) -> None:
-        try:
             provider.shutdown()
         except Exception as error:
-            logger.warning(f"final traces were not exported: {type(error).__name__}")
+            outcome.append(f"final traces were not exported: {type(error).__name__}")
+            return
+        outcome.append("" if flushed else cls._timed_out())
+
+    @staticmethod
+    def _timed_out() -> str:
+        return f"final traces were not all exported within {EXIT_FLUSH_MILLIS} ms"
 
 
 def enable_traces_from_env(environ: Mapping[str, str]) -> TracesExport:
@@ -269,7 +292,8 @@ def enable_traces_from_env(environ: Mapping[str, str]) -> TracesExport:
     except ImportError as error:
         raise RuntimeError(_MISSING_EXTRA) from error
     resource = Resource.create({"service.name": "attribution-blueprint", "service.version": installed_version()})
-    provider = TracerProvider(resource=resource)
+    # This shutdown is bounded; the SDK's exit handler would wait for a blocked export worker without a limit.
+    provider = TracerProvider(resource=resource, shutdown_on_exit=False)
     provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=url)))
     trace.set_tracer_provider(provider)
     logger.info("Sending traces to {}", _without_credentials(url))

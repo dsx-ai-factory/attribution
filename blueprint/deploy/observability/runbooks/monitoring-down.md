@@ -44,21 +44,29 @@ What the alert does not mean:
 
 ## Steps
 
-1. Check which program is down:
+1. Check which program fails its scrape:
 
    ```promql
    up{job="attribution-monitoring"}
    ```
 
 2. Read the last scrape error of the target in your Prometheus target view.
-   A connection refused error or a crashed process means the program is
-   down. A timeout, a name resolution error or a wrong address can mean that
-   only the path from Prometheus fails: query the program directly, such as
-   Loki's `/ready` endpoint, from the Prometheus host and from the collector,
-   and fix the network path or the scrape target if it answers.
+   No scrape error proves on its own that the program stopped:
+   - Connection refused: nothing accepts connections at the target's address
+     and port. The program may have stopped, listen on another address or
+     port, or a firewall may reject the connection.
+   - Timeout or name resolution error: the path from Prometheus may fail
+     while the program works.
 
-3. Check the program's process or Pods and its logs. Look for a full disk,
-   an out-of-memory kill or a configuration error at start.
+   Compare the target's address and port with the program's listen
+   configuration, then query the program directly, such as Loki's `/ready`
+   endpoint, from the Prometheus host and from the collector. If it answers
+   from both, the program works and keeps storing what the collector sends:
+   fix the scrape target or the network path from Prometheus.
+
+3. Check the program's process or Pods and its logs. If the process is not
+   running, it is down. Look for a full disk, an out-of-memory kill or a
+   configuration error at start.
 
 4. Restart the program through its normal deployment. The collector queues
    records and traces for a while; check [export-failing](export-failing.md)

@@ -65,7 +65,8 @@ rendered rule files, the dashboards and the collector configuration.
 
 Run `./up.sh` again, with the same variables, after you change the
 expectations or any of these variables. It restarts the parts whose settings
-changed and makes Prometheus reload its rules.
+changed and makes Prometheus reload its rules. The Loki ruler reads its
+changed rules within a minute.
 
 ## Replace before production
 

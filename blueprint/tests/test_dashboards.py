@@ -145,8 +145,25 @@ def test_time_since_panels_keep_the_last_value_of_short_runs(dashboard, title):
 def test_tables_with_several_queries_merge_them_into_one():
     for dashboard in dashboards().values():
         for panel in dashboard["panels"]:
-            merged = panel.get("transformations") == [{"id": "merge", "options": {}}]
+            merged = panel.get("transformations", [{}])[-1] == {"id": "merge", "options": {}}
             assert merged is (panel["type"] == "table" and len(panel["targets"]) > 1), panel["title"]
+
+
+@pytest.mark.parametrize(
+    ("dashboard", "title"),
+    [
+        ("attribution-installation.json", "Reporting state"),
+        ("attribution-installation.json", "Running pass and stage"),
+        ("attribution-processing.json", "Running passes: time running and current stage"),
+    ],
+)
+def test_tables_of_one_check_drop_the_metric_name_so_its_results_share_a_row(dashboard, title):
+    """Grafana's merge joins rows only where every shared field is equal, and each query has its own metric name."""
+    (panel,) = [p for p in dashboards()[dashboard]["panels"] if p["title"] == title]
+    assert panel["transformations"] == [
+        {"id": "filterFieldsByName", "options": {"exclude": {"names": ["__name__"]}}},
+        {"id": "merge", "options": {}},
+    ]
 
 
 @pytest.mark.parametrize(

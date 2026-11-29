@@ -3,6 +3,10 @@
 
 """Check that the reference monitoring setup is wired together and safe by default."""
 
+import os
+import shutil
+import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -57,9 +61,74 @@ def test_the_collector_runs_in_utc_so_collected_at_is_utc():
 def test_rule_files_mounted_are_those_the_renderer_writes():
     prometheus = _load("prometheus.yml")
     assert prometheus["rule_files"] == [f"/etc/prometheus/rules/{monitoring_cli.PROMETHEUS_RULES}"]
-    loki_volumes = _load("docker-compose.yaml")["services"]["loki"]["volumes"]
-    assert any(v.startswith(f"./rules/{monitoring_cli.LOKI_RULES}:") for v in loki_volumes)
-    assert "monitoring" in (REFERENCE / "up.sh").read_text()
+    # Loki gets the directory, not the file: a mounted file would keep the version Loki started with.
+    ruler = _load("loki.yaml")["ruler"]["storage"]["local"]["directory"]
+    assert f"./rules/loki:{ruler}:ro" in _load("docker-compose.yaml")["services"]["loki"]["volumes"]
+    up = (REFERENCE / "up.sh").read_text()
+    assert "monitoring" in up and f"mv -f rules/{monitoring_cli.LOKI_RULES} rules/loki/fake/" in up
+
+
+_FAKE_DOCKER = """#!/usr/bin/env bash
+echo "$*" >>"$DOCKER_LOG"
+case "$*" in
+"compose ps -q --status running prometheus")
+	if [ "$(grep -c '^compose ps' "$DOCKER_LOG")" = 1 ]; then echo "$BEFORE"; else echo "$AFTER"; fi ;;
+"compose up -d") echo "GRAFANA_UID=$GRAFANA_UID" >>"$DOCKER_LOG" ;;
+esac
+"""
+_FAKE_RENDERER = """#!/usr/bin/env bash
+mkdir -p "$3" && echo 'groups: []' >"$3/attribution-prometheus-rules.yaml" && echo 'groups: []' >"$3/attribution-loki-rules.yaml"
+"""
+
+
+# up.sh refuses a password file that root owns, which every file a root user creates is.
+_NOT_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="up.sh refuses to run Grafana as root")
+
+
+def _run_up(tmp_path: Path, before: str, after: str) -> list[str]:
+    """Run up.sh with stand-ins for Docker and the renderer; return the Docker commands it ran."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, text in (("docker", _FAKE_DOCKER), ("nvidia-attribution-monitoring", _FAKE_RENDERER)):
+        (bin_dir / name).write_text(text)
+        (bin_dir / name).chmod(0o755)
+    shutil.copy(REFERENCE / "up.sh", tmp_path / "up.sh")
+    log = tmp_path / "docker.log"
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "DOCKER_LOG": str(log)}
+    env.update(BEFORE=before, AFTER=after)
+    env.pop("GRAFANA_ADMIN_PASSWORD_FILE", None)
+    result = subprocess.run(
+        ["bash", str(tmp_path / "up.sh"), "expectations.yaml"], env=env, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    return log.read_text().splitlines()
+
+
+@_NOT_ROOT
+@pytest.mark.parametrize(
+    ("before", "after", "signalled"),
+    [("", "new", False), ("same", "same", True), ("old", "new", False)],
+    ids=["created", "kept-running", "recreated"],
+)
+def test_up_reloads_only_a_prometheus_that_kept_running(tmp_path, before, after, signalled):
+    """A created or recreated Prometheus reads the rules at start; a signal could arrive before it handles one."""
+    commands = _run_up(tmp_path, before, after)
+    assert ("compose kill -s SIGHUP prometheus" in commands) is signalled
+
+
+@_NOT_ROOT
+def test_up_moves_the_loki_rules_into_their_directory_and_keeps_the_password_private(tmp_path):
+    commands = _run_up(tmp_path, "", "new")
+    assert (tmp_path / "rules" / "loki" / "fake" / "attribution.yaml").is_file()
+    assert not (tmp_path / "rules" / monitoring_cli.LOKI_RULES).exists()
+    password = tmp_path / "grafana-admin-password"
+    assert stat.S_IMODE(password.stat().st_mode) == 0o600
+    assert f"GRAFANA_UID={password.stat().st_uid}" in commands
+
+
+def test_grafana_runs_as_the_password_files_owner_instead_of_sharing_its_group():
+    grafana = _load("docker-compose.yaml")["services"]["grafana"]
+    assert grafana["user"] == "${GRAFANA_UID:-472}:0" and "group_add" not in grafana
 
 
 def test_alertmanager_routes_every_severity_and_inhibits_during_maintenance():
