@@ -590,11 +590,15 @@ def _with_unknown_checks(alert: dict[str, Any], when: str = "") -> dict[str, Any
 
 
 _LAST_JUDGED = f"last_over_time(attribution:report_last_judged:timestamp[{LOOKBACK}])"
-# The end of the latest 5-minute step in which each build of the Blueprint reported. Each step reads the range
-# since the previous one, which ignores staleness markers, so a sample that goes stale between two steps still counts.
+# When each build of the Blueprint last reported: the later of the end of the latest 5-minute step in which it
+# reported and the time of its current sample. Each step reads the range since the previous one, which ignores
+# staleness markers, so a sample that goes stale between two steps still counts. The current sample covers a build
+# that started reporting after the last step, which the steps do not show yet.
+_BUILD_INFO = _INFO_METRIC.format(name="attribution_build_info")
 _BUILD_SEEN = (
-    "max by (installation, component, version) (max_over_time(timestamp(max by (installation, component, version)"
-    " (last_over_time(" + _INFO_METRIC.format(name="attribution_build_info") + f"[5m])))[{LOOKBACK}:5m]))"
+    "max by (installation, component, version) (label_replace(max_over_time(timestamp(max by"
+    f" (installation, component, version) (last_over_time({_BUILD_INFO}[5m])))[{LOOKBACK}:5m]),"
+    ' "seen", "step", "", "") or label_replace(timestamp(' + _BUILD_INFO + '), "seen", "now", "", ""))'
 )
 
 

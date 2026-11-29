@@ -447,6 +447,41 @@ def test_a_blueprint_moved_off_its_target_version_mismatches_and_one_that_runs_r
     )
 
 
+def test_a_build_seen_only_since_the_last_5_minute_step_is_running_and_wins_over_the_one_it_replaced(tmp_path, rules):
+    def build(version: str, values: str) -> dict[str, str]:
+        return _series(
+            "attribution_build_info",
+            {"installation": "example-slurm", "component": "blueprint", "version": version},
+            values,
+        )
+
+    running = 'attribution:running_version{component="blueprint", installation="example-slurm", version="{}"}'
+
+    def running_at(eval_time: str, version: str) -> dict:
+        labels = running.replace("{}", version)
+        return {
+            "expr": "attribution:running_version",
+            "eval_time": eval_time,
+            "exp_samples": [{"labels": labels, "value": 1}],
+        }
+
+    # 0.2.0, the target, first reports at minute 7; 0.1.0 stops at minute 60 and 0.2.0 replaces it at minute 61.
+    _run(
+        tmp_path,
+        rules,
+        [build("0.2.0", "_x7 1x3"), _fresh_events()],
+        [{"eval_time": "9m", "alertname": "AttributionVersionMismatch", "exp_alerts": []}],
+        exprs=[running_at("8m", "0.2.0")],
+    )
+    _run(
+        tmp_path,
+        rules,
+        [build("0.1.0", "1x60"), build("0.2.0", "_x61 1x5"), _fresh_events()],
+        [{"eval_time": "63m", "alertname": "AttributionVersionMismatch", "exp_alerts": []}],
+        exprs=[running_at("62m", "0.2.0")],
+    )
+
+
 def test_overlapping_maintenance_windows_keep_maintenance_until_the_last_one_ends(tmp_path):
     windows = [
         {"start": "1970-01-01T00:10:00Z", "end": "1970-01-01T00:30:00Z"},
