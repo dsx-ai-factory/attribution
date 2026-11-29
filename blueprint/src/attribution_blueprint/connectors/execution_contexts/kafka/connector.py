@@ -102,12 +102,14 @@ class KafkaExecutionContextAdapter:
         max_messages: int = 500,
         poll_timeout_seconds: float = 5.0,
         discovery_timeout_seconds: float = 60.0,
+        installation: str | None = None,
     ) -> None:
         """Configure a native consumer or lazy factory; do not poll yet.
 
         The factory supplies TopicPartition and KafkaException alongside the
         consumer. Only that specific client exception is recoverable here.
         The group_id only labels metrics; the consumer configuration sets the group.
+        The installation, when reporting is on, also labels metrics.
         """
         if consumer is None and consumer_factory is None:
             raise ValueError("kafka ECA: a consumer or consumer factory is required")
@@ -124,6 +126,7 @@ class KafkaExecutionContextAdapter:
         self._consumer_factory = consumer_factory
         self._topic, self._topic_partition = topic, topic_partition
         self._group_id = group_id
+        self._installation = installation
         self._consumer_error = consumer_error
         self._consumer_errors = (consumer_error, KafkaConsumerError)
         self._event_types = frozenset(event_types or ())
@@ -141,7 +144,9 @@ class KafkaExecutionContextAdapter:
         self._payload_mode: Literal["decoded", "raw"] | None = None
         self._paused = False
         self._acknowledgements = _Acknowledgements()
-        self._metrics = ConsumerMetrics(topic=topic, group_id=group_id, backlog=self._acknowledgements.backlog)
+        self._metrics = ConsumerMetrics(
+            topic=topic, group_id=group_id, backlog=self._acknowledgements.backlog, installation=installation
+        )
         self._next_offset_refresh = 0.0
         self._close_consumer = None
         if consumer is not None:
@@ -197,6 +202,7 @@ class KafkaExecutionContextAdapter:
             max_messages=self._max_messages,
             poll_timeout_seconds=self._poll_timeout_seconds,
             discovery_timeout_seconds=self._discovery_timeout_seconds,
+            installation=self._installation,
         )
         adapter._require_mode("streaming")
         adapter._require_payload_mode(payload_mode)

@@ -26,7 +26,7 @@ What the alert does not mean:
 | Parameter | Value |
 | --- | --- |
 | Source | Prometheus |
-| Expression | `max by (consumer_group, topic) (attribution_kafka_consumer_oldest_unacknowledged_age_seconds{consumer_group="<group>"}) > <max_unacknowledged_age>` |
+| Expression | `max by (installation, consumer_group, topic) (attribution_kafka_consumer_oldest_unacknowledged_age_seconds{installation="<installation>", consumer_group="<group>"}) > <max_unacknowledged_age>` |
 | Window | None. The rule reads the current gauges. |
 | Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
 | Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
@@ -39,8 +39,8 @@ What the alert does not mean:
 1. Find the partition and how many records wait:
 
    ```promql
-   attribution_kafka_consumer_oldest_unacknowledged_age_seconds{consumer_group="<group>"}
-   attribution_kafka_consumer_unacknowledged{consumer_group="<group>"}
+   attribution_kafka_consumer_oldest_unacknowledged_age_seconds{installation="<installation>", consumer_group="<group>"}
+   attribution_kafka_consumer_unacknowledged{installation="<installation>", consumer_group="<group>"}
    ```
 
 2. Check whether the work behind the record advances. A record is
@@ -52,7 +52,7 @@ What the alert does not mean:
 3. Check that acknowledgements happen at all:
 
    ```promql
-   sum by (topic) (increase(attribution_kafka_consumer_acknowledged_total{consumer_group="<group>"}[15m]))
+   sum by (topic) (increase(attribution_kafka_consumer_acknowledged_total{installation="<installation>", consumer_group="<group>"}[15m]))
    ```
 
    - No acknowledgements: the caller does not acknowledge records. Check the

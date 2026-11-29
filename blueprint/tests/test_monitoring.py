@@ -388,15 +388,6 @@ def test_discovery_behind_and_completeness_drop_alerts():
             },
             "check 'c' on path 'p' is listed twice",
         ),
-        (
-            {
-                "installations": [
-                    {"installation": "a", "owner": "o", "kafka": {"consumer_group": "g"}},
-                    {"installation": "b", "owner": "o", "kafka": {"consumer_group": "g"}},
-                ]
-            },
-            "consumer group 'g' is used by more than one installation",
-        ),
     ],
     ids=[
         "tiers-list",
@@ -404,7 +395,6 @@ def test_discovery_behind_and_completeness_drop_alerts():
         "tier-list",
         "target-versions-false",
         "check-twice",
-        "shared-group",
     ],
 )
 def test_malformed_values_are_reported_not_defaulted(document, message):
@@ -448,7 +438,9 @@ def test_kafka_alerts_select_the_installation_consumer_group():
     m4 = next(g for g in prometheus["groups"] if g["name"] == "attribution-alerts-M4")
     kafka = {r["alert"]: r for r in m4["rules"] if r["alert"].startswith("AttributionKafka")}
     assert set(kafka) == {"AttributionKafkaLagHigh", "AttributionKafkaUnacknowledgedOld", "AttributionKafkaErrors"}
-    assert all('consumer_group="attribution-events"' in r["expr"] for r in kafka.values())
+    selector = 'installation="example-events", consumer_group="attribution-events"'
+    assert all(selector in r["expr"] for r in kafka.values())
+    assert all("by (installation, consumer_group, topic)" in r["expr"] for r in kafka.values())
     assert "> 50000" in kafka["AttributionKafkaLagHigh"]["expr"]
     assert "> 900" in kafka["AttributionKafkaUnacknowledgedOld"]["expr"]
     assert all(r["labels"]["installation"] == "example-events" for r in kafka.values())
@@ -569,3 +561,13 @@ def test_state_series_are_recorded_as_often_as_the_fastest_tier_alerts(tmp_path)
 
     assert state_interval("  T: {window: 2m, interval: 15s, consecutive_checks: 2}\n") == "15s"
     assert state_interval("  T: {window: 1h, interval: 5m, consecutive_checks: 4}\n") == "60s"
+
+
+def test_two_installations_may_share_a_consumer_group_name():
+    document = {
+        "installations": [
+            {"installation": "a", "owner": "o", "kafka": {"consumer_group": "g"}},
+            {"installation": "b", "owner": "o", "kafka": {"consumer_group": "g"}},
+        ]
+    }
+    assert [i.kafka.consumer_group for i in Expectations.parse(document).installations] == ["g", "g"]

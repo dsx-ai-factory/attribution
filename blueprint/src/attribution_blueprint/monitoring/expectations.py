@@ -227,10 +227,6 @@ class _Parser:
         names = [inst.installation for inst in installations]
         for name in sorted({n for n in names if names.count(n) > 1}):
             self.problems.append(f"installation {name!r} is listed twice")
-        # Consumer metrics carry no installation label, so one group's lag would count for every installation.
-        groups = [inst.kafka.consumer_group for inst in installations if inst.kafka is not None]
-        for group in sorted({g for g in groups if groups.count(g) > 1}):
-            self.problems.append(f"kafka consumer group {group!r} is used by more than one installation")
         return Expectations(installations, tiers)
 
     def _tiers(self, value: Any) -> dict[str, Tier]:

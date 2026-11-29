@@ -170,6 +170,21 @@ def test_discovery_counts_records_and_commits(reader):
     assert by_partition(reader, "commits", group) == {0: 1}
 
 
+def test_installation_labels_every_series_only_when_reporting_names_one(reader):
+    """Label each Kafka series with the reporting installation, so a shared group name stays apart.
+
+    Args:
+        reader: Metric reader for this process.
+    """
+    group = "shared-name"
+    for installation in ("site-a", "site-b", None):
+        adapter, _ = _make_eca(_structured(_events()), group_id=group, installation=installation)
+        adapter.discover()
+
+    consumed = {point.attributes.get("installation"): point.value for point in points(reader, "consumed", group)}
+    assert consumed == {"site-a": 2, "site-b": 2, None: 2}
+
+
 def test_unacknowledged_record_reports_lag_backlog_and_age_until_committed(reader, stream, clock):
     """Show a commit held behind the oldest unacknowledged record.
 

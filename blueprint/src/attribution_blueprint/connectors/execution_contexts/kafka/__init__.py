@@ -66,6 +66,7 @@ def _build(spec: dict, ctx: dict) -> KafkaExecutionContextAdapter:
             max_messages=max_messages,
             poll_timeout_seconds=poll_timeout,
             discovery_timeout_seconds=timeout,
+            installation=ctx.get("installation"),
         )
     except ValueError as exc:
         raise MCAError(str(exc)) from exc

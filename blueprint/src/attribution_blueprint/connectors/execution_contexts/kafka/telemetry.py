@@ -102,16 +102,28 @@ class ConsumerMetrics:
     commits. It stays unknown while neither is available.
     """
 
-    def __init__(self, *, topic: str, group_id: str, backlog: Callable[[], dict[PartitionKey, Backlog]]) -> None:
+    def __init__(
+        self,
+        *,
+        topic: str,
+        group_id: str,
+        backlog: Callable[[], dict[PartitionKey, Backlog]],
+        installation: str | None = None,
+    ) -> None:
         """Register for gauge collection until close().
 
         Args:
             topic: Subscribed topic, used to label errors without a partition.
             group_id: Consumer group used as the `consumer_group` label.
             backlog: Thread-safe view of unacknowledged deliveries.
+            installation: ``[reporting] installation_id``, used as the `installation` label when reporting is on,
+                so two installations that share a consumer group name stay apart.
         """
         self._topic = topic
         self._group_id = group_id
+        self._owner: dict[str, str] = {"consumer_group": group_id}
+        if installation:
+            self._owner["installation"] = installation
         self._backlog = backlog
         self._lock = threading.Lock()
         self._offsets: dict[PartitionKey, _Offsets] = {}
@@ -120,7 +132,7 @@ class ConsumerMetrics:
 
     def _labels(self, key: PartitionKey) -> dict[str, str | int]:
         """Return the fixed labels for one partition."""
-        return {"topic": key[0], "partition": key[1], "consumer_group": self._group_id}
+        return {"topic": key[0], "partition": key[1], **self._owner}
 
     def consumed(self, key: PartitionKey) -> None:
         """Count one record."""
@@ -170,7 +182,7 @@ class ConsumerMetrics:
 
     def consumer_error(self, error_type: str) -> None:
         """Count a poll error that is not a partition end-of-file event."""
-        _errors.add(1, {"topic": self._topic, "consumer_group": self._group_id, "error.type": error_type})
+        _errors.add(1, {"topic": self._topic, **self._owner, "error.type": error_type})
 
     def partitions_changed(self, change: PartitionChange, keys: Iterable[PartitionKey]) -> None:
         """Count ownership changes and start or stop reporting those partitions."""

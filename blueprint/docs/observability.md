@@ -139,14 +139,13 @@ windows. The renderer turns them into `attribution:` series, so an installation
 that never reports still raises an alert, and into alerts timed by the tier.
 `--check` validates the file without writing. Every problem in the file is
 reported at once, and an invalid file exits with code 1. A repeated key, a
-check listed twice for the same path, and a Kafka consumer group used by two
-installations are errors.
+check listed twice for the same path are errors.
 
-The Kafka consumer metrics have no installation label, so the Kafka alerts
-select an installation's series by its consumer group alone. Use a consumer
-group that no other installation reporting to the same Prometheus uses, and
-list every installation that reports to that Prometheus in one expectations
-file so that the check can find a repeated group.
+The Kafka alerts select an installation's series by its installation and its
+consumer group, so two installations may use the same consumer group name.
+The Kafka consumer metrics carry the `installation` label only when
+`[reporting] installation_id` is set, so an installation with a `kafka` entry
+must have reporting on.
 
 | Tier | Window | Interval | Failing checks before an alert |
 | --- | --- | --- | --- |
@@ -451,19 +450,19 @@ Records: `pass_finished`.
 
 | Metric | Type | Unit | Labels | Component | Status | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| `attribution.kafka.consumer.consumed` | counter | `{record}` | `topic`, `partition`, `consumer_group` | blueprint | existing | Records read from the broker. |
-| `attribution.kafka.consumer.accepted` | counter | `{record}` | `topic`, `partition`, `consumer_group` | blueprint | existing | Records accepted as execution contexts. |
-| `attribution.kafka.consumer.raw.delivered` | counter | `{record}` | `topic`, `partition`, `consumer_group` | blueprint | existing | Records delivered unparsed to a raw reader. |
-| `attribution.kafka.consumer.skipped` | counter | `{record}` | `topic`, `partition`, `consumer_group`, `reason` | blueprint | existing | Records skipped as filtered or malformed. |
-| `attribution.kafka.consumer.acknowledged` | counter | `{record}` | `topic`, `partition`, `consumer_group` | blueprint | existing | Receipts acknowledged for the first time. |
-| `attribution.kafka.consumer.commits` | counter | `{commit}` | `topic`, `partition`, `consumer_group` | blueprint | existing | Partition offset commits the broker confirmed. |
-| `attribution.kafka.consumer.commit.errors` | counter | `{commit}` | `topic`, `partition`, `consumer_group`, `error.type` | blueprint | existing | Partition offset commits that failed. |
-| `attribution.kafka.consumer.errors` | counter | `{error}` | `topic`, `consumer_group`, `error.type` | blueprint | existing | Errors returned or raised by consumer polls. |
-| `attribution.kafka.consumer.rebalances` | counter | `{partition}` | `topic`, `partition`, `consumer_group`, `change` | blueprint | existing | Partitions assigned, revoked, or lost in rebalance callbacks. |
-| `attribution.kafka.consumer.lag` | gauge | `{record}` | `topic`, `partition`, `consumer_group` | blueprint | existing | High watermark minus the committed offset for each owned partition. |
-| `attribution.kafka.consumer.position.lag` | gauge | `{record}` | `topic`, `partition`, `consumer_group` | blueprint | existing | High watermark minus the consumer's fetch position. |
-| `attribution.kafka.consumer.unacknowledged` | gauge | `{record}` | `topic`, `partition`, `consumer_group` | blueprint | existing | Delivered records the caller has not acknowledged. |
-| `attribution.kafka.consumer.oldest_unacknowledged.age` | gauge | `s` | `topic`, `partition`, `consumer_group` | blueprint | existing | Time since the earliest unacknowledged record was delivered. |
+| `attribution.kafka.consumer.consumed` | counter | `{record}` | `topic`, `partition`, `consumer_group`, `installation` | blueprint | existing | Records read from the broker. |
+| `attribution.kafka.consumer.accepted` | counter | `{record}` | `topic`, `partition`, `consumer_group`, `installation` | blueprint | existing | Records accepted as execution contexts. |
+| `attribution.kafka.consumer.raw.delivered` | counter | `{record}` | `topic`, `partition`, `consumer_group`, `installation` | blueprint | existing | Records delivered unparsed to a raw reader. |
+| `attribution.kafka.consumer.skipped` | counter | `{record}` | `topic`, `partition`, `consumer_group`, `installation`, `reason` | blueprint | existing | Records skipped as filtered or malformed. |
+| `attribution.kafka.consumer.acknowledged` | counter | `{record}` | `topic`, `partition`, `consumer_group`, `installation` | blueprint | existing | Receipts acknowledged for the first time. |
+| `attribution.kafka.consumer.commits` | counter | `{commit}` | `topic`, `partition`, `consumer_group`, `installation` | blueprint | existing | Partition offset commits the broker confirmed. |
+| `attribution.kafka.consumer.commit.errors` | counter | `{commit}` | `topic`, `partition`, `consumer_group`, `installation`, `error.type` | blueprint | existing | Partition offset commits that failed. |
+| `attribution.kafka.consumer.errors` | counter | `{error}` | `topic`, `consumer_group`, `installation`, `error.type` | blueprint | existing | Errors returned or raised by consumer polls. |
+| `attribution.kafka.consumer.rebalances` | counter | `{partition}` | `topic`, `partition`, `consumer_group`, `installation`, `change` | blueprint | existing | Partitions assigned, revoked, or lost in rebalance callbacks. |
+| `attribution.kafka.consumer.lag` | gauge | `{record}` | `topic`, `partition`, `consumer_group`, `installation` | blueprint | existing | High watermark minus the committed offset for each owned partition. |
+| `attribution.kafka.consumer.position.lag` | gauge | `{record}` | `topic`, `partition`, `consumer_group`, `installation` | blueprint | existing | High watermark minus the consumer's fetch position. |
+| `attribution.kafka.consumer.unacknowledged` | gauge | `{record}` | `topic`, `partition`, `consumer_group`, `installation` | blueprint | existing | Delivered records the caller has not acknowledged. |
+| `attribution.kafka.consumer.oldest_unacknowledged.age` | gauge | `s` | `topic`, `partition`, `consumer_group`, `installation` | blueprint | existing | Time since the earliest unacknowledged record was delivered. |
 
 ### Recovery
 

@@ -737,12 +737,12 @@ def _installation() -> Dashboard:
     )
 
 
-_GROUP = 'consumer_group=~"$consumer_group"'
+_GROUP = 'installation=~"$installation", consumer_group=~"$consumer_group"'
 
 
 def _kafka() -> Dashboard:
     def rate(name: str, by: str = "topic") -> str:
-        return f"sum by (consumer_group, {by}) (rate(attribution_kafka_consumer_{name}_total{{{_GROUP}}}[5m]))"
+        return f"sum by (installation, consumer_group, {by}) (rate(attribution_kafka_consumer_{name}_total{{{_GROUP}}}[5m]))"
 
     return Dashboard(
         "attribution-kafka",
@@ -752,7 +752,7 @@ def _kafka() -> Dashboard:
             Panel(
                 "Lag by partition",
                 "timeseries",
-                [(f"attribution_kafka_consumer_lag{{{_GROUP}}}", "{{topic}}/{{partition}}")],
+                [(f"attribution_kafka_consumer_lag{{{_GROUP}}}", "{{installation}} {{topic}}/{{partition}}")],
                 description="High watermark minus the committed offset. Growth means records arrive faster than they are attributed.",
             ),
             Panel(
@@ -761,7 +761,7 @@ def _kafka() -> Dashboard:
                 [
                     (
                         f"attribution_kafka_consumer_oldest_unacknowledged_age_seconds{{{_GROUP}}}",
-                        "{{topic}}/{{partition}}",
+                        "{{installation}} {{topic}}/{{partition}}",
                     )
                 ],
                 unit="s",
@@ -769,7 +769,12 @@ def _kafka() -> Dashboard:
             Panel(
                 "Unacknowledged records",
                 "timeseries",
-                [(f"attribution_kafka_consumer_unacknowledged{{{_GROUP}}}", "{{topic}}/{{partition}}")],
+                [
+                    (
+                        f"attribution_kafka_consumer_unacknowledged{{{_GROUP}}}",
+                        "{{installation}} {{topic}}/{{partition}}",
+                    )
+                ],
             ),
             Panel(
                 "Consumed, accepted and skipped",
@@ -803,7 +808,7 @@ def _kafka() -> Dashboard:
                 "type": "query",
                 "label": "Consumer group",
                 "datasource": {"type": "prometheus", "uid": "${prometheus}"},
-                "query": "label_values(attribution_kafka_consumer_lag, consumer_group)",
+                "query": 'label_values(attribution_kafka_consumer_lag{installation=~"$installation"}, consumer_group)',
                 "multi": True,
                 "includeAll": True,
                 "refresh": 2,

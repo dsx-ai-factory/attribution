@@ -48,7 +48,7 @@
           "type": "prometheus",
           "uid": "${prometheus}"
         },
-        "query": "label_values(attribution_kafka_consumer_lag, consumer_group)",
+        "query": "label_values(attribution_kafka_consumer_lag{installation=~\"$installation\"}, consumer_group)",
         "multi": true,
         "includeAll": true,
         "refresh": 2
@@ -89,8 +89,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "attribution_kafka_consumer_lag{consumer_group=~\"$consumer_group\"}",
-          "legendFormat": "{{topic}}/{{partition}}"
+          "expr": "attribution_kafka_consumer_lag{installation=~\"$installation\", consumer_group=~\"$consumer_group\"}",
+          "legendFormat": "{{installation}} {{topic}}/{{partition}}"
         }
       ],
       "fieldConfig": {
@@ -117,8 +117,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "attribution_kafka_consumer_oldest_unacknowledged_age_seconds{consumer_group=~\"$consumer_group\"}",
-          "legendFormat": "{{topic}}/{{partition}}"
+          "expr": "attribution_kafka_consumer_oldest_unacknowledged_age_seconds{installation=~\"$installation\", consumer_group=~\"$consumer_group\"}",
+          "legendFormat": "{{installation}} {{topic}}/{{partition}}"
         }
       ],
       "fieldConfig": {
@@ -147,8 +147,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "attribution_kafka_consumer_unacknowledged{consumer_group=~\"$consumer_group\"}",
-          "legendFormat": "{{topic}}/{{partition}}"
+          "expr": "attribution_kafka_consumer_unacknowledged{installation=~\"$installation\", consumer_group=~\"$consumer_group\"}",
+          "legendFormat": "{{installation}} {{topic}}/{{partition}}"
         }
       ],
       "fieldConfig": {
@@ -175,17 +175,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (consumer_group, topic) (rate(attribution_kafka_consumer_consumed_total{consumer_group=~\"$consumer_group\"}[5m]))",
+          "expr": "sum by (installation, consumer_group, topic) (rate(attribution_kafka_consumer_consumed_total{installation=~\"$installation\", consumer_group=~\"$consumer_group\"}[5m]))",
           "legendFormat": "consumed {{topic}}"
         },
         {
           "refId": "B",
-          "expr": "sum by (consumer_group, topic) (rate(attribution_kafka_consumer_accepted_total{consumer_group=~\"$consumer_group\"}[5m]))",
+          "expr": "sum by (installation, consumer_group, topic) (rate(attribution_kafka_consumer_accepted_total{installation=~\"$installation\", consumer_group=~\"$consumer_group\"}[5m]))",
           "legendFormat": "accepted {{topic}}"
         },
         {
           "refId": "C",
-          "expr": "sum by (consumer_group, reason) (rate(attribution_kafka_consumer_skipped_total{consumer_group=~\"$consumer_group\"}[5m]))",
+          "expr": "sum by (installation, consumer_group, reason) (rate(attribution_kafka_consumer_skipped_total{installation=~\"$installation\", consumer_group=~\"$consumer_group\"}[5m]))",
           "legendFormat": "skipped {{reason}}"
         }
       ],
@@ -213,12 +213,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (consumer_group, topic) (rate(attribution_kafka_consumer_commits_total{consumer_group=~\"$consumer_group\"}[5m]))",
+          "expr": "sum by (installation, consumer_group, topic) (rate(attribution_kafka_consumer_commits_total{installation=~\"$installation\", consumer_group=~\"$consumer_group\"}[5m]))",
           "legendFormat": "commits {{topic}}"
         },
         {
           "refId": "B",
-          "expr": "sum by (consumer_group, error_type) (rate(attribution_kafka_consumer_commit_errors_total{consumer_group=~\"$consumer_group\"}[5m]))",
+          "expr": "sum by (installation, consumer_group, error_type) (rate(attribution_kafka_consumer_commit_errors_total{installation=~\"$installation\", consumer_group=~\"$consumer_group\"}[5m]))",
           "legendFormat": "errors {{error_type}}"
         }
       ],
@@ -246,12 +246,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (consumer_group, error_type) (rate(attribution_kafka_consumer_errors_total{consumer_group=~\"$consumer_group\"}[5m]))",
+          "expr": "sum by (installation, consumer_group, error_type) (rate(attribution_kafka_consumer_errors_total{installation=~\"$installation\", consumer_group=~\"$consumer_group\"}[5m]))",
           "legendFormat": "errors {{error_type}}"
         },
         {
           "refId": "B",
-          "expr": "sum by (consumer_group, change) (rate(attribution_kafka_consumer_rebalances_total{consumer_group=~\"$consumer_group\"}[5m]))",
+          "expr": "sum by (installation, consumer_group, change) (rate(attribution_kafka_consumer_rebalances_total{installation=~\"$installation\", consumer_group=~\"$consumer_group\"}[5m]))",
           "legendFormat": "rebalance {{change}}"
         }
       ],

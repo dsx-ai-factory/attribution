@@ -53,43 +53,43 @@ class RuleRenderer:
         self._records = records_selector
 
     def _kafka_alerts(self, inst: Installation, tier: Tier) -> Iterator[dict[str, Any]]:
-        """Alerts on the Kafka input of one installation, selected by its consumer group."""
+        """Alerts on the Kafka input of one installation, selected by installation and consumer group."""
         kafka = inst.kafka
         if kafka is None:
             return
-        group = f'consumer_group="{kafka.consumer_group}"'
+        group = f'installation="{inst.installation}", consumer_group="{kafka.consumer_group}"'
         static = {"installation": inst.installation, "owner": inst.owner}
         quiet = f'unless on() attribution:maintenance{{installation="{inst.installation}"}}'
         yield self._alert(
             "AttributionKafkaLagHigh",
-            f"sum by (consumer_group, topic) (attribution_kafka_consumer_lag{{{group}}}) > {kafka.max_lag} {quiet}",
+            f"sum by (installation, consumer_group, topic) (attribution_kafka_consumer_lag{{{group}}}) > {kafka.max_lag} {quiet}",
             tier,
             _PAGE,
             "{{ $value }} records of {{ $labels.topic }} wait for consumer group {{ $labels.consumer_group }}.",
             "kafka-lag-high",
-            ("consumer_group", "topic"),
+            ("installation", "consumer_group", "topic"),
             static=static,
         )
         yield self._alert(
             "AttributionKafkaUnacknowledgedOld",
-            f"max by (consumer_group, topic) (attribution_kafka_consumer_oldest_unacknowledged_age_seconds{{{group}}})"
+            f"max by (installation, consumer_group, topic) (attribution_kafka_consumer_oldest_unacknowledged_age_seconds{{{group}}})"
             f" > {kafka.max_unacknowledged_age_seconds} {quiet}",
             tier,
             _PAGE,
             "A record of {{ $labels.topic }} has waited {{ $value | humanizeDuration }} without being acknowledged.",
             "kafka-unacknowledged-old",
-            ("consumer_group", "topic"),
+            ("installation", "consumer_group", "topic"),
             static=static,
         )
         yield self._alert(
             "AttributionKafkaErrors",
-            'sum by (consumer_group, topic) (increase({__name__=~"attribution_kafka_consumer_(errors|commit_errors)_total",'
+            'sum by (installation, consumer_group, topic) (increase({__name__=~"attribution_kafka_consumer_(errors|commit_errors)_total",'
             f" {group}}}[{tier.window_seconds}s])) > 0 {quiet}",
             tier,
             _TICKET,
             "Consumer group {{ $labels.consumer_group }} saw poll or commit errors on {{ $labels.topic }}.",
             "kafka-errors",
-            ("consumer_group", "topic"),
+            ("installation", "consumer_group", "topic"),
             static=static,
         )
 

@@ -25,7 +25,7 @@ What the alert does not mean:
 | Parameter | Value |
 | --- | --- |
 | Source | Prometheus |
-| Expression | `sum by (consumer_group, topic) (increase({__name__=~"attribution_kafka_consumer_(errors\|commit_errors)_total", consumer_group="<group>"}[<window>])) > 0`: poll and commit errors together. |
+| Expression | `sum by (installation, consumer_group, topic) (increase({__name__=~"attribution_kafka_consumer_(errors\|commit_errors)_total", installation="<installation>", consumer_group="<group>"}[<window>])) > 0`: poll and commit errors together. |
 | Window | The tier's window: with the default tiers, 30 minutes (`M5`, `M4`), 1 hour (`M3`), 3 hours (`M2`, `M1`), 3 days (`M0`). |
 | Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
 | Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
@@ -40,8 +40,8 @@ What the alert does not mean:
    exception class name:
 
    ```promql
-   sum by (topic, error_type) (increase(attribution_kafka_consumer_errors_total{consumer_group="<group>"}[1h]))
-   sum by (topic, partition, error_type) (increase(attribution_kafka_consumer_commit_errors_total{consumer_group="<group>"}[1h]))
+   sum by (topic, error_type) (increase(attribution_kafka_consumer_errors_total{installation="<installation>", consumer_group="<group>"}[1h]))
+   sum by (topic, partition, error_type) (increase(attribution_kafka_consumer_commit_errors_total{installation="<installation>", consumer_group="<group>"}[1h]))
    ```
 
 2. Act on the error:

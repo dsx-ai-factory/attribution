@@ -640,10 +640,16 @@ def build_config(merged: dict) -> Config:
     timeout = _coerce_float(attr.get("timeout_seconds", 60.0), "attribution.timeout_seconds")
     attribution = AttributionConnector(service_url=service_url, timeout_seconds=timeout)
 
+    try:
+        reporting = ReportingSettings.from_section(merged.get("reporting"))
+    except ValueError as exc:
+        raise MCAError(str(exc)) from exc
+
     eca_spec = merged.get("eca") or {}
     component = eca_spec.get("component", "slurm")
     eca_comp = _component_or_raise("eca", component)
-    eca: Any = eca_comp.build(eca_spec.get(component) or {}, ctx={"framework": "eca"})
+    eca_ctx = {"framework": "eca", "installation": reporting.installation_id if reporting is not None else None}
+    eca: Any = eca_comp.build(eca_spec.get(component) or {}, ctx=eca_ctx)
 
     outputs = _build_instance_connectors(merged, framework="output")
     if not outputs:
@@ -659,11 +665,6 @@ def build_config(merged: dict) -> Config:
         gpus_per_node = _coerce_int(gpus_per_node, "workload.gpus_per_node")
         if gpus_per_node <= 0:
             raise MCAError(f"workload.gpus_per_node must be positive, got {gpus_per_node}")
-
-    try:
-        reporting = ReportingSettings.from_section(merged.get("reporting"))
-    except ValueError as exc:
-        raise MCAError(str(exc)) from exc
 
     return Config(
         attribution=attribution,

@@ -1457,21 +1457,24 @@ long-lived `open_consumer()` and `open_raw_consumer()` lifecycles described in
 `position.lag` gauges are reported only by long-lived consumers. A `discover()`
 run reads to the end of its partitions and closes, so it has no ongoing lag.
 
+The `installation` label is set to `[reporting] installation_id` and is present
+only when reporting is on.
+
 | Metric | Type | Unit | Labels | Meaning |
 | --- | --- | --- | --- | --- |
-| `attribution.kafka.consumer.consumed` | Counter | `{record}` | `topic`, `partition`, `consumer_group` | Records read from the broker |
-| `attribution.kafka.consumer.accepted` | Counter | `{record}` | `topic`, `partition`, `consumer_group` | Valid records returned by `poll()` or added to a `discover()` batch |
-| `attribution.kafka.consumer.raw.delivered` | Counter | `{record}` | `topic`, `partition`, `consumer_group` | Undecoded records returned by `poll_raw()`, including malformed payloads and tombstones |
-| `attribution.kafka.consumer.skipped` | Counter | `{record}` | `topic`, `partition`, `consumer_group`, `reason` | Records skipped as `filtered` or `malformed` |
-| `attribution.kafka.consumer.acknowledged` | Counter | `{record}` | `topic`, `partition`, `consumer_group` | Receipts acknowledged for the first time |
-| `attribution.kafka.consumer.commits` | Counter | `{commit}` | `topic`, `partition`, `consumer_group` | Offset commits that the broker confirmed |
-| `attribution.kafka.consumer.commit.errors` | Counter | `{commit}` | `topic`, `partition`, `consumer_group`, `error.type` | Offset commits that failed or have an uncertain outcome |
-| `attribution.kafka.consumer.errors` | Counter | `{error}` | `topic`, `consumer_group`, `error.type` | Errors returned by a poll, other than end of partition |
-| `attribution.kafka.consumer.rebalances` | Counter | `{partition}` | `topic`, `partition`, `consumer_group`, `change` | Partitions `assigned`, `revoked`, or `lost` in rebalance callbacks |
-| `attribution.kafka.consumer.lag` | Gauge | `{record}` | `topic`, `partition`, `consumer_group` | High watermark minus the committed offset |
-| `attribution.kafka.consumer.position.lag` | Gauge | `{record}` | `topic`, `partition`, `consumer_group` | High watermark minus the consumer's fetch position |
-| `attribution.kafka.consumer.unacknowledged` | Gauge | `{record}` | `topic`, `partition`, `consumer_group` | Records returned by `poll()` or `poll_raw()` that the caller has not acknowledged |
-| `attribution.kafka.consumer.oldest_unacknowledged.age` | Gauge | `s` | `topic`, `partition`, `consumer_group` | Time since the earliest unacknowledged record was returned by `poll()` or `poll_raw()`, or 0 |
+| `attribution.kafka.consumer.consumed` | Counter | `{record}` | `topic`, `partition`, `consumer_group`, `installation` | Records read from the broker |
+| `attribution.kafka.consumer.accepted` | Counter | `{record}` | `topic`, `partition`, `consumer_group`, `installation` | Valid records returned by `poll()` or added to a `discover()` batch |
+| `attribution.kafka.consumer.raw.delivered` | Counter | `{record}` | `topic`, `partition`, `consumer_group`, `installation` | Undecoded records returned by `poll_raw()`, including malformed payloads and tombstones |
+| `attribution.kafka.consumer.skipped` | Counter | `{record}` | `topic`, `partition`, `consumer_group`, `installation`, `reason` | Records skipped as `filtered` or `malformed` |
+| `attribution.kafka.consumer.acknowledged` | Counter | `{record}` | `topic`, `partition`, `consumer_group`, `installation` | Receipts acknowledged for the first time |
+| `attribution.kafka.consumer.commits` | Counter | `{commit}` | `topic`, `partition`, `consumer_group`, `installation` | Offset commits that the broker confirmed |
+| `attribution.kafka.consumer.commit.errors` | Counter | `{commit}` | `topic`, `partition`, `consumer_group`, `installation`, `error.type` | Offset commits that failed or have an uncertain outcome |
+| `attribution.kafka.consumer.errors` | Counter | `{error}` | `topic`, `consumer_group`, `installation`, `error.type` | Errors returned by a poll, other than end of partition |
+| `attribution.kafka.consumer.rebalances` | Counter | `{partition}` | `topic`, `partition`, `consumer_group`, `installation`, `change` | Partitions `assigned`, `revoked`, or `lost` in rebalance callbacks |
+| `attribution.kafka.consumer.lag` | Gauge | `{record}` | `topic`, `partition`, `consumer_group`, `installation` | High watermark minus the committed offset |
+| `attribution.kafka.consumer.position.lag` | Gauge | `{record}` | `topic`, `partition`, `consumer_group`, `installation` | High watermark minus the consumer's fetch position |
+| `attribution.kafka.consumer.unacknowledged` | Gauge | `{record}` | `topic`, `partition`, `consumer_group`, `installation` | Records returned by `poll()` or `poll_raw()` that the caller has not acknowledged |
+| `attribution.kafka.consumer.oldest_unacknowledged.age` | Gauge | `s` | `topic`, `partition`, `consumer_group`, `installation` | Time since the earliest unacknowledged record was returned by `poll()` or `poll_raw()`, or 0 |
 
 `consumer_group` is the configured `group_id`. For a commit error, `error.type`
 is the exception class name. For a poll error, it is the Kafka error name, such

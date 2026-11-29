@@ -215,6 +215,33 @@ def test_a_pass_whose_first_execution_hangs_is_stalled_from_its_start(tmp_path, 
     )
 
 
+def test_kafka_lag_of_another_installation_with_the_same_group_name_does_not_alert(tmp_path, rules):
+    def lag(installation: str, values: str) -> dict[str, str]:
+        labels = {"installation": installation, "consumer_group": "attribution-events", "topic": "jobs"}
+        return _series("attribution_kafka_consumer_lag", {**labels, "partition": "0"}, values)
+
+    fired = {
+        "exp_labels": {
+            "severity": "page",
+            "installation": "example-events",
+            "owner": "example-team",
+            "consumer_group": "attribution-events",
+            "topic": "jobs",
+        },
+        "exp_annotations": {
+            "summary": "60000 records of jobs wait for consumer group attribution-events.",
+            "runbook_url": f"{RUNBOOKS}/kafka-lag-high.md",
+            "dedup_key": "attribution:example-events:attribution-events:jobs:kafka-lag-high",
+        },
+    }
+    test = {"eval_time": "30m", "alertname": "AttributionKafkaLagHigh"}
+    other = lag("another-site", "100000x60")
+    _run(tmp_path, rules, [lag("example-events", "10x60"), other, _fresh_events()], [{**test, "exp_alerts": []}])
+    _run(
+        tmp_path, rules, [lag("example-events", "60000x60"), other, _fresh_events()], [{**test, "exp_alerts": [fired]}]
+    )
+
+
 def test_promtool_accepts_every_rendered_rule(rules):
     result = subprocess.run([PROMTOOL, "check", "rules", str(rules)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr

@@ -32,7 +32,7 @@ What the alert does not mean:
 | Parameter | Value |
 | --- | --- |
 | Source | Prometheus |
-| Expression | `sum by (consumer_group, topic) (attribution_kafka_consumer_lag{consumer_group="<group>"}) > <max_lag>` |
+| Expression | `sum by (installation, consumer_group, topic) (attribution_kafka_consumer_lag{installation="<installation>", consumer_group="<group>"}) > <max_lag>` |
 | Window | None. The rule reads the current gauges. |
 | Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
 | Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
@@ -45,8 +45,8 @@ What the alert does not mean:
 1. Split the lag by partition and compare it with the fetch position:
 
    ```promql
-   attribution_kafka_consumer_lag{consumer_group="<group>"}
-   attribution_kafka_consumer_position_lag{consumer_group="<group>"}
+   attribution_kafka_consumer_lag{installation="<installation>", consumer_group="<group>"}
+   attribution_kafka_consumer_position_lag{installation="<installation>", consumer_group="<group>"}
    ```
 
    - `position_lag` is also high: the consumer does not read fast enough, or
@@ -58,8 +58,8 @@ What the alert does not mean:
 2. Check that the consumer reads and owns its partitions:
 
    ```promql
-   sum by (topic) (rate(attribution_kafka_consumer_consumed_total{consumer_group="<group>"}[5m]))
-   sum by (topic, change) (increase(attribution_kafka_consumer_rebalances_total{consumer_group="<group>"}[1h]))
+   sum by (topic) (rate(attribution_kafka_consumer_consumed_total{installation="<installation>", consumer_group="<group>"}[5m]))
+   sum by (topic, change) (increase(attribution_kafka_consumer_rebalances_total{installation="<installation>", consumer_group="<group>"}[1h]))
    ```
 
    No consumption or frequent rebalances point to a consumer that restarts or
@@ -68,8 +68,8 @@ What the alert does not mean:
 3. Check acknowledgements and commits:
 
    ```promql
-   max by (topic, partition) (attribution_kafka_consumer_oldest_unacknowledged_age_seconds{consumer_group="<group>"})
-   sum by (topic) (increase(attribution_kafka_consumer_commits_total{consumer_group="<group>"}[15m]))
+   max by (topic, partition) (attribution_kafka_consumer_oldest_unacknowledged_age_seconds{installation="<installation>", consumer_group="<group>"})
+   sum by (topic) (increase(attribution_kafka_consumer_commits_total{installation="<installation>", consumer_group="<group>"}[15m]))
    ```
 
    An old unacknowledged record: follow
@@ -90,7 +90,7 @@ What the alert does not mean:
 
 ## Confirm recovery
 
-`sum by (consumer_group, topic) (attribution_kafka_consumer_lag{consumer_group="<group>"})`
+`sum by (installation, consumer_group, topic) (attribution_kafka_consumer_lag{installation="<installation>", consumer_group="<group>"})`
 falls below `max_lag`. The alert resolves at the next evaluation.
 
 ## Maintenance and retired installations
