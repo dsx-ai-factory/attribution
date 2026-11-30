@@ -16,7 +16,9 @@ expectations file names for it under `target_versions`. No
 - `attribution_build_info` (`component="blueprint"`), which Blueprint sets
   when each pass starts, read over the last 7 days.
 - `nvidia_attribution_service_version_info`, relabeled as
-  `component="attribution_service"`. Your scrape must add `installation`.
+  `component="attribution_service"`. Your scrape must add `installation`, or
+  `service` for a Service that several installations share: its version then
+  counts for each installation whose `service` names it.
 
 What the alert does not mean:
 
@@ -31,13 +33,13 @@ What the alert does not mean:
 | Parameter | Value |
 | --- | --- |
 | Source | Prometheus |
-| Expression | `attribution:target_version unless on(installation, component, version) attribution:running_version` |
+| Expression | `attribution:target_version unless on(installation, component, version) attribution:running_version unless on(installation, component, version) (attribution:target_version{component="attribution_service"} * on(installation) group_left(service) attribution:installation_service and on(service, version) nvidia_attribution_service_version_info{service!=""})` |
 | Window | Blueprint versions are read over the last 7 days, and only the version each installation reported most recently counts as running, so a replaced version no longer satisfies the target. |
 | Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
 | Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="ticket"`, `installation`, `component`, `version` (the target), `owner`, `tier`. |
 | Deduplication key | `attribution:<installation>:<component>:version-mismatch` |
-| Expectation fields | `target_versions`, `tier`, `maintenance`, `retired`. |
+| Expectation fields | `target_versions`, `service`, `tier`, `maintenance`, `retired`. |
 
 ## Steps
 

@@ -299,6 +299,78 @@ def test_the_lag_of_a_continuous_consumer_is_read_only_while_it_is_fresh(tmp_pat
     _run(tmp_path, rules, [lag, _passes_reporting(400)], tests)
 
 
+def _shared_service_user() -> Expectations:
+    return Expectations.parse(
+        {
+            "installations": [
+                {
+                    "installation": "user",
+                    "owner": "o",
+                    "tier": "M3",
+                    "components": ["blueprint", "attribution_service"],
+                    "target_versions": {"attribution_service": "1.2.0"},
+                    "service": "shared",
+                }
+            ]
+        }
+    )
+
+
+def test_a_shared_service_scraped_by_its_name_alone_is_monitored_and_runs_its_target(tmp_path):
+    rules = _rules_file(tmp_path, _shared_service_user())
+    shared = {"job": "attribution-service", "component": "attribution_service", "service": "shared"}
+    series = [
+        _series("up", shared, "1x60"),
+        _series("nvidia_attribution_service_version_info", {**shared, "version": "1.2.0"}, "1x60"),
+    ]
+    tests = [
+        {"eval_time": "30m", "alertname": name, "exp_alerts": []}
+        for name in ("AttributionComponentNotMonitored", "AttributionVersionMismatch", "AttributionComponentDown")
+    ]
+    _run(tmp_path, rules, series, tests)
+
+
+def test_a_shared_service_scraped_by_its_name_alone_alerts_when_down_or_off_target(tmp_path):
+    rules = _rules_file(tmp_path, _shared_service_user())
+    shared = {"job": "attribution-service", "component": "attribution_service", "service": "shared"}
+    series = [
+        _series("up", shared, "0x60"),
+        _series("nvidia_attribution_service_version_info", {**shared, "version": "1.1.0"}, "1x60"),
+    ]
+    labels = {"installation": "user", "component": "attribution_service", "owner": "o", "tier": "M3"}
+
+    def fired(severity: str, summary: str, slug: str, extra: dict[str, str] | None = None) -> dict:
+        return {
+            "exp_labels": {"severity": severity, **labels, **(extra or {})},
+            "exp_annotations": {
+                "summary": summary,
+                "runbook_url": f"{RUNBOOKS}/{slug}.md",
+                "dedup_key": f"attribution:user:attribution_service:{slug}",
+            },
+        }
+
+    tests = [
+        {
+            "eval_time": "30m",
+            "alertname": "AttributionComponentDown",
+            "exp_alerts": [fired("page", "attribution_service of user cannot be scraped.", "component-down")],
+        },
+        {
+            "eval_time": "30m",
+            "alertname": "AttributionVersionMismatch",
+            "exp_alerts": [
+                fired(
+                    "ticket",
+                    "attribution_service of user does not run target version 1.2.0.",
+                    "version-mismatch",
+                    {"version": "1.2.0"},
+                )
+            ],
+        },
+    ]
+    _run(tmp_path, rules, series, tests)
+
+
 def test_promtool_accepts_every_rendered_rule(rules):
     result = subprocess.run([PROMTOOL, "check", "rules", str(rules)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr

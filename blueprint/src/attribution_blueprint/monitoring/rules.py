@@ -300,7 +300,7 @@ class RuleRenderer:
         )
         yield self._alert(
             "AttributionComponentDown",
-            f'(max by (installation, component) (up{{component=~".+"}}) == 0) * {scope}'
+            f'(max by (installation, component) (up{{component=~".+"}} or {_SHARED_SERVICE_UP}) == 0) * {scope}'
             f" and on(installation, component) attribution:expected_component {quiet}",
             tier,
             _PAGE,
@@ -335,8 +335,8 @@ class RuleRenderer:
         )
         yield self._alert(
             "AttributionVersionMismatch",
-            "(attribution:target_version unless on(installation, component, version) attribution:running_version)"
-            f" * {scope} {quiet}",
+            "(attribution:target_version unless on(installation, component, version) attribution:running_version"
+            f" unless on(installation, component, version) {_SHARED_SERVICE_ON_TARGET}) * {scope} {quiet}",
             tier,
             _TICKET,
             "{{ $labels.component }} of {{ $labels.installation }} does not run target version {{ $labels.version }}.",
@@ -359,7 +359,7 @@ class RuleRenderer:
         yield self._alert(
             "AttributionComponentNotMonitored",
             f'(attribution:expected_component{{component!="blueprint"}} unless on(installation, component)'
-            f' up{{component=~".+"}}) * {scope} {quiet}',
+            f' (up{{component=~".+"}} or {_SHARED_SERVICE_UP})) * {scope} {quiet}',
             tier,
             _TICKET,
             "{{ $labels.component }} of {{ $labels.installation }} is expected but no scrape of it is configured or"
@@ -607,6 +607,19 @@ class RuleRenderer:
 
 
 _SERVICE_READY = '{__name__=~"nvidia_attribution_service_ready(_ratio)?", '
+# A Service that several installations share may be scraped by its name alone, without an installation label; these
+# read it for each installation whose expectations name that Service.
+_SHARED_SERVICE_UP = (
+    "label_replace(attribution:installation_service * on(service) group_left()"
+    ' max by (service) (up{component="attribution_service", service!=""}), "component", "attribution_service", "", "")'
+)
+# Each installation's Service target that its shared Service runs; matched on the version, as a Service can report
+# two versions during a rollout.
+_SHARED_SERVICE_ON_TARGET = (
+    '(attribution:target_version{component="attribution_service"} * on(installation) group_left(service)'
+    " attribution:installation_service and on(service, version)"
+    ' {__name__=~"nvidia_attribution_service_version_info(_ratio)?", service!=""})'
+)
 NOT_CONFIGURED = "not_configured"
 NOT_APPLICABLE = "not_applicable"
 

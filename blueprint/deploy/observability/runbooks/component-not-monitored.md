@@ -24,13 +24,13 @@ What the alert does not mean:
 | Parameter | Value |
 | --- | --- |
 | Source | Prometheus |
-| Expression | `attribution:expected_component{component!="blueprint"} unless on(installation, component) up{component=~".+"}` |
+| Expression | `attribution:expected_component{component!="blueprint"} unless on(installation, component) (up{component=~".+"} or <shared Service up>)`, where `<shared Service up>` is `label_replace(attribution:installation_service * on(service) group_left() max by (service) (up{component="attribution_service", service!=""}), "component", "attribution_service", "", "")`: a Service scraped with its `service` label alone counts for each installation whose `service` names it. |
 | Window | None. The rule reads the current `up` series. |
 | Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
 | Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="ticket"`, `installation`, `component`, `owner`, `tier`. |
 | Deduplication key | `attribution:<installation>:<component>:component-not-monitored` |
-| Expectation fields | `components`, `tier`, `maintenance`, `retired`. |
+| Expectation fields | `components`, `service`, `tier`, `maintenance`, `retired`. |
 
 ## Steps
 
@@ -55,7 +55,9 @@ What the alert does not mean:
 
    If its target is there, add the `installation` and `component` labels to
    that scrape job or its targets, as the reference collector configuration
-   does.
+   does. For a Service that several installations share, the `component` and
+   `service` labels are enough when each installation's expectations name
+   that Service in `service`.
 
 3. If no scrape exists, add one:
    - `attribution_service`: scrape `/metrics` on the Service, which is always

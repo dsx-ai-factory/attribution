@@ -236,8 +236,13 @@ says nothing about any one installation, so name the Service in each
 installation's `service` field and give its scrape a `service` label instead
 of an `installation` label. `AttributionServiceNotReady` then fires for every
 installation that names a Service that is not ready, with the `service`
-label. Whether each installation's own passes reach a ready Service comes
-from the `probe` record at the start of each pass, which
+label. The same scrape counts for each of those installations in
+`AttributionComponentDown`, `AttributionComponentNotMonitored` and
+`AttributionVersionMismatch`, so a Service scraped by its name alone is
+monitored, its loss alerts every installation that names it, and its version
+meets their `attribution_service` targets. Whether each installation's own
+passes reach a ready Service comes from the `probe` record at the start of
+each pass, which
 `AttributionServiceProbeFailing` reads per installation.
 
 ### Configured, not configured and not applicable

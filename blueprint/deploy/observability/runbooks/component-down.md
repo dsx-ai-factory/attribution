@@ -28,13 +28,13 @@ What the alert does not mean:
 | Parameter | Value |
 | --- | --- |
 | Source | Prometheus |
-| Expression | `max by (installation, component) (up{component=~".+"}) == 0` for a component in `attribution:expected_component`. Your scrape configuration must add the `installation` and `component` labels to the targets, as the reference collector does. |
+| Expression | `max by (installation, component) (up{component=~".+"} or <shared Service up>) == 0` for a component in `attribution:expected_component`, where `<shared Service up>` is `label_replace(attribution:installation_service * on(service) group_left() max by (service) (up{component="attribution_service", service!=""}), "component", "attribution_service", "", "")`. Your scrape configuration must add the `installation` and `component` labels to the targets, as the reference collector does. A Service that several installations share may carry its `service` label instead of `installation`; its loss then alerts each installation whose `service` names it. |
 | Window | None. The rule reads the latest `up` value. |
 | Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
 | Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="page"`, `installation`, `component`, `owner`, `tier`. |
 | Deduplication key | `attribution:<installation>:<component>:component-down` |
-| Expectation fields | `components` (`blueprint`, `attribution_service`, `kubernetes_daemon`), `tier`, `maintenance`, `retired`. |
+| Expectation fields | `components` (`blueprint`, `attribution_service`, `kubernetes_daemon`), `service`, `tier`, `maintenance`, `retired`. |
 
 ## Steps
 
