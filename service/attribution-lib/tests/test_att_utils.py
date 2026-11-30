@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from unittest.mock import patch
@@ -16,8 +17,35 @@ from attribution_lib.utils import (
     get_hostname,
     hostname_mapping,
     matches_ignored_hostname_prefix,
+    ray_prefix_ip,
     syslog_extract_node,
 )
+
+
+class TestRayPrefixIp:
+    @pytest.mark.parametrize(
+        ("line", "expected"),
+        [
+            ("(TrainWorker pid=4321, ip=192.0.2.24) boom", "192.0.2.24"),
+            (
+                "\x1b[36m(A pid=1, ip=198.51.100.9)\x1b[0m (B pid=7) \x1b[33m(raylet, ip=192.0.2.24)\x1b[0m x",
+                "192.0.2.24",
+            ),
+            ("(A pid=1) boom", None),
+            ("(not a prefix) (A ip=192.0.2.24) boom", None),
+            ("boom (A pid=1, ip=192.0.2.24)", None),
+            ("(A pid=1, ip=192.0.2.24 boom", None),
+        ],
+    )
+    def test_last_address_in_leading_prefixes(self, line, expected):
+        assert ray_prefix_ip(line) == expected
+
+    def test_rejecting_an_unclosed_prefix_is_linear(self):
+        # Quadratic matching took seconds on this line; linear matching takes about a millisecond.
+        line = "(" + "x ip=192.0.2.24 " * 12_500
+        start = time.perf_counter()
+        assert ray_prefix_ip(line) is None
+        assert time.perf_counter() - start < 1.0
 
 
 class TestGetHostname:

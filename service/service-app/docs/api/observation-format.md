@@ -67,8 +67,7 @@ Omitted or null means no resources are declared. Otherwise either the exact stri
   * An array with replicas and no node counts as declaring no node
 * A replica's `address` is the address of the process that wrote the entry, such as a pod IP.
   The service maps it to the entry's declared node, and rules that find that address in a log
-  line resolve it to the node: for example, the `ip=` of a Ray worker prefix, or a peer IP in an
-  NCCL error. An address declared on more than one node names neither. An address is known once
+  line resolve it to the node. An address declared on more than one node names neither. An address is known once
   the observation that declares it is ingested; it does not change lines ingested earlier.
 * The hostname is compared in lowercase against the workload's node list, and a
   fully qualified name matches its short form. **IP addresses are not resolved.**
