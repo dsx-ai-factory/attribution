@@ -51,8 +51,9 @@ each check's reporting `deadline`, its stall threshold `stall_after` and its
 rules, so changing a deadline, the stall threshold or whether an output is
 required needs no Blueprint release. `derive_health` is the reference
 implementation of the supplied health rules and the oracle for their tests.
-That this reference implementation ships in this package is a proposal pending
-review. `blueprint/tests/fixtures/operations/health_reference_cases.json` holds
+It ships in this package as `attribution_blueprint.operations.derive_health`.
+Blueprint itself never calls it: deployed monitoring uses the rendered
+Prometheus and Loki rules. `blueprint/tests/fixtures/operations/health_reference_cases.json` holds
 reference cases: a latest record, an expectation, options and a time, with the
 assessment that `derive_health` gives for them. A test of the supplied rules
 replays each case and expects that assessment.
@@ -71,16 +72,16 @@ refer to [Fields by kind](#fields-by-kind).
 | `record_id` | Unique record ID, set once when the record is built. A resend keeps it, so consumers drop duplicates. |
 | `kind` | What was observed. Refer to [Record kinds](#record-kinds). |
 | `installation_id` | Stable ID of one independently operated Attribution deployment, such as `example-slurm`. |
-| `component` | The component the record describes: `blueprint`, `attribution_service` or `kubernetes_daemon` (the Pod placement recorder used with Kueue and KAI). This closed list is a proposal pending review. |
+| `component` | The component the record describes: `blueprint`, `attribution_service` or `kubernetes_daemon` (the Pod placement recorder used with Kueue and KAI). The list is closed: `validate_record` rejects any other value. |
 | `component_instance` | Operator-chosen name for one instance of the component, such as `service-a`. Never a URL. |
 | `component_version` | Version the component reports. |
 | `path` | Optional processing-path label from the deployment's configuration, such as `production` or `test`. It is metadata: Blueprint has no processing modes behind it. Records without a label are assessed together as unlabeled. There is no default, so an unlabeled pass is never reported as production. |
 | `environment` | Optional deployment environment label from `[reporting] environment`, such as `production` or `staging`. It names where the installation runs, while `path` names a processing path within it. |
-| `producer_id` | Optional ID of the producer instance that built the record, such as an ID the reporting process generates when it starts. A restart gets a new one. That it is optional is a proposal pending review. |
-| `source` | How the observation was made: `report` (Blueprint reported it), `probe` (monitoring checked something itself, such as with an HTTP availability check, a blackbox check or a read-back of a stored result) or `scrape` (monitoring read the component's metrics). Blueprint's records are `report`. A `delivery` can also be a monitoring read-back (`probe`), and a `probe` record is `probe` or `scrape`. That monitoring reports its checks as `probe` and `scrape` records is a proposal pending review. |
+| `producer_id` | Optional ID of the producer instance that built the record, such as an ID the reporting process generates when it starts. A restart gets a new one. Blueprint generates one for each invocation and puts it on every record of that invocation's passes and Service probes. Read-back records do not carry it. `validate_record` accepts a record without it. |
+| `source` | How the observation was made: `report` (Blueprint reported it), `probe` (monitoring checked something itself, such as with an HTTP availability check, a blackbox check or a read-back of a stored result) or `scrape` (monitoring read the component's metrics). `validate_record` accepts only `report` for every kind except two: a `delivery` is `report` or `probe`, and a `probe` record is `probe` or `scrape`. The records of a pass are `report`. Blueprint's read-back `delivery` records and its Service readiness `probe` records are `probe`. Blueprint writes no `scrape` records. |
 | `config` | Name of the Blueprint configuration, normally the configuration file name without `.toml`. |
 | `config_fingerprint` | On `pass_started`: a 12-character hash of the configuration's effective settings, without credentials. A new value marks a configuration change. |
-| `pass_id` | Identifies one pass: Blueprint's processing of one configuration, from discovery to output. This format says pass, not run, because Blueprint already uses run for other things, such as a stored attribution result. `pass_id` is the only run ID that records carry: they do not name the ID of a stored attribution result, and a read-back finds a stored result by the record's `execution`. Whether records should also carry a stored result's ID is an open decision. Every record of a pass carries the same `path` and `config`. |
+| `pass_id` | Identifies one pass: Blueprint's processing of one configuration, from discovery to output. This format says pass, not run, because Blueprint already uses run for other things, such as a stored attribution result. `pass_id` is the only run ID that records carry: they do not name the ID of a stored attribution result, and a read-back finds a stored result by the record's `execution`. Every record of a pass carries the same `path` and `config`. |
 | `seq` | Order of the record within its pass, starting at 0. A gap means records were lost. |
 | `stage` | `discover`, `collect`, `attribute` or `output`: the current stage, or the stage that failed. |
 | `execution` | The existing workload-attempt identity: `context_id`, and when known `scheduler`, `job_id`, `attempt_id` and `cluster`. Blueprint takes `cluster` from the context, or from `[reporting] cluster` when the context does not name one. No other execution-context field is allowed. |
@@ -129,7 +130,9 @@ Value formats:
   numbers, booleans and null. Objects and arrays nest at most four deep,
   counting the record itself.
 
-Every limit in this list is a proposal pending review.
+`validate_record` enforces every limit in this list, and `new_record` calls
+it. Blueprint drops a record that breaks a limit and counts it in
+`attribution.reporting.dropped`.
 
 ## Fields by kind
 
@@ -267,8 +270,9 @@ log excerpt or a file path.
 
 ### Reason codes
 
-The list of codes is a proposal pending review, including the name
-`not_configured`, which a health state also has.
+`validate_record` accepts only the codes in this table. The name
+`not_configured` is also a health state; the reason code and the state are
+separate values.
 
 | Code | Meaning |
 | --- | --- |
@@ -352,7 +356,7 @@ and its reporting deadline. Refer to [Expectations](#expectations).
 | State | Meaning |
 | --- | --- |
 | `healthy` | A recent record shows success. |
-| `failed` | A recent record shows failure, or a required check is not configured, as rule 2 proposes. |
+| `failed` | A recent record shows failure, or a required check is not configured (rule 2). |
 | `unknown` | No reliable information: the latest record cannot establish health, the check's records could not be collected, or the latest record's time is more than five minutes ahead of the time of the assessment (refer to rule 3). |
 | `not_reporting` | The check missed its reporting deadline, including a check that never reported. |
 | `not_configured` | An optional feature is disabled. |
@@ -378,15 +382,15 @@ that may decide the check, with the check's expectation.
 1. A check that does not apply is `not_applicable`.
 2. A disabled optional check is `not_configured`. A disabled required check is
    `failed`, because a required check without evidence can never appear healthy.
-   That it is `failed`, rather than another state that is not healthy, is a
-   proposal pending review.
+   Its explanation is "a required check is not configured".
 3. A record whose `schema_version`, `kind` or `reason.code` is not documented
    on this page, or whose `status` is not documented for its kind, is
    `unknown`, with a fixed explanation. A record with an invalid time, or a
    time more than five minutes in the future, is also `unknown`. So is a
    check whose latest pass that found no work has a time more than five
-   minutes in the future. The five-minute tolerance is a proposal pending
-   review. A producer clock that runs ahead is caught only while its record's
+   minutes in the future. The tolerance is `CLOCK_SKEW_TOLERANCE` in
+   `operations/health.py`, five minutes. Blueprint does not check producer
+   clocks against a time server. A producer clock that runs ahead is caught only while its record's
    time is more than five minutes ahead; after that, the record decides as
    usual. A clock that runs behind is not detected: its records look older
    than they are, so a check can become `not_reporting` early. Whichever rule
@@ -429,9 +433,7 @@ that may decide the check, with the check's expectation.
    `not_sent`, `unavailable`) are `failed`. Every other status, such as
    `uncertain` delivery, `partial`, `truncated`, `empty` or `rejected`
    evidence, a `skipped` pass or an `unreachable` probe, is `unknown`.
-   `rejected` evidence is `unknown` whatever its drop reasons. That each
-   status this rule names as `unknown` is neither `healthy` nor `failed` is a
-   proposal pending review.
+   `rejected` evidence is `unknown` whatever its drop reasons.
 
 A pass that finds no work is `healthy`, however often it happens: an
 installation with no new jobs is not broken.
@@ -538,9 +540,7 @@ that were started with those that were attributed.
 ### Transitions
 
 These examples assume a configuration that runs every hour, with a two-hour
-reporting deadline, unless they say otherwise. A row that depends on a
-proposal pending review, such as those in rules 2, 3 and 8, shows the
-proposed outcome.
+reporting deadline, unless they say otherwise.
 
 The table lists health states only. A stalled or hung pass, or a check that is
 catching up, shows in the progress states and alerts under
@@ -580,8 +580,9 @@ catching up, shows in the progress states and alerts under
 - `observed_at` comes from the producer's clock, so keep producer clocks
   synchronized.
 
-The ordering rule below, and its statement in terms of log queries, are a
-proposal pending review, because they rely on producer clocks.
+Blueprint ships no query that applies the order below. `derive_health`
+assesses whichever record its caller passes as the latest. The order relies on
+producer clocks, and Blueprint does not check them.
 
 A log query that picks the latest record of one check keeps one record per
 `record_id`, then orders the check's records by `observed_at` capped at five
@@ -621,7 +622,7 @@ reporting turned on.
 
 | Existing Blueprint result | Record |
 | --- | --- |
-| A pass starts, before discovery | `pass_started`, with the requested window, selectors and time zone. A pass given more than 100 job IDs leaves `selectors` out of its records, a proposal pending review. |
+| A pass starts, before discovery | `pass_started`, with the requested window, selectors and time zone. A pass given more than 100 job IDs leaves `selectors.ids` out of its records; `selectors` then holds only a single node list, or is left out. |
 | At least one context succeeded and none failed; others may have conflicted | `pass_finished` `succeeded` |
 | Some contexts succeeded and others failed | `pass_finished` `partial`, `reason.code` `contexts_failed` |
 | No context succeeded and at least one failed | `pass_finished` `failed`, `reason.code` `contexts_failed` |
@@ -762,30 +763,37 @@ succeeds, one fails, one is interrupted and one is killed.
 
 ## Versioning and compatibility
 
-The format is version `"1"`. The supplied health rules skip a record whose
-`schema_version` or `kind` they do not know, rather than guess at its meaning.
-A skipped record never decides a check's health. So a check with a reporting
-deadline becomes `not_reporting` once the deadline passes without a valid
-record that the check uses: for a pass check, a `pass_finished` record, not a
-`pass_started` or `heartbeat` record (refer to [Health](#health)). A check
-without a reporting deadline, such as one for an on-demand installation, keeps
-the state of its last valid record, or stays `unknown` if it has none. That the
-rules skip such a record, rather than the collector rejecting it, is a proposal
-pending review.
+The format is version `"1"`. This is how the current code treats a record
+that it does not fully know:
 
-The rules marked as proposed need a maintainer's agreement, because
+- `validate_record` accepts only `schema_version` `"1"`. It rejects a record
+  with a field, kind, status, source, component, stage, reason code or detail
+  that this page does not document. That is what keeps free text and secrets
+  out of records.
+- Blueprint validates every record it builds, so it never writes such a
+  record. The reference collector does not validate records: it forwards every
+  JSON line it reads.
+- `derive_health` gives `unknown` for a latest record whose `schema_version`,
+  `kind`, `status` or `reason.code` is not documented, with a fixed
+  explanation and none of the record's values. It does not skip the record:
+  the check stays `unknown`, even past its deadline, until the caller passes
+  a record that rule 3 can read.
+- The supplied Loki alert rules select records by exact values of `kind`,
+  `status`, `source` and other fields. A record with an unknown kind or status
+  matches none of them, so it never fires an alert. They do not read
+  `schema_version`.
+- The read-back selects only `delivery` records with `source` `report` and
+  `status` `acknowledged`, and ignores every other record. It does not read
+  `schema_version`.
+
 [SUPPORT.md](../../SUPPORT.md#interface-compatibility) says that Blueprint
-offers no stable external interfaces.
+offers no stable external interfaces, and that includes this format. A later
+Blueprint release can add, remove or redefine fields and values.
 
-- Proposed: within a version, fields and values are only added, never removed
-  or redefined. Validators reject unknown fields and values, because that is
-  what keeps free text and secrets out. So upgrade the supplied rules and
-  dashboards, and anything else that validates records, before Blueprint
-  whenever a field, kind, status, stage, reason code or detail is added, or a
-  value of `component`, `source` or the `operation` detail.
-- Proposed: a change that removes or redefines a field or value needs a new
-  `schema_version`. The supplied rules then accept both versions for as long
-  as a supported Blueprint release sends the old one.
+- Because validators reject unknown fields and values, upgrade the supplied
+  rules and dashboards, and anything else that validates records, before
+  Blueprint whenever a release adds a field, kind, status, stage, reason code
+  or detail, or a value of `component`, `source` or the `operation` detail.
 - `evidence_source` is an open label, so a new evidence source needs no
   consumer change.
 - A Blueprint release without reporting, or with reporting turned off, sends
@@ -808,10 +816,8 @@ offers no stable external interfaces.
   fields and values, and `derive_health` assesses a record whose
   `schema_version`, `kind`, `status` or `reason.code` it does not know as
   `unknown`.
-- So an additive change, such as a new field, status or reason code, keeps
-  version `"1"`, and consumers that validate records are upgraded before
-  Blueprint. Only a change that removes or redefines a field or value
-  needs a new version, as the list above proposes.
+- No code reads a version other than `"1"`: `validate_record` rejects it and
+  `derive_health` assesses it as `unknown`.
 - Records are plain JSON lines and do not depend on a transport: Blueprint
   writes them to a file or to standard error, and the deployment's collector
   forwards them. Blueprint does not wrap them in an envelope.
