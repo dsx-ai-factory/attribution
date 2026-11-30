@@ -50,6 +50,14 @@ def _prometheus_names() -> set[str]:
     return names
 
 
+def test_the_example_names_processing_paths_apart_from_environments():
+    """A path is a processing path within a deployment, not the deployment's environment, so the example keeps
+    them apart."""
+    for inst in Expectations.load(EXAMPLE).installations:
+        paths = {check.path for check in inst.checks if check.path is not None}
+        assert inst.environment is None or inst.environment not in paths, inst.installation
+
+
 def test_the_example_is_valid_and_renders():
     prometheus, loki = _rules()
     names = [g["name"] for g in prometheus["groups"]]

@@ -22,7 +22,7 @@ installations:
     service: shared-service          # the Attribution Service it calls; installations that share one name the same
     checks:
       - config: hourly               # configuration file name without .toml
-        path: production             # [reporting] path, if set
+        path: primary                # [reporting] path, if set
         schedule: scheduled          # scheduled, continuous or on_demand
         deadline: 2h                 # a pass must finish within this time of the previous one
         stall_after: 30m             # pending work with no finished execution for this long is stalled

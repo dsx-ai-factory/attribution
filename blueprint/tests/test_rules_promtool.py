@@ -19,7 +19,7 @@ from tests.test_monitoring import EXAMPLE
 PROMTOOL = os.environ.get("PROMTOOL") or shutil.which("promtool")
 pytestmark = pytest.mark.skipif(PROMTOOL is None, reason="promtool is not available")
 RUNBOOKS = "https://runbooks.example"
-SLURM = {"installation": "example-slurm", "path": "production", "config": "hourly"}
+SLURM = {"installation": "example-slurm", "path": "primary", "config": "hourly"}
 
 
 @pytest.fixture
@@ -92,7 +92,7 @@ def test_a_check_past_its_deadline_is_not_reporting_after_its_tier_wait(tmp_path
         "not-reporting",
         "No pass of hourly on example-slurm finished within its reporting deadline.",
         labels,
-        "attribution:example-slurm:production:hourly:not-reporting",
+        "attribution:example-slurm:primary:hourly:not-reporting",
     )
     _run(
         tmp_path,
@@ -118,7 +118,7 @@ def test_a_check_whose_passes_are_all_skipped_is_not_reporting(tmp_path, rules):
         "not-reporting",
         "No pass of hourly on example-slurm finished within its reporting deadline.",
         labels,
-        "attribution:example-slurm:production:hourly:not-reporting",
+        "attribution:example-slurm:primary:hourly:not-reporting",
     )
     _run(
         tmp_path,
@@ -163,7 +163,7 @@ def test_the_latest_pass_failing_alerts_and_a_later_success_clears_it(tmp_path, 
         "pass-failing",
         "The latest pass of hourly on example-slurm failed or was partial.",
         labels,
-        "attribution:example-slurm:production:hourly:pass-failing",
+        "attribution:example-slurm:primary:hourly:pass-failing",
     )
     _run(
         tmp_path,
@@ -189,7 +189,7 @@ def test_pending_work_without_progress_is_stalled(tmp_path, rules):
         "stalled",
         "5 executions of hourly on example-slurm are pending and none has finished within the stall threshold.",
         labels,
-        "attribution:example-slurm:production:hourly:stalled",
+        "attribution:example-slurm:primary:hourly:stalled",
     )
     _run(
         tmp_path,
@@ -216,11 +216,9 @@ def test_a_pass_whose_first_execution_hangs_is_stalled_from_its_start(tmp_path, 
         "stalled",
         "3 executions of hourly on example-slurm are pending and none has finished within the stall threshold.",
         labels,
-        "attribution:example-slurm:production:hourly:stalled",
+        "attribution:example-slurm:primary:hourly:stalled",
     )
-    state = (
-        'attribution:progress_state{config="hourly", installation="example-slurm", path="production", state="stalled"}'
-    )
+    state = 'attribution:progress_state{config="hourly", installation="example-slurm", path="primary", state="stalled"}'
     _run(
         tmp_path,
         rules,
@@ -436,7 +434,7 @@ def test_a_pass_that_discovers_nothing_past_the_stall_threshold_is_hung(tmp_path
         "pass-hung",
         "A pass of hourly on example-slurm has run for 1h 0m 0s without discovering or finishing any work.",
         labels,
-        "attribution:example-slurm:production:hourly:pass-hung",
+        "attribution:example-slurm:primary:hourly:pass-hung",
     )
     _run(
         tmp_path,
@@ -453,7 +451,7 @@ def test_a_pass_that_discovers_nothing_past_the_stall_threshold_is_hung(tmp_path
                 "exp_samples": [
                     {
                         "labels": 'attribution:current_stage{config="hourly", installation="example-slurm",'
-                        ' path="production", stage="discover"}',
+                        ' path="primary", stage="discover"}',
                         "value": 1,
                     }
                 ],
@@ -464,7 +462,7 @@ def test_a_pass_that_discovers_nothing_past_the_stall_threshold_is_hung(tmp_path
                 "exp_samples": [
                     {
                         "labels": 'attribution:pass_running_seconds{config="hourly",'
-                        ' installation="example-slurm", path="production"}',
+                        ' installation="example-slurm", path="primary"}',
                         "value": 1200,
                     }
                 ],
@@ -480,7 +478,7 @@ def test_a_running_pass_with_pending_work_is_stalled_not_hung(tmp_path, rules):
         "stalled",
         "5 executions of hourly on example-slurm are pending and none has finished within the stall threshold.",
         labels,
-        "attribution:example-slurm:production:hourly:stalled",
+        "attribution:example-slurm:primary:hourly:stalled",
     )
     _run(
         tmp_path,
@@ -520,7 +518,7 @@ def test_discovery_that_falls_further_behind_alerts_and_catching_up_does_not(tmp
         "Discovery of hourly on example-slurm is behind and fell a further 1h 0m 0s behind over the last window;"
         " it is not catching up.",
         labels,
-        "attribution:example-slurm:production:hourly:falling-behind",
+        "attribution:example-slurm:primary:hourly:falling-behind",
     )
     behind = [
         _series("attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "succeeded"}, "0+60x400"),
@@ -540,7 +538,7 @@ def test_discovery_that_falls_further_behind_alerts_and_catching_up_does_not(tmp
     )
 
 
-_STATE = 'attribution:report_state{{config="hourly", installation="example-slurm", path="production", state="{}"}}'
+_STATE = 'attribution:report_state{{config="hourly", installation="example-slurm", path="primary", state="{}"}}'
 _STATE_QUERY = 'attribution:report_state{installation="example-slurm", config="hourly"}'
 
 
@@ -686,7 +684,7 @@ def test_a_check_keeps_its_last_known_state_through_an_outage_longer_than_the_lo
         _series("up", {"job": "attribution-collector", "instance": "collector:8888"}, "1x20 0x2600"),
     ]
     known = 'attribution:report_last_known_state{config="hourly", installation="example-slurm", last_known="{}",'
-    known += ' path="production"}'
+    known += ' path="primary"}'
     _run(
         tmp_path,
         rules,
@@ -706,7 +704,7 @@ def test_a_check_keeps_its_last_known_state_through_an_outage_longer_than_the_lo
 
 def test_while_the_collector_is_down_checks_are_unknown_and_do_not_alert(tmp_path, rules):
     late = [_series("attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "succeeded"}, "0x400")]
-    state = 'attribution:report_state{{config="hourly", installation="example-slurm", path="production", state="{}"}}'
+    state = 'attribution:report_state{{config="hourly", installation="example-slurm", path="primary", state="{}"}}'
     query = 'attribution:report_state{installation="example-slurm", config="hourly"}'
     _run(
         tmp_path,
@@ -740,7 +738,7 @@ def test_an_unknown_check_says_why_what_it_was_and_whether_it_is_already_late(tm
     due = 'attribution:unknown_check_deadline_in_seconds{installation="example-slurm", config="hourly"}'
     due_labels = (
         'attribution:unknown_check_deadline_in_seconds{config="hourly", installation="example-slurm",'
-        ' last_result="succeeded", path="production"}'
+        ' last_result="succeeded", path="primary"}'
     )
     _run(
         tmp_path,
@@ -1109,7 +1107,7 @@ def test_one_isolated_kafka_error_alerts_and_resolves_after_the_window(tmp_path,
 def test_passes_of_a_check_the_expectations_do_not_list_raise_a_ticket_until_they_are_a_day_old(tmp_path, rules):
     """An unlisted installation, or an unlisted configuration of a listed one, is watched by no check."""
     stranger = {"installation": "example-unlisted", "config": "nightly"}
-    renamed = {"installation": "example-slurm", "path": "production", "config": "renamed"}
+    renamed = {"installation": "example-slurm", "path": "primary", "config": "renamed"}
     series = [
         _series("attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "succeeded"}, "0+60x1500"),
         _series("attribution_pass_last_finished_timestamp_seconds", {**stranger, "status": "failed"}, "0+60x30"),
@@ -1139,14 +1137,14 @@ def test_passes_of_a_check_the_expectations_do_not_list_raise_a_ticket_until_the
             "alertname": "AttributionUnexpectedReporter",
             "exp_alerts": [
                 alert(stranger, "example-unlisted::nightly"),
-                alert(renamed, "example-slurm:production:renamed"),
+                alert(renamed, "example-slurm:primary:renamed"),
             ],
         },
         # A pass more than a day old no longer counts, so a check removed from the expectations stops alerting.
         {
             "eval_time": "1d1h",
             "alertname": "AttributionUnexpectedReporter",
-            "exp_alerts": [alert(renamed, "example-slurm:production:renamed")],
+            "exp_alerts": [alert(renamed, "example-slurm:primary:renamed")],
         },
     ]
     _run(tmp_path, rules, series, tests)

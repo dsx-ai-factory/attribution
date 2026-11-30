@@ -76,7 +76,7 @@ the expectations file.
   [`../reference`](../reference) sets it from `observed_at`.
 - **Stable deduplication keys.** Each alert's `dedup_key` is
   `attribution:<scope labels>:<runbook>`, built only from the check and its
-  scope, such as `attribution:example-slurm:production:hourly:not-reporting`.
+  scope, such as `attribution:example-slurm:primary:hourly:not-reporting`.
   Routing labels, such as `owner`, are not part of it, so a routing change
   never opens a new incident. Map `dedup_key` to the incident key of your
   paging or ticketing integration.

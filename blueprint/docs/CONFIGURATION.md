@@ -736,7 +736,7 @@ Example:
 ```toml
 [reporting]
 installation_id = "example-slurm"
-path = "nightly"
+path = "primary"
 environment = "production"
 cluster = "example-cluster"
 log_file = "/var/log/attribution/records.jsonl"
