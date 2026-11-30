@@ -24,6 +24,8 @@ processors:
 exporters:
   prometheus:
     endpoint: 0.0.0.0:8889
+    # Keep source scrape time; do not make cached samples look newly collected.
+    send_timestamps: true
     # Do not leave an old successful scrape indefinitely visible during an outage.
     metric_expiration: 30s
 

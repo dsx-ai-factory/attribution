@@ -34,15 +34,17 @@ def parse_arguments() -> argparse.Namespace:
     source.add_argument("--target", help="Existing local Service host:port, reachable from Docker; never stopped")
     source.add_argument("--demo", action="store_true", help="Build a disposable Service and test its outage too")
     parser.add_argument("--project", default="attribution-monitoring-test-existing")
-    parser.add_argument("--grafana-port", type=int, default=13001)
-    parser.add_argument("--prometheus-port", type=int, default=19091)
-    parser.add_argument("--service-port", type=int, default=18001, help="Localhost Service port for --demo only")
+    parser.add_argument("--grafana-port", type=int, default=13_001)
+    parser.add_argument("--prometheus-port", type=int, default=19_091)
+    parser.add_argument("--service-port", type=int, default=18_001, help="Localhost Service port for --demo only")
     args = parser.parse_args()
     if not re.fullmatch(r"attribution-monitoring-test-[a-z0-9-]+", args.project):
         parser.error("--project must start with attribution-monitoring-test- and use lowercase letters/digits/hyphens")
-    if args.target is not None and not re.fullmatch(r"[a-zA-Z0-9.-]+:[0-9]+", args.target):
-        parser.error("--target must be host:port without a URL, path or credentials")
-    if not all(1 <= port <= 65535 for port in (args.grafana_port, args.prometheus_port, args.service_port)):
+    try:
+        args.target = smoke.validate_target("attribution-service:8000" if args.demo else args.target)
+    except smoke.SmokeFailure as error:
+        parser.error(str(error))
+    if not all(1 <= port <= 65_535 for port in (args.grafana_port, args.prometheus_port, args.service_port)):
         parser.error("ports must be in 1..65535")
     return args
 
@@ -52,7 +54,7 @@ def compose_command(args: argparse.Namespace) -> Callable[..., str]:
     environment = {
         **os.environ,
         "COMPOSE_PROFILES": "",
-        "MONITORING_SERVICE_TARGET": "attribution-service:8000" if args.demo else args.target,
+        "MONITORING_SERVICE_TARGET": args.target,
         "MONITORING_SERVICE_PORT": str(args.service_port),
         "MONITORING_GRAFANA_PORT": str(args.grafana_port),
         "MONITORING_PROMETHEUS_PORT": str(args.prometheus_port),
@@ -70,48 +72,83 @@ def compose_command(args: argparse.Namespace) -> Callable[..., str]:
     return compose
 
 
-def scrape_is_down(url: str, expression: str) -> None:
+def scrape_is_down(url: str, expression: str, *, target: str) -> None:
     """Require a failed scrape and rejection by the normal smoke check."""
     rows = smoke.query(url, expression)
-    if len(rows) != 1 or float(rows[0]["value"][1]) != 0:
+    if len(rows) != 1 or rows[0].value != 0:
         raise ValueError("Target has not yet been observed down")
     try:
-        smoke.check(url)
+        smoke.check(url, target=target)
     except ValueError:
         return
     raise AssertionError("a failed scrape must fail the smoke check")
 
 
-def check_service_recovery(compose: Callable[..., str], url: str) -> None:
+def assert_cached_timestamp(url: str, expression: str, *, previous_scrape: float, expected: float) -> None:
+    """Observe a later Prometheus scrape without allowing a cached Service sample to be restamped."""
+    if smoke.stored_timestamp(url, smoke.COLLECTOR_QUERY) <= previous_scrape:
+        raise ValueError("Waiting for another Prometheus scrape of the Collector")
+    if smoke.stored_timestamp(url, expression) != expected:
+        raise AssertionError("a cached Service sample was given a new timestamp")
+
+
+def check_service_recovery(compose: Callable[..., str], url: str, *, target: str) -> None:
     """Stop and restore only the explicitly opted-in Service owned by the dedicated test project."""
     compose("stop", "attribution-service")
-    wait_for(lambda: scrape_is_down(url, smoke.SOURCE_QUERY))
+    source = smoke.service_query(smoke.SOURCE_QUERY, target)
+    version = smoke.service_query(smoke.VERSION_QUERY, target)
+    wait_for(lambda: scrape_is_down(url, source, target=target))
+    # The stopped Service cannot produce a fresh version sample. Wait for another
+    # downstream scrape to prove the cached value keeps its original source time.
+    stamp = smoke.stored_timestamp(url, version)
+    previous_scrape = smoke.stored_timestamp(url, smoke.COLLECTOR_QUERY)
+    wait_for(lambda: assert_cached_timestamp(url, version, previous_scrape=previous_scrape, expected=stamp))
     print("PASS: disposable Service outage visible and smoke check fails", flush=True)
+    print("PASS: cached Service sample retains its source timestamp across downstream scrapes", flush=True)
     recovery_time = time.time()
     compose("start", "attribution-service")
-    wait_for(lambda: smoke.check(url, since=recovery_time))
+    wait_for(lambda: smoke.check(url, target=target, since=recovery_time))
     print("PASS: fresh metrics recover after disposable Service restart", flush=True)
 
 
-def check_recovery(compose: Callable[..., str], url: str) -> None:
+def check_recovery(compose: Callable[..., str], url: str, *, target: str) -> None:
     """Check Collector recovery and persistence across monitoring-stack recreation."""
     history_time = time.time()
-    history = smoke.query(url, smoke.VERSION_QUERY, at=history_time)
+    version = smoke.service_query(smoke.VERSION_QUERY, target)
+    history = smoke.query(url, version, at=history_time)
+    history_timestamp = smoke.stored_timestamp(url, version, at=history_time)
     smoke.assert_current(history, require_version=True)
     compose("stop", "collector")
-    wait_for(lambda: scrape_is_down(url, smoke.COLLECTOR_QUERY))
+    wait_for(lambda: scrape_is_down(url, smoke.COLLECTOR_QUERY, target=target))
     print("PASS: Collector outage visible and smoke check fails", flush=True)
     recovery_time = time.time()
     compose("start", "collector")
-    wait_for(lambda: smoke.check(url, since=recovery_time))
+    wait_for(lambda: smoke.check(url, target=target, since=recovery_time))
     print("PASS: fresh metrics recover after Collector restart", flush=True)
     compose("down")  # Deliberately preserve named volumes.
     recovery_time = time.time()
     compose("up", "-d")
-    wait_for(lambda: smoke.check(url, since=recovery_time))
-    if smoke.query(url, smoke.VERSION_QUERY, at=history_time) != history:
+    wait_for(lambda: smoke.check(url, target=target, since=recovery_time))
+    if (
+        smoke.query(url, version, at=history_time) != history
+        or smoke.stored_timestamp(url, version, at=history_time) != history_timestamp
+    ):
         raise AssertionError("pre-restart history was not preserved")
     print("PASS: pre-restart history survives stack recreation and fresh metrics resume", flush=True)
+
+
+def check_retargeting(compose: Callable[..., str], args: argparse.Namespace, url: str) -> None:
+    """Retarget only the disposable fixture; retain and distinguish both instance histories."""
+    compose("down")
+    changed = argparse.Namespace(**vars(args))
+    changed.target = f"{args.project}-attribution-service-1:8000"
+    retargeted = compose_command(changed)
+    retargeted("up", "-d")
+    wait_for(lambda: smoke.check(url, target=changed.target))
+    instances = {row.labels.get("instance") for row in smoke.query(url, smoke.SOURCE_QUERY)}
+    if not {args.target, changed.target} <= instances:
+        raise AssertionError("retargeting test did not retain both old and new target series")
+    print("PASS: retargeted checks succeed while old-target history remains", flush=True)
 
 
 def main() -> None:
@@ -126,7 +163,7 @@ def main() -> None:
     try:
         startup = ("up", "--build", "-d") if args.demo else ("up", "-d")
         compose(*startup)
-        wait_for(lambda: smoke.check(url))
+        wait_for(lambda: smoke.check(url, target=args.target))
         services = set(compose("ps", "--services", "--status", "running").split())
         expected = {"collector", "prometheus", "grafana"}
         if args.demo:
@@ -134,11 +171,13 @@ def main() -> None:
         if services != expected:
             raise AssertionError("unexpected services in dedicated test project")
         if args.demo:
-            check_service_recovery(compose, url)
+            check_service_recovery(compose, url, target=args.target)
         else:
             print("PASS: existing Service monitored without starting another Attribution Service", flush=True)
 
-        check_recovery(compose, url)
+        check_recovery(compose, url, target=args.target)
+        if args.demo:
+            check_retargeting(compose, args, url)
     finally:
         compose("down")
         print("Stopped dedicated test containers; retained volumes; external Services untouched", flush=True)

@@ -3,6 +3,7 @@
 
 """Check metric freshness using Prometheus response semantics, and validate the shipped configuration."""
 
+import http.client
 import io
 import json
 import subprocess
@@ -15,10 +16,11 @@ import smoke
 import yaml
 
 ROOT = Path(__file__).parent
+TARGET = "localhost:8000"
 
 
 def point(value="1", version="test-build"):
-    return [{"metric": {"version": version}, "value": [1000, value]}]
+    return [smoke.Sample({"version": version, "instance": TARGET}, 1000.0, float(value))]
 
 
 @pytest.mark.parametrize("sample_time", ["999", "910", "1001", "NaN"])
@@ -27,10 +29,10 @@ def test_stored_sample_time_not_evaluation_time_controls_freshness(sample_time):
     with patch.object(smoke, "query", side_effect=[point(), point(sample_time)] * 3):
         with patch.object(smoke.time, "time", return_value=1000), patch.object(smoke, "check_http_metrics"):
             if sample_time == "999":
-                smoke.check("http://localhost")
+                smoke.check("http://localhost", target=TARGET)
             else:
                 with pytest.raises(smoke.SmokeFailure, match="Collector scrape: sample stale or missing"):
-                    smoke.check("http://localhost")
+                    smoke.check("http://localhost", target=TARGET)
 
 
 @pytest.mark.parametrize("since", [998, 999, 1000])
@@ -38,10 +40,10 @@ def test_recovery_requires_samples_newer_than_the_restart(since):
     with patch.object(smoke, "query", side_effect=[point(), point("999")] * 3):
         with patch.object(smoke.time, "time", return_value=1000), patch.object(smoke, "check_http_metrics"):
             if since < 999:
-                smoke.check("http://localhost", since=since)
+                smoke.check("http://localhost", target=TARGET, since=since)
             else:
                 with pytest.raises(ValueError, match="after recovery"):
-                    smoke.check("http://localhost", since=since)
+                    smoke.check("http://localhost", target=TARGET, since=since)
 
 
 @pytest.mark.parametrize("rows", [[], point() * 2, point("0"), point(version="")])
@@ -67,14 +69,18 @@ def test_query_rejects_incomplete_responses(payload):
 
 
 def test_queries_include_datasource_encoded_expression_and_history_time():
-    payload = {"status": "success", "data": {"resultType": "vector", "result": point()}}
+    payload = {
+        "status": "success",
+        "data": {"resultType": "vector", "result": [{"metric": {"version": "test"}, "value": [1000, "1"]}]},
+    }
     with patch.object(smoke.urllib.request, "build_opener") as opener:
         opener.return_value.open.return_value = io.BytesIO(json.dumps(payload).encode())
-        smoke.query("http://localhost/", smoke.VERSION_QUERY, at=123.5)
+        rows = smoke.query("http://localhost/", smoke.VERSION_QUERY, at=123.5)
         url = opener.return_value.open.call_args.args[0]
     assert "/proxy/uid/attribution-prometheus/api/v1/query?query=" in url
     assert "%7Bjob%3D%22attribution-service%22%7D" in url
     assert "time=123.5" in url
+    assert rows == [smoke.Sample({"version": "test"}, 1000.0, 1.0)]
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
@@ -105,9 +111,11 @@ def test_only_explicit_demo_can_build_or_stop_a_service(demo):
         patch.object(integration, "wait_for"),
         patch.object(integration, "check_recovery"),
         patch.object(integration, "check_service_recovery") as service_recovery,
+        patch.object(integration, "check_retargeting") as retargeting,
     ):
         integration.main()
     assert service_recovery.call_count == int(demo)
+    assert retargeting.call_count == int(demo)
     assert compose.call_args_list[1].args == (("up", "--build", "-d") if demo else ("up", "-d"))
     assert compose.call_args_list[-1].args == ("down",)
 
@@ -149,7 +157,7 @@ def test_failed_metric_identifies_the_affected_hop(collector, service, version, 
     samples = [point(collector), point("999"), point(service), point("999"), point(version), point("999")]
     with patch.object(smoke, "query", side_effect=samples), patch.object(smoke.time, "time", return_value=1000):
         with pytest.raises(smoke.SmokeFailure, match=reason):
-            smoke.check("http://localhost")
+            smoke.check("http://localhost", target=TARGET)
 
 
 @pytest.mark.parametrize("response", [OSError("private-backend-detail"), ValueError("private-backend-detail")])
@@ -167,7 +175,7 @@ def test_datasource_errors_do_not_include_backend_details(response):
 )
 def test_cli_prints_safe_reason_without_backend_details(error, capsys):
     with (
-        patch("sys.argv", ["smoke.py", "--timeout", "1"]),
+        patch("sys.argv", ["smoke.py", "--target", TARGET, "--timeout", "1"]),
         patch.object(smoke, "check", side_effect=error),
         patch.object(smoke.time, "monotonic", side_effect=[0, 2]),
         pytest.raises(SystemExit) as exit_error,
@@ -208,15 +216,15 @@ def test_http_counter_and_histogram_must_have_valid_consistent_values(counter, c
         patch.object(smoke.time, "time", return_value=1000),
     ):
         if passes:
-            smoke.check_http_metrics("http://localhost")
-            assert query.call_args_list[0].args[1] == smoke.HTTP_COUNTER_QUERY
-            assert query.call_args_list[2].args[1] == smoke.HTTP_COUNT_QUERY
-            assert query.call_args_list[4].args[1] == smoke.HTTP_SUM_QUERY
-            assert query.call_args_list[6].args[1] == smoke.HTTP_BUCKET_QUERY
+            smoke.check_http_metrics("http://localhost", target=TARGET)
+            assert query.call_args_list[0].args[1] == smoke.service_query(smoke.HTTP_COUNTER_QUERY, TARGET)
+            assert query.call_args_list[2].args[1] == smoke.service_query(smoke.HTTP_COUNT_QUERY, TARGET)
+            assert query.call_args_list[4].args[1] == smoke.service_query(smoke.HTTP_SUM_QUERY, TARGET)
+            assert query.call_args_list[6].args[1] == smoke.service_query(smoke.HTTP_BUCKET_QUERY, TARGET)
             assert all(call.kwargs["at"] == 1000 for call in query.call_args_list)
         else:
             with pytest.raises(smoke.SmokeFailure):
-                smoke.check_http_metrics("http://localhost")
+                smoke.check_http_metrics("http://localhost", target=TARGET)
 
 
 @pytest.mark.parametrize("rows", [[], point() * 2])
@@ -225,7 +233,125 @@ def test_missing_or_duplicate_http_metrics_fail(rows):
         patch.object(smoke, "query", return_value=rows),
         pytest.raises(smoke.SmokeFailure, match="HTTP metrics missing"),
     ):
-        smoke.check_http_metrics("http://localhost")
+        smoke.check_http_metrics("http://localhost", target=TARGET)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        None,
+        {},
+        {"metric": [], "value": [1000, "1"]},
+        {"metric": {"bad": 1}, "value": [1000, "1"]},
+        {"metric": {}, "value": []},
+        {"metric": {}, "value": [1000, "invalid-metric-sample"]},
+        {"metric": {}, "value": ["NaN", "1"]},
+    ],
+)
+def test_malformed_samples_are_rejected_without_printing_contents(row):
+    with pytest.raises(smoke.SmokeFailure) as error:
+        smoke.parse_sample(row)
+    assert "invalid-metric-sample" not in str(error.value)
+
+
+@pytest.mark.parametrize("target", [None, "", "http://localhost:8000", "localhost:0", "localhost:65536"])
+def test_service_target_must_be_explicit_valid_host_and_port(target):
+    with pytest.raises(smoke.SmokeFailure):
+        smoke.validate_target(target)
+
+
+def test_every_service_query_is_scoped_to_current_target_not_retained_instances():
+    with (
+        patch.object(smoke, "query", side_effect=[point(), point("999")] * 7) as query,
+        patch.object(smoke.time, "time", return_value=1000),
+    ):
+        smoke.check("http://localhost", target=TARGET)
+    expressions = [call.args[1] for call in query.call_args_list]
+    service_expressions = [expression for expression in expressions if 'job="attribution-service"' in expression]
+    assert len(service_expressions) == 12
+    assert all('instance="localhost:8000"' in expression for expression in service_expressions)
+    assert smoke.service_query(smoke.SOURCE_QUERY, "service-b:8000") == (
+        'up{instance="service-b:8000",job="attribution-service"}'
+    )
+
+
+@pytest.mark.parametrize("restored_timestamp", [999, 998])
+def test_history_check_compares_stored_timestamp_even_when_version_results_match(restored_timestamp):
+    with (
+        patch.object(smoke, "query", side_effect=[point(), point()]),
+        patch.object(smoke, "stored_timestamp", side_effect=[999, restored_timestamp]),
+        patch.object(integration, "wait_for"),
+        patch.object(integration.time, "time", return_value=1000),
+    ):
+        if restored_timestamp == 999:
+            integration.check_recovery(Mock(), "http://localhost", target=TARGET)
+        else:
+            with pytest.raises(AssertionError, match="history was not preserved"):
+                integration.check_recovery(Mock(), "http://localhost", target=TARGET)
+
+
+@pytest.mark.parametrize("restamped", [False, True])
+def test_cached_source_timestamp_must_not_advance_with_downstream_scrapes(restamped):
+    samples = [1001, 1001 if restamped else 999]
+    with patch.object(smoke, "stored_timestamp", side_effect=samples):
+        if restamped:
+            with pytest.raises(AssertionError, match="new timestamp"):
+                integration.assert_cached_timestamp(
+                    "http://localhost", smoke.VERSION_QUERY, previous_scrape=1000, expected=999
+                )
+        else:
+            integration.assert_cached_timestamp(
+                "http://localhost", smoke.VERSION_QUERY, previous_scrape=1000, expected=999
+            )
+
+
+@pytest.mark.parametrize(
+    "error", [http.client.IncompleteRead(b"private-backend-detail", 1), http.client.RemoteDisconnected()]
+)
+def test_http_protocol_failures_become_safe_retryable_smoke_failures(error):
+    with patch.object(smoke.urllib.request, "build_opener") as opener:
+        opener.return_value.open.side_effect = error
+        with pytest.raises(smoke.SmokeFailure, match="datasource unavailable") as failure:
+            smoke.query("http://localhost", smoke.VERSION_QUERY)
+    assert "private-backend-detail" not in str(failure.value)
+
+
+def test_cli_retries_safe_transport_failure_and_then_succeeds():
+    with (
+        patch("sys.argv", ["smoke.py", "--target", TARGET]),
+        patch.object(smoke, "check", side_effect=[smoke.SmokeFailure("datasource unavailable"), None]) as check,
+        patch.object(smoke.time, "sleep"),
+    ):
+        smoke.main()
+    assert check.call_count == 2
+
+
+def test_integration_retries_safe_transport_failure_and_then_succeeds():
+    check = Mock(side_effect=[smoke.SmokeFailure("datasource unavailable"), None])
+    with patch.object(integration.time, "sleep"):
+        integration.wait_for(check)
+    assert check.call_count == 2
+
+
+def test_retargeting_keeps_both_histories_but_checks_only_new_instance():
+    with patch("sys.argv", ["integration.py", "--demo"]):
+        args = integration.parse_arguments()
+    new_target = "attribution-monitoring-test-existing-attribution-service-1:8000"
+    rows = [
+        smoke.Sample({"instance": "attribution-service:8000"}, 1000, 1),
+        smoke.Sample({"instance": new_target}, 1000, 1),
+    ]
+    compose, retargeted = Mock(), Mock()
+    with (
+        patch.object(integration, "compose_command", return_value=retargeted) as factory,
+        patch.object(integration, "wait_for"),
+        patch.object(smoke, "query", return_value=rows),
+    ):
+        integration.check_retargeting(compose, args, "http://localhost")
+    compose.assert_called_once_with("down")
+    retargeted.assert_called_once_with("up", "-d")
+    assert factory.call_args.args[0].target == new_target
+    assert args.target == "attribution-service:8000"
 
 
 @pytest.mark.parametrize(
@@ -261,6 +387,7 @@ def test_configurations_are_connected_and_keep_exposure_local():
     scrape = collector["receivers"]["prometheus"]["config"]["scrape_configs"][0]
     assert scrape["static_configs"][0]["targets"] == ["${env:MONITORING_SERVICE_TARGET}"]
     assert collector["service"]["pipelines"]["metrics"]["exporters"] == ["prometheus"]
+    assert collector["exporters"]["prometheus"]["send_timestamps"] is True
     prometheus = yaml.safe_load((ROOT / "prometheus.yaml").read_text())
     assert prometheus["scrape_configs"][0]["static_configs"][0]["targets"] == ["collector:8889"]
     datasource = yaml.safe_load((ROOT / "grafana/datasources.yaml").read_text())["datasources"][0]

@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 def test_reference_monitoring_smoke_check_contract():
-    """Run the offline tests without requiring Docker, a running Service or monitoring backends."""
+    """Run the offline contracts without Docker or live monitoring backends."""
     root = Path(__file__).resolve().parents[2]
     result = subprocess.run(
         [

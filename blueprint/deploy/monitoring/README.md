@@ -73,8 +73,9 @@ example beyond localhost.
 
 Prerequisites: Docker with Compose v2, permission to run local containers,
 Python 3.11+ for the smoke check, network access to pull the pinned monitoring
-images, and free localhost ports 19090 and 13000. Only the demo needs port 18000
-and a Service build. Use a dedicated checkout and run from the repository root.
+images, and free localhost monitoring ports: 19091/13001 for an existing Service,
+or 19090/13000 for the demo. Only the demo needs port 18000 and a Service build.
+Use a dedicated checkout and run from the repository root.
 
 ### Monitor an existing Service (no Service build or second instance)
 
@@ -84,14 +85,20 @@ on the Docker host, for example the demo below on port 18000:
 
 ```bash
 export MONITORING_SERVICE_TARGET=host.docker.internal:18000
-docker compose -p attribution-monitoring -f blueprint/deploy/monitoring/compose.yaml config --quiet
-docker compose -p attribution-monitoring -f blueprint/deploy/monitoring/compose.yaml up -d
-python3 blueprint/deploy/monitoring/smoke.py
+export MONITORING_GRAFANA_PORT=13001
+export MONITORING_PROMETHEUS_PORT=19091
+export COMPOSE_PROFILES=
+docker compose -p attribution-monitoring-existing -f blueprint/deploy/monitoring/compose.yaml config --quiet
+docker compose -p attribution-monitoring-existing -f blueprint/deploy/monitoring/compose.yaml up -d
+python3 blueprint/deploy/monitoring/smoke.py --grafana-url http://127.0.0.1:13001
 ```
 
 Only Collector, Prometheus and Grafana start. No Service is built, started,
 reconfigured or stopped. The target is required; missing configuration fails
-before startup. Keep it set for subsequent Compose commands.
+before startup. Keep these environment settings for subsequent Compose commands.
+Clearing `COMPOSE_PROFILES` prevents an inherited `demo` or `*` profile from
+starting another Service. This project and its monitoring ports are separate
+from the demonstration project below, so either example can be followed first.
 `localhost` inside Collector refers to the Collector itself. Docker Desktop
 provides `host.docker.internal`; the Compose host-gateway mapping also supports
 Linux hosts. On Linux, a host Service bound only to 127.0.0.1 may not be reachable
@@ -106,12 +113,21 @@ dependencies. Do not enable this profile when monitoring an existing Service.
 
 ```bash
 export MONITORING_SERVICE_TARGET=attribution-service:8000
-docker compose -p attribution-monitoring -f blueprint/deploy/monitoring/compose.yaml config --quiet
-docker compose -p attribution-monitoring -f blueprint/deploy/monitoring/compose.yaml --profile demo up --build -d
+export MONITORING_SERVICE_PORT=18000
+export MONITORING_GRAFANA_PORT=13000
+export MONITORING_PROMETHEUS_PORT=19090
+export COMPOSE_PROFILES=
+docker compose -p attribution-monitoring-demo -f blueprint/deploy/monitoring/compose.yaml config --quiet
+docker compose -p attribution-monitoring-demo -f blueprint/deploy/monitoring/compose.yaml --profile demo up --build -d
 python3 blueprint/deploy/monitoring/smoke.py
 ```
 
 ### View the metrics
+
+The smoke check requires the configured Service instance, taken from
+`MONITORING_SERVICE_TARGET` or an explicit `--target host:port`. Service queries
+are scoped to that instance, so retained history from a previous target does not
+create ambiguous results after retargeting. There is no need to delete history.
 
 The smoke check queries the actual Service version through Grafana's provisioned
 Prometheus datasource and checks both scrape hops. It also checks the existing
@@ -122,8 +138,9 @@ bucket. These use one query evaluation time to avoid mixing scrapes.
 It exits nonzero on missing, stale or failed samples. It makes read-only requests
 and creates no workloads. It verifies the monitoring path, not successful attribution.
 
-Open <http://127.0.0.1:13000>, then Explore, select **Attribution Prometheus**,
-choose Code mode and query:
+Open <http://127.0.0.1:13000> for the demo or <http://127.0.0.1:13001> for the
+existing-Service example. In Explore, select **Attribution Prometheus**, choose
+Code mode and query:
 
 ```promql
 nvidia_attribution_service_version_info{job="attribution-service"}
@@ -146,12 +163,16 @@ port can read these metrics. This is not a remotely exposed production setup.
 | `nvidia_attribution_service_version_info` | The Service version, not processing progress. |
 
 A value of zero means the corresponding scrape failed. An absent series means
-unknown, not healthy. The Collector expires retained metrics after 30 seconds;
-Prometheus keeps historical data. Do not infer current Service health from a
+unknown, not healthy. The Collector preserves source sample timestamps and
+expires retained metrics after 30 seconds; downstream scrapes must not make
+cached Service samples look fresh. Prometheus keeps historical data. Sample
+freshness establishes collection freshness, not application progress or evidence
+completeness. Do not infer current Service health from a
 version metric alone. No alert rules or external outage detector are included.
 
-If startup or the smoke check fails, use `docker compose -p attribution-monitoring
+If startup or the smoke check fails, use `docker compose -p attribution-monitoring-existing
 -f blueprint/deploy/monitoring/compose.yaml ps` and the equivalent `logs` command.
+Use `-p attribution-monitoring-demo` for the demo project instead.
 Check Service startup, scrape targets, datasource provisioning and port conflicts
 before retrying. Smoke failures identify the Collector scrape, Service scrape,
 Service version, datasource connection or HTTP metric checks without printing
@@ -189,8 +210,17 @@ reproducible configuration, not a claim of immutable base-image digests.
 
 ## Stop, retain and remove
 
+Stop the project you started, using its environment settings. For monitoring an
+existing Service:
+
 ```bash
-docker compose -p attribution-monitoring -f blueprint/deploy/monitoring/compose.yaml --profile demo down
+docker compose -p attribution-monitoring-existing -f blueprint/deploy/monitoring/compose.yaml down
+```
+
+For the separate demonstration project, including its disposable Service:
+
+```bash
+docker compose -p attribution-monitoring-demo -f blueprint/deploy/monitoring/compose.yaml --profile demo down
 ```
 
 This stops only this Compose project (including its optional demo Service) and
@@ -228,8 +258,9 @@ python3 blueprint/deploy/monitoring/integration.py --target host.docker.internal
 This starts a separate monitoring-only project on ports 13001/19091. It checks
 that no second Service starts, stops and restores only that project's Collector,
 then recreates the monitoring stack without deleting volumes. It verifies the
-same historical sample at a fixed evaluation time before and after recreation,
-plus fresh successful scrapes. It finally stops its monitoring containers and
+same historical value, labels and underlying stored timestamp at a fixed
+evaluation time before and after recreation, plus fresh successful scrapes.
+It finally stops its monitoring containers and
 retains test volumes. The supplied Service remains untouched. Use a fresh
 `--project attribution-monitoring-test-NAME` if that test project has containers;
 the script refuses to operate on an already-running project. Port flags allow
@@ -246,7 +277,10 @@ python3 blueprint/deploy/monitoring/integration.py --demo --project attribution-
 This builds a Service from the checkout using the existing `demo` Compose profile,
 publishes it on localhost port 18001, and deliberately stops/restarts **only that
 test project's Service**. It tests Service and Collector outages, recovery with
-new stored samples, HTTP metric conversion and history after stack recreation.
+new stored samples, preservation of cached source timestamps, HTTP metric
+conversion and exact history after stack recreation. It also retargets to a
+different address for its own Service, preserving both target histories while
+requiring the smoke check to succeed for the new instance.
 It removes its dedicated containers afterward and retains monitoring volumes.
 It never stops an external Service. Use `--service-port`, `--grafana-port` and
 `--prometheus-port` if these localhost ports are already in use. The script rejects
