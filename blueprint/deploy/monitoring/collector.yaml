@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: attribution-service
+          scrape_interval: 5s
+          scrape_timeout: 3s
+          static_configs:
+            - targets: ["${env:MONITORING_SERVICE_TARGET}"]
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 128
+    spike_limit_mib: 32
+  batch:
+    timeout: 1s
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+
+exporters:
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    # Do not leave an old successful scrape indefinitely visible during an outage.
+    metric_expiration: 30s
+
+service:
+  pipelines:
+    metrics:
+      receivers: [prometheus]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus]

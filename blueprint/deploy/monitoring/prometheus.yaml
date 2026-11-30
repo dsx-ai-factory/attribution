@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+global:
+  scrape_interval: 5s
+  scrape_timeout: 3s
+
+scrape_configs:
+  - job_name: attribution-collector
+    # Retain the source job/instance exported by the Collector. Prometheus's
+    # own up metric still identifies whether it could scrape the Collector.
+    honor_labels: true
+    static_configs:
+      - targets: [collector:8889]
