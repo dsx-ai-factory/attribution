@@ -697,9 +697,9 @@ platform. Without this section, Blueprint reports nothing and runs as before.
 | Field             | Required                | Default         | Meaning |
 | ----------------- | ----------------------- | --------------- | ------- |
 | `installation_id` | Yes, to turn it on      | None            | Stable ID of this deployment, such as `example-slurm`. |
-| `path`            | No                      | None            | Processing-path label, such as `production` or `test`. Without it, passes are unlabeled, never assumed to be production. |
+| `path`            | No                      | None            | Processing-path label within the environment, such as `nightly`, `production` or `test`. Without it, passes are unlabeled, never assumed to be production. |
 | `log_file`        | No                      | Standard error  | File that records are appended to. Without it, records go to standard error, mixed with Blueprint's own log lines. |
-| `environment`     | No                      | None            | Deployment environment label carried by every record, such as `production` or `staging`. |
+| `environment`     | No                      | None            | Deployment environment label carried by every record, such as `production` or `staging`. It names where the installation runs, while `path` names a processing path within it. |
 | `cluster`         | No                      | None            | Cluster whose jobs this configuration attributes. Records and metrics use it for executions that do not name their cluster themselves. |
 | `heartbeat_seconds` | No                    | `60`            | Seconds between `heartbeat` records while a pass runs, from 0 to 3600. `0` turns heartbeats off. A heartbeat shows that the process is alive, not that it makes progress. |
 
@@ -736,7 +736,7 @@ Example:
 ```toml
 [reporting]
 installation_id = "example-slurm"
-path = "production"
+path = "nightly"
 environment = "production"
 cluster = "example-cluster"
 log_file = "/var/log/attribution/records.jsonl"
