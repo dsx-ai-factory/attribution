@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import socket
+
 import pytest
 import requests
 
@@ -551,11 +553,18 @@ def test_the_api_binds_to_the_host_it_is_given(tmp_path):
         server.shutdown()
 
 
-def test_the_api_binds_to_an_ipv6_host(tmp_path):
+def _has_ipv6_loopback() -> bool:
     try:
-        server = serve_api(HealthState(), SQLitePlacementStore(str(tmp_path / "p.db")), 0, "team-a", host="::1")
-    except OSError as error:  # a host without IPv6 loopback
-        pytest.skip(f"no IPv6 loopback: {error}")
+        with socket.socket(socket.AF_INET6) as sock:
+            sock.bind(("::1", 0))
+    except OSError:
+        return False
+    return True
+
+
+@pytest.mark.skipif(not _has_ipv6_loopback(), reason="this host has no IPv6 loopback")
+def test_the_api_binds_to_an_ipv6_host(tmp_path):
+    server = serve_api(HealthState(), SQLitePlacementStore(str(tmp_path / "p.db")), 0, "team-a", host="::1")
     try:
         assert server.server_address[0] == "::1"
         port = server.server_address[1]

@@ -6,6 +6,7 @@
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -157,4 +158,31 @@ def test_a_started_daemon_serves_its_gauges_on_the_scrape_endpoint(tmp_path):
     labels = re.escape('{cluster="cluster-e",namespace="team-a"')
     for name in ("attribution_daemon_ready", "attribution_daemon_watches_disabled", "attribution_daemon_coverage_gaps"):
         assert re.search(rf"^{name}{labels}[,}}]", result.stdout, re.MULTILINE), name
+
+
+def _render(*settings: str) -> str:
+    chart = Path(__file__).parents[3] / "deploy" / "kubernetes-daemon"
+    command = ["helm", "template", "release", str(chart), *[arg for setting in settings for arg in ("--set", setting)]]
+    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not installed")
+@pytest.mark.parametrize(
+    "settings",
+    [("metrics=null",), ("metrics.enabled=false", "metrics.podAnnotations.prometheus\\.io/scrape=true")],
+    ids=["metrics-absent", "annotations-while-disabled"],
+)
+def test_the_chart_renders_without_metrics(settings):
+    """A release upgraded with --reuse-values may lack metrics; disabled metrics leave no port or annotation."""
+    rendered = _render(*settings)
+    assert "kind: StatefulSet" in rendered
+    assert "ATTRIBUTION_METRICS_ADDR" not in rendered
+    assert "prometheus.io/scrape" not in rendered
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not installed")
+def test_the_chart_renders_metrics_when_enabled():
+    rendered = _render("metrics.enabled=true", "metrics.podAnnotations.prometheus\\.io/scrape=true")
+    assert 'value: "0.0.0.0:9464"' in rendered
+    assert "prometheus.io/scrape" in rendered
 
