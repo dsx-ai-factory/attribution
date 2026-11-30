@@ -112,8 +112,17 @@ returned), `truncated` (a query stopped at a limit before reading its whole
 window), `rejected` (the Attribution Service accepted no entries), `not_sent`
 (no observation reached the Service), `unavailable` (the backend could not be
 reached, timed out, or returned an HTTP 5xx or 429 status) and
-`collection_failed` (any other collection error, such as a missing or
-unreadable local file, reason `missing_file` or `permission_denied`).
+`collection_failed` (any other error that the connector raised, with its
+reason, such as `missing_file`, `permission_denied` or `exception`).
+
+The `local_file` connector raises no error for a missing or unreadable file:
+it returns no observations, so the evidence is `empty`, not
+`collection_failed`, and a required source that reads a missing file raises
+no `AttributionRequiredEvidenceFailing`. A run of `empty` results for such a
+source on the evidence panels is the only sign until
+[pull request #355](https://github.com/dsx-ai-factory/attribution/pull/355)
+reports it as a collection error; refer to
+[Operational status](operational_status.md).
 
 Which sources are required is a property of the deployment, so it is set in
 the alert rules, not in Blueprint.
@@ -137,7 +146,9 @@ missing or cannot be read, such as a deleted SQLite database, the record is
 `failed` with reason `missing_file` or `permission_denied`, and the file is
 not created. It counts each lookup in `attribution.output.read_backs` and
 exits with code 1 when any result is not verified. Run it from a schedule
-after the passes, such as every hour.
+after the passes, such as every hour. A line of the records file that is not a
+JSON object, such as one cut short when a process was killed, is skipped
+without a warning.
 
 Each configuration checks only the deliveries whose `config` label is its
 own name, the configuration file name without `.toml`, as its passes label
@@ -196,6 +207,12 @@ target versions, and for each configuration its schedule (`scheduled`,
 lists the required outputs and evidence sources and the planned maintenance
 windows. The renderer turns them into `attribution:` series, so an installation
 that never reports still raises an alert, and into alerts timed by the tier.
+The package needs no canary or synthetic job for this.
+A `scheduled` check's deadline counts from its last finished pass, so a
+schedule is an interval. Weekday, calendar or cron schedules are not
+supported: for a pass that runs only on weekdays, set the deadline to the
+longest gap, such as `3d`, or declare the quiet days as `maintenance`
+windows.
 `--check` validates the file without writing. Every problem in the file is
 reported at once, and an invalid file exits with code 1. A repeated key, a
 check listed twice for the same path are errors.
