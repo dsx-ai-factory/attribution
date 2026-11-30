@@ -30,7 +30,7 @@ from app.attributor import (
 from app.exceptions import ResponseModel
 from app.util import HashableModel, to_zoneinfo
 
-# Legacy V1 `workload.type` values that name a scheduler.
+# Legacy V1 `workload.type` values that name a scheduler. 
 _V1_TYPE_TO_SCHEDULER: dict[WorkloadTypeEnum, Scheduler] = {
     WorkloadTypeEnum.SLURM: Scheduler.SLURM,
     WorkloadTypeEnum.KUEUE: Scheduler.KUEUE,
@@ -71,10 +71,6 @@ class AttributorInfoV1(HashableModel):
     metadata: AttributorMetadata
     parameters: AttributionParameters = Field(default_factory=AttributionParameters)
 
-    def address_nodes(self) -> dict[str, str]:
-        """V1 carries no address-to-node map."""
-        return {}
-
     def to_lib_jobinfo(self) -> JobInfo:
         """Translate the V1 wire payload into a lib ``JobInfo`` for attribution."""
         w = self.workload
@@ -101,7 +97,7 @@ class AttributorInfoV1(HashableModel):
             timezone=to_zoneinfo(w.job_start_time),
             node_to_ranks=node_to_ranks,
         )
-        # V1 has no `workload.scheduler` wire field so derive the scheduler from the
+        # V1 has no `workload.scheduler` wire field so derive the scheduler from the 
         # legacy `type` here.
         scheduler = _V1_TYPE_TO_SCHEDULER.get(w.type)
         if scheduler is not None:

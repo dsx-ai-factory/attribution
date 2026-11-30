@@ -102,7 +102,8 @@ class Format(str, Enum):
         - an optional `ts` (Unix nanoseconds, meaning "this entry occurred no later than this time") and
         - an optional `resources` (the exact string `"AllJobResources"`, or an array naming exactly one
             `{"kind": "node", "hostname": ...}` optionally alongside `{"kind": "replica", "name": ...}`
-            objects).
+            objects; a replica's optional `address`, such as a pod IP, maps that address to the entry's
+            node for rules that find it in a log line).
         Any other key is rejected.
 
       Entries are time-filtered only by the context's `time_interval`; a null bound is unbounded on that

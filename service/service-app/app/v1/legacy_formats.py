@@ -186,9 +186,11 @@ class Format(StrEnum):
           May be parsed from body and/or dropped if none given for some sources.
         - `resources` (optional): What this entry is about. Either the exact string `"AllJobResources"`
           or an array naming exactly one `{"kind": "node", "hostname": ...}`, optionally alongside
-          `{"kind": "replica", "name": ...}` objects, which are recorded but not attributed on. An array
-          naming several nodes, or a hostname outside the job, is invalid and handled like an entry naming
-          no node. Node may be parsed from body and/or dropped if none given for some sources.
+          `{"kind": "replica", "name": ...}` objects, which are recorded but not attributed on. A replica's
+          optional `address`, such as a pod IP, maps that address to the entry's node for rules that find
+          it in a log line. An array naming several nodes, or a hostname outside the job, is invalid and
+          handled like an entry naming no node. Node may be parsed from body and/or dropped if none given
+          for some sources.
       - Any other key in an entry is rejected.
 
       Unlike every other format, entries here are only time-filtered by the observation context's
@@ -214,8 +216,8 @@ class Format(StrEnum):
           or names an invalid one, is recorded against every job resource instead of dropped. An explicit
           `"AllJobResources"` skips the prefix parse altogether.
         - A body that starts with Ray's `(Name pid=N, ip=ADDR)` prefix belongs to the job node at the last
-          `ip=`, in place of the declared or parsed node, when the address maps to a job node or is a job
-          node's name.
+          `ip=`, in place of the declared or parsed node, when the address maps to a job node (through a
+          replica `address` or the hostname mapping) or is a job node's name.
       - `syslog` & `health_check`: the node is parsed from the hostname field of the body.
       - `ufmlog`:
         - `ts` can be null, in which case the entry is kept and treated as untimed.
