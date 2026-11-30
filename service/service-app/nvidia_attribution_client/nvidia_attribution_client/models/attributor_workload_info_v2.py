@@ -40,7 +40,8 @@ class AttributorWorkloadInfoV2(BaseModel):
     username: StrictStr
     last_tflops_time: Optional[datetime] = None
     framework: StrictStr
-    __properties: ClassVar[List[str]] = ["id", "type", "scheduler", "srun_cmd", "job_start_time", "timezone", "job_end_time", "interest_start_time", "interest_end_time", "exit_code_signal", "cancelled_by", "time_limit", "failed_node", "status", "nodes", "name", "username", "last_tflops_time", "framework"]
+    address_nodes: Optional[Dict[str, StrictStr]] = None
+    __properties: ClassVar[List[str]] = ["id", "type", "scheduler", "srun_cmd", "job_start_time", "timezone", "job_end_time", "interest_start_time", "interest_end_time", "exit_code_signal", "cancelled_by", "time_limit", "failed_node", "status", "nodes", "name", "username", "last_tflops_time", "framework", "address_nodes"]
 
     model_config = ConfigDict(
         validate_by_name=True,
@@ -131,6 +132,11 @@ class AttributorWorkloadInfoV2(BaseModel):
         if self.last_tflops_time is None and "last_tflops_time" in self.model_fields_set:
             _dict['last_tflops_time'] = None
 
+        # set to None if address_nodes (nullable) is None
+        # and model_fields_set contains the field
+        if self.address_nodes is None and "address_nodes" in self.model_fields_set:
+            _dict['address_nodes'] = None
+
         return _dict
 
     @classmethod
@@ -161,7 +167,8 @@ class AttributorWorkloadInfoV2(BaseModel):
             "name": obj.get("name"),
             "username": obj.get("username"),
             "last_tflops_time": obj.get("last_tflops_time"),
-            "framework": obj.get("framework")
+            "framework": obj.get("framework"),
+            "address_nodes": obj.get("address_nodes")
         })
         return _obj
 

@@ -387,6 +387,8 @@ class AttributionOrchestrator:
             workload["cancelled_by"] = ctx["cancelled_by"]
         if "time_limit" in ctx:
             workload["time_limit"] = ctx["time_limit"]
+        if ctx.get("address_nodes"):
+            workload["address_nodes"] = ctx["address_nodes"]
 
         return AttributorInfoV2.model_validate(
             {
