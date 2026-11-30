@@ -20,6 +20,7 @@ from collections.abc import Iterator, Mapping
 import pytest
 
 from attribution_blueprint.monitoring import Expectations, RuleRenderer
+from attribution_blueprint.monitoring.dashboards import dashboards
 from attribution_blueprint.monitoring.rules import DEFAULT_RECORDS_SELECTOR, unfinished_executions
 
 LOKI = os.environ.get("LOKI") or shutil.which("loki")
@@ -202,6 +203,38 @@ def test_a_ticket_check_raises_its_record_alerts_as_tickets_and_a_paging_check_s
 
     assert routed_to("quiet", "test", 120) == ["ticket"]
     assert routed_to("loud", None, 60) == ["page", "ticket"]
+
+
+def test_an_optional_output_that_fails_shows_on_the_delivery_dashboard_and_raises_no_alert(loki):
+    """Only required outputs page; an optional one's failures are for the dashboards."""
+    inst = "optional-output"
+    rules = RuleRenderer(
+        Expectations.parse(
+            {
+                "installations": [
+                    {"installation": inst, "owner": "o", "required_outputs": ["db"], "min_completeness": 0.5}
+                ]
+            }
+        ),
+        "https://runbooks.example",
+    ).loki()
+    alerts = [rule for group in rules["groups"] for rule in group["rules"]]
+    report = {"config": "c", "source": "report", "destination": "audit"}
+    loki.push(
+        [
+            (120, {**_record(inst, "delivery", "failed", **report), **_execution("e")}),
+            (120, _record(inst, "delivery", "failed", **report)),
+            (120, _record(inst, "delivery", "uncertain", **report)),
+        ]
+    )
+    assert {rule["alert"]: loki.query(rule["expr"]) for rule in alerts} == {rule["alert"]: [] for rule in alerts}
+    (panel,) = (
+        panel
+        for panel in dashboards()["attribution-delivery.json"]["panels"]
+        if panel["title"] == "Deliveries by destination and result"
+    )
+    expr = panel["targets"][0]["expr"].replace("$installation", inst).replace("$__interval", "5m")
+    assert loki.query(expr) == [({"installation_id": inst, "destination": "audit", "status": "failed"}, 1)]
 
 
 def test_unfinished_executions_are_those_started_without_a_finished_record(loki):

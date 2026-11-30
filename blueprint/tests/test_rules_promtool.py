@@ -493,6 +493,25 @@ def test_a_running_pass_with_pending_work_is_stalled_not_hung(tmp_path, rules):
     )
 
 
+def test_a_long_running_pass_that_keeps_finishing_executions_is_neither_stalled_nor_hung(tmp_path, rules):
+    """A pass that runs far past the stall threshold is healthy while executions keep finishing, with work pending
+    and after its last pending execution, until its reporting deadline."""
+    series = [
+        _series("attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "succeeded"}, "0x400"),
+        _series("attribution_pass_last_started_timestamp_seconds", SLURM, "600x400"),
+        _series("attribution_last_progress_timestamp_seconds", SLURM, "_x10 600+60x390"),
+        _series("attribution_contexts_pending", SLURM, "5x60 0x340"),
+        _series("attribution_contexts_in_stage", {**SLURM, "stage": "attribute"}, "1x400"),
+        _fresh_events(),
+    ]
+    quiet = [
+        {"eval_time": at, "alertname": name, "exp_alerts": []}
+        for at in ("50m", "1h", "1h30m", "1h55m")
+        for name in ("AttributionStalled", "AttributionPassHung", "AttributionNotReporting")
+    ]
+    _run(tmp_path, rules, series, quiet)
+
+
 def test_discovery_that_falls_further_behind_alerts_and_catching_up_does_not(tmp_path, rules):
     labels = {**SLURM, "severity": "page", "alerts": "page", "owner": "example-team", "tier": "M3"}
     fired = _alert(
