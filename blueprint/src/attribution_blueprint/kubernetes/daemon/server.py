@@ -23,6 +23,7 @@ def serve_api(
     namespace: str,
     *,
     cluster_id: str = "default",
+    host: str = "0.0.0.0",
 ) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -142,7 +143,7 @@ def serve_api(
         def log_message(self, format, *args):
             return
 
-    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    server = ThreadingHTTPServer((host, port), Handler)
     threading.Thread(target=server.serve_forever, name="kubernetes-daemon-api-server", daemon=True).start()
     return server
 

@@ -541,3 +541,11 @@ def test_daemon_client_finds_retained_history(tmp_path):
         server.server_close()
 
     assert [item["metadata"]["uid"] for item in history["snapshots"]] == ["job-uid-1"]
+
+
+def test_the_api_binds_to_the_host_it_is_given(tmp_path):
+    server = serve_api(HealthState(), SQLitePlacementStore(str(tmp_path / "p.db")), 0, "team-a", host="127.0.0.1")
+    try:
+        assert server.server_address[0] == "127.0.0.1"
+    finally:
+        server.shutdown()
