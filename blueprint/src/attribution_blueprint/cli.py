@@ -28,7 +28,15 @@ from attribution_blueprint.mca import (
 from attribution_blueprint.operational_metrics import PassMetrics, PassObservers, config_fingerprint, start_pass_metrics
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.readback import ReadBack, read_records
-from attribution_blueprint.reporting import PassScope, RecordLogs, ReportingSettings, report_skipped, start_pass
+from attribution_blueprint.reporting import (
+    PassScope,
+    RecordLogs,
+    ReportingSettings,
+    identity_sources,
+    log_identity,
+    report_skipped,
+    start_pass,
+)
 from attribution_blueprint.service_probe import probe_service
 from attribution_blueprint.tracing import start_pass_tracing
 
@@ -332,6 +340,7 @@ def _run_config(
         # A runtime-selectable ECA given neither job IDs nor a window discovers nothing: the smoke-test path.
         not_configured=component in _runtime_eca_components() and effective_ids is None and since is None,
     )
+    log_identity(config.reporting, scope, identity_sources(merged, env_dict, cli_dict))
     outputs = list(zip(config.outputs, config.output_names, strict=False))
     fingerprint = config_fingerprint(merged)
     tracing = start_pass_tracing(scope, config.reporting)

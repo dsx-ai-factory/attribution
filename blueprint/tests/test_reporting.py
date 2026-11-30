@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import requests
+from loguru import logger
 from nvidia_attribution_client import IngestSummaryV2, ObservationResponseV2
 
 from attribution_blueprint import cli, reporting
@@ -653,3 +654,45 @@ def test_a_failing_heartbeat_is_contained(tmp_path, monkeypatch):
     reporter.finish()
     logs.close()
     assert log.dropped >= 1
+
+
+# --- the identity a pass reports as ---------------------------------------------
+
+
+def _cli_log(argv: list[str], monkeypatch) -> list[str]:
+    """Run the CLI and return its log lines; the CLI's own sink setup is skipped so the test sink survives."""
+    monkeypatch.setattr(cli, "_configure_logging", lambda: None)
+    messages: list[str] = []
+    sink = logger.add(messages.append, level="INFO", format="{level} {message}")
+    try:
+        assert cli.main(argv) == 0
+    finally:
+        logger.remove(sink)
+    return messages
+
+
+def test_a_pass_logs_its_reporting_identity_and_where_each_part_came_from(tmp_path, monkeypatch, mocker):
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "nightly.toml"
+    config.write_text(
+        f'[reporting]\ninstallation_id = "site-a"\nenvironment = "production"\nlog_file = "{tmp_path / "r.jsonl"}"\n'
+    )
+    monkeypatch.setenv("NVAB_REPORTING_PATH", "slurm-nightly")
+    mocker.patch("attribution_blueprint.connectors.attribution.AttributionConnector.create_attributor")
+    messages = _cli_log(["--config", str(config), "--connector", "reporting", "cluster", "cluster-a"], monkeypatch)
+    assert [m for m in messages if "identity:" in m] == [
+        "INFO operational reporting on, identity: installation_id=site-a (TOML), path=slurm-nightly (environment), "
+        "environment=production (TOML), cluster=cluster-a (CLI), config=nightly (file name)\n"
+    ]
+
+
+def test_a_pass_without_reporting_logs_that_reporting_is_off(tmp_path, monkeypatch, mocker):
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "plain.toml"
+    config.write_text("")
+    mocker.patch("attribution_blueprint.connectors.attribution.AttributionConnector.create_attributor")
+    messages = _cli_log(["--config", str(config)], monkeypatch)
+    assert [m for m in messages if "identity:" in m] == [
+        "INFO operational reporting off, identity: installation_id unset (default), path unset (default), "
+        "environment unset (default), cluster unset (default), config=plain (file name)\n"
+    ]

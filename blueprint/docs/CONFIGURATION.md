@@ -709,6 +709,13 @@ rules or looks like a credential, such as a token, stops Blueprint before the
 pass starts, with exit code 2, as any invalid setting does. The message does
 not repeat the value.
 
+At the start of each pass, Blueprint logs one line at `INFO` with the identity
+that the pass reports as: `installation_id`, `path`, `environment`, `cluster`
+and the configuration name, and for each one whether it came from the CLI, the
+environment, the TOML file or the default. Use it to check which installation a
+pass reports as when the same configuration runs in several places. The line
+also says when reporting is off.
+
 Records carry the configuration file name without `.toml`, the installed
 Blueprint version, and the window or job IDs that the pass was given. They
 carry the time zone that the launcher set in `TZ`, when it is an IANA time zone

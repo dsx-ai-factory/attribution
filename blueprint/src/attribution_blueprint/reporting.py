@@ -24,6 +24,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from time import monotonic_ns, time
 from typing import Any, TextIO
 
@@ -183,6 +184,58 @@ class ReportingSettings:
         if settings.log_file == "":
             raise ValueError("reporting.log_file must not be empty; leave it out to report to stderr")
         return settings
+
+
+class SettingSource(StrEnum):
+    """Where an effective setting came from, highest precedence first."""
+
+    CLI = "CLI"
+    ENVIRONMENT = "environment"
+    TOML = "TOML"
+    DEFAULT = "default"
+
+
+# The ``[reporting]`` settings that say which installation, path, environment and cluster a pass reports as.
+IDENTITY_SETTINGS = ("installation_id", "path", "environment", "cluster")
+
+
+def identity_sources(
+    merged: Mapping[str, Any], env: Mapping[str, Any], cli: Mapping[str, Any]
+) -> dict[str, SettingSource]:
+    """Return where each identity setting came from, by the precedence ``CLI > environment > TOML > default``.
+
+    ``merged`` is the configuration after merging, and ``env`` and ``cli`` the settings that the environment and the
+    command line gave, so a setting in ``merged`` that neither gave came from the TOML file.
+    """
+    sources: dict[str, SettingSource] = {}
+    for key in IDENTITY_SETTINGS:
+        if key in (cli.get("reporting") or {}):
+            sources[key] = SettingSource.CLI
+        elif key in (env.get("reporting") or {}):
+            sources[key] = SettingSource.ENVIRONMENT
+        elif (merged.get("reporting") or {}).get(key) is not None:
+            sources[key] = SettingSource.TOML
+        else:
+            sources[key] = SettingSource.DEFAULT
+    return sources
+
+
+def log_identity(settings: ReportingSettings | None, scope: PassScope, sources: Mapping[str, SettingSource]) -> None:
+    """Log, at the start of a pass, the identity its records and metrics carry and where each part came from.
+
+    The values are labels that ``ReportingSettings`` has checked, so the line holds no credential.
+    """
+    parts = [
+        _described(key, None if settings is None else getattr(settings, key), sources.get(key, SettingSource.DEFAULT))
+        for key in IDENTITY_SETTINGS
+    ]
+    parts.append(_described("config", scope.config, "file name" if scope.config else "no configuration file"))
+    state = "on" if settings is not None else "off"
+    logger.info(f"operational reporting {state}, identity: {', '.join(parts)}")
+
+
+def _described(name: str, value: str | None, source: str) -> str:
+    return f"{name} unset ({source})" if value is None else f"{name}={value} ({source})"
 
 
 def _optional_text(section: Mapping[str, Any], key: str) -> str | None:
