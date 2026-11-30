@@ -4,8 +4,12 @@
 """Check the daemon's readiness, disabled-watch and history-gap gauges."""
 
 import json
+import os
 import re
+import socket
+import subprocess
 import sys
+import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -110,3 +114,47 @@ def test_a_malformed_metrics_address_stops_the_daemon_with_exit_2(monkeypatch):
     with pytest.raises(SystemExit) as exit_info:
         cli.main()
     assert exit_info.value.code == 2
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def test_a_started_daemon_serves_its_gauges_on_the_scrape_endpoint(tmp_path):
+    """Run the daemon's main in its own process, as deployed, and scrape the endpoint it starts."""
+    pytest.importorskip("kubernetes")
+    pytest.importorskip("opentelemetry.exporter.prometheus")
+    metrics_port = _free_port()
+    script = textwrap.dedent(
+        f"""
+        import sys, urllib.request
+        from unittest import mock
+        from attribution_blueprint.kubernetes.daemon import cli
+        from attribution_blueprint.kubernetes.daemon.health import HealthState
+
+        class FakeDaemon:  # stands in for the watches; main still builds the store, metrics and API
+            def __init__(self, *args, **kwargs):
+                self.health = HealthState()
+
+            def run(self):
+                print(urllib.request.urlopen("http://127.0.0.1:{metrics_port}/metrics", timeout=10).read().decode())
+
+            def stop(self):
+                pass
+
+        sys.argv = ["kubernetes-daemon", "--namespace", "team-a", "--cluster-id", "cluster-e",
+                    "--kubeconfig", "unused", "--sqlite-path", {str(tmp_path / "placements.sqlite")!r},
+                    "--health-host", "127.0.0.1", "--health-port", "{_free_port()}"]
+        with mock.patch.object(cli, "KubernetesDaemon", FakeDaemon), mock.patch("kubernetes.config.load_kube_config"):
+            cli.main()
+        """
+    )
+    env = {**os.environ, "ATTRIBUTION_METRICS_ADDR": f"127.0.0.1:{metrics_port}"}
+    result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr[-2000:]
+    labels = re.escape('{cluster="cluster-e",namespace="team-a"')
+    for name in ("attribution_daemon_ready", "attribution_daemon_watches_disabled", "attribution_daemon_coverage_gaps"):
+        assert re.search(rf"^{name}{labels}[,}}]", result.stdout, re.MULTILINE), name
+

@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+{{- /* A release upgraded with --reuse-values from a chart without metrics has no .Values.metrics. */}}
+{{- $metrics := .Values.metrics | default dict }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -18,9 +20,11 @@ spec:
       labels:
         app.kubernetes.io/name: kubernetes-daemon
         app.kubernetes.io/instance: {{ .Release.Name }}
-{{- with .Values.metrics.podAnnotations }}
+{{- if $metrics.enabled }}
+{{- with $metrics.podAnnotations }}
       annotations:
 {{ toYaml . | indent 8 }}
+{{- end }}
 {{- end }}
     spec:
       serviceAccountName: {{ .Release.Name }}-kubernetes-daemon
@@ -80,17 +84,17 @@ spec:
             - --enable-kai
             - --kai-pod-group-version={{ .Values.integrations.kai.podGroupVersion }}
 {{- end }}
-{{- if .Values.metrics.enabled }}
+{{- if $metrics.enabled }}
           env:
             - name: ATTRIBUTION_METRICS_ADDR
-              value: "0.0.0.0:{{ .Values.metrics.port }}"
+              value: "0.0.0.0:{{ $metrics.port }}"
 {{- end }}
           ports:
             - name: health
               containerPort: 8080
-{{- if .Values.metrics.enabled }}
+{{- if $metrics.enabled }}
             - name: metrics
-              containerPort: {{ .Values.metrics.port }}
+              containerPort: {{ $metrics.port }}
 {{- end }}
           readinessProbe:
             httpGet:

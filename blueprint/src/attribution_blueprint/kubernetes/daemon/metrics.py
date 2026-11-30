@@ -67,6 +67,6 @@ class DaemonMetrics:
         try:
             gaps = self._store.list_coverage_gaps(self._labels["cluster"], self._namespace)  # type: ignore[attr-defined]
         except Exception as error:
-            logger.warning(f"daemon gap metric unavailable: {type(error).__name__}")
+            logger.warning(f"daemon gap metric unavailable: {type(error).__name__}: {error}")
             return []
         return [Observation(sum(1 for gap in gaps if gap.recovered_at is None), self._labels)]

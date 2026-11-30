@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,6 +15,12 @@ from loguru import logger
 from attribution_blueprint.kubernetes.daemon.health import HealthState
 from attribution_blueprint.kubernetes.daemon.models import ResourceSnapshot
 from attribution_blueprint.kubernetes.daemon.store import PlacementStore
+
+
+class _IPv6HTTPServer(ThreadingHTTPServer):
+    """The API server for an IPv6 address such as ``::1``; ThreadingHTTPServer listens on IPv4 only."""
+
+    address_family = socket.AF_INET6
 
 
 def serve_api(
@@ -143,7 +150,8 @@ def serve_api(
         def log_message(self, format, *args):
             return
 
-    server = ThreadingHTTPServer((host, port), Handler)
+    server_class = _IPv6HTTPServer if ":" in host else ThreadingHTTPServer
+    server = server_class((host, port), Handler)
     threading.Thread(target=server.serve_forever, name="kubernetes-daemon-api-server", daemon=True).start()
     return server
 

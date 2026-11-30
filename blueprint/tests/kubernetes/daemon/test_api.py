@@ -549,3 +549,16 @@ def test_the_api_binds_to_the_host_it_is_given(tmp_path):
         assert server.server_address[0] == "127.0.0.1"
     finally:
         server.shutdown()
+
+
+def test_the_api_binds_to_an_ipv6_host(tmp_path):
+    try:
+        server = serve_api(HealthState(), SQLitePlacementStore(str(tmp_path / "p.db")), 0, "team-a", host="::1")
+    except OSError as error:  # a host without IPv6 loopback
+        pytest.skip(f"no IPv6 loopback: {error}")
+    try:
+        assert server.server_address[0] == "::1"
+        port = server.server_address[1]
+        assert requests.get(f"http://[::1]:{port}/livez", timeout=5).json() == {"status": "live"}
+    finally:
+        server.shutdown()

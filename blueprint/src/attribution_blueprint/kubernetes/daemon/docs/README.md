@@ -184,13 +184,13 @@ Set `metrics.enabled=true` in the chart, or `ATTRIBUTION_METRICS_ADDR` when you
 run the daemon yourself, to serve a Prometheus scrape endpoint on port 9464.
 The image includes the `metrics` extra. Each
 gauge carries `cluster`, from `--cluster-id`, and `namespace`, the namespace
-the daemon watches:
+the daemon watches. The names are as Prometheus shows them:
 
 | Metric | Meaning |
 | --- | --- |
-| `attribution.daemon.ready` | 1 while `/readyz` would report ready, otherwise 0. |
-| `attribution.daemon.watches.disabled` | Optional watches the daemon has disabled, such as for a missing API. |
-| `attribution.daemon.coverage.gaps` | History gaps detected and not yet recovered. Left out of a scrape when the store cannot be read. |
+| `attribution_daemon_ready` | 1 while `/readyz` would report ready, otherwise 0. |
+| `attribution_daemon_watches_disabled` | Optional watches the daemon has disabled, such as for a missing API. |
+| `attribution_daemon_coverage_gaps` | History gaps detected and not yet recovered. Left out of a scrape when the store cannot be read. |
 
 Set `metrics.podAnnotations` to the annotations your scraper uses to discover
 the endpoint.
