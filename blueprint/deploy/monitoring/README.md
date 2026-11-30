@@ -145,7 +145,14 @@ and restore procedures, logs, operational dashboards and alerts are follow-ups.
 Run the small offline test suite with:
 
 ```bash
-python3 -m unittest discover -s blueprint/deploy/monitoring -p 'test_*.py' -v
+uv run --project blueprint --frozen --extra dev pytest blueprint/deploy/monitoring -q
+```
+
+CI also validates both Compose profiles and the Collector/Prometheus files
+using the actual pinned tools. Run the same validation locally with Docker:
+
+```bash
+bash blueprint/deploy/monitoring/validate.sh
 ```
 
 ## Local integration acceptance test

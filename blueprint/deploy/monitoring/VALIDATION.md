@@ -24,9 +24,15 @@ Reproduce the acceptance cases against an existing local test Service:
 python3 blueprint/deploy/monitoring/integration.py --target host.docker.internal:18000
 ```
 
-Nine offline tests and the `.ci/tests/test_monitoring_reference.py` CI hook
-pass. Ruff lint/format checks pass. Repository license validation passes.
-The earlier broader CI-script run had 102 passes and three release/cherry-pick
+The 23 pytest monitoring cases and the `.ci/tests/test_monitoring_reference.py`
+CI hook pass (24 focused checks). This includes a regression where a fresh query response contains a
+90-second-old sample; the smoke check now rejects it using `timestamp(...)`.
+YAML contract checks cover private port bindings, required target configuration,
+the optional demo profile, data volumes and datasource/pipeline wiring. Both
+Compose modes and native Collector/Prometheus validation pass; the native
+checks are also wired into the Blueprint CI job. Ruff lint/format and repository
+license checks pass.
+The broader CI-script rerun had 102 passes and three release/cherry-pick
 test failures; those three also failed in an untouched worktree at the base
 commit. They are not fixed by this change. The full application/frontend gate
 has not been run for this packaging change.

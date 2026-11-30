@@ -39,7 +39,7 @@ def query(grafana_url: str, expression: str, *, at: float | None = None) -> list
 
 
 def assert_current(rows: list[dict], *, require_version: bool = False) -> None:
-    """Require exactly one recent positive sample; retained samples alone must not pass."""
+    """Require one positive result with a recent evaluation time; check() also verifies stored sample time."""
     if len(rows) != 1:
         raise ValueError("Expected exactly one metric series")
     row = rows[0]
@@ -51,11 +51,16 @@ def assert_current(rows: list[dict], *, require_version: bool = False) -> None:
         raise ValueError("The Service version label is missing")
 
 
-def check(grafana_url: str) -> None:
+def check(grafana_url: str, *, since: float | None = None) -> None:
     """Check both scrape hops and the Service's actual version metric."""
-    for expression in (COLLECTOR_QUERY, SOURCE_QUERY):
-        assert_current(query(grafana_url, expression))
-    assert_current(query(grafana_url, VERSION_QUERY), require_version=True)
+    for expression in (COLLECTOR_QUERY, SOURCE_QUERY, VERSION_QUERY):
+        assert_current(query(grafana_url, expression), require_version=expression == VERSION_QUERY)
+        # Instant-vector response timestamps are evaluation times, not sample times.
+        stamps = query(grafana_url, f"timestamp({expression})")
+        if len(stamps) != 1 or not 0 <= time.time() - float(stamps[0]["value"][1]) <= 30:
+            raise ValueError("The underlying metric sample is stale or missing")
+        if since is not None and float(stamps[0]["value"][1]) <= since:
+            raise ValueError("Waiting for a metric sample collected after recovery")
 
 
 def main() -> None:
