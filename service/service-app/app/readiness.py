@@ -90,8 +90,12 @@ class ReadinessProbe:
         READY.set_function(lambda: float(self.run().ready))
         for name in self._checks:
             CHECK.labels(check=name).set_function(lambda name=name: float(self.run().checks[name] is None))
-        ATTRIBUTORS.set_function(lambda: float(len(self._manager.attributors)))
-        PENDING_CLEANUPS.set_function(lambda: float(len(self._manager._pending_cleanup)))
+        ATTRIBUTORS.set_function(lambda: float(len(self._current_manager().attributors)))
+        PENDING_CLEANUPS.set_function(lambda: float(len(self._current_manager()._pending_cleanup)))
+
+    def _current_manager(self) -> AttributorManager:
+        """The manager the application uses now: an embedding process may replace ``app.state.aim`` after startup."""
+        return getattr(self._app.state, "aim", None) or self._manager
 
     def _rules(self) -> str | None:
         engine = getattr(attribution_lib, "_rules_engine", None)

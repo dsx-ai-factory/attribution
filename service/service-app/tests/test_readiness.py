@@ -70,3 +70,15 @@ def test_readiness_and_attributors_are_exported_as_metrics(running):
     assert REGISTRY.get_sample_value("nvidia_attribution_service_attributors") == 0.0
     text = running.get("/metrics").text
     assert "nvidia_attribution_service_ready 1.0" in text
+
+
+def test_attributors_are_counted_from_the_manager_the_application_uses_now(running):
+    """A process that embeds the Service can replace its attributor manager after startup; the gauges follow it."""
+
+    class _Replacement:
+        attributors = {"a": object(), "b": object()}
+        _pending_cleanup = ["c"]
+
+    running.app.state.aim = _Replacement()
+    assert REGISTRY.get_sample_value("nvidia_attribution_service_attributors") == 2.0
+    assert REGISTRY.get_sample_value("nvidia_attribution_service_pending_cleanups") == 1.0
