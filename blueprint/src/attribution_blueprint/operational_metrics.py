@@ -413,6 +413,9 @@ class AttemptMetrics:
     def raised(self, error: BaseException) -> None:
         self._finish("error")
 
+    def cleanup_failed(self, error: BaseException) -> None:
+        """Do nothing: ``attribution.connector.errors`` with ``operation="delete_attributor"`` counts the failure."""
+
     def _finish(self, outcome: str) -> None:
         if self._finished:
             return
@@ -497,6 +500,9 @@ class _NoAttemptMetrics:
         pass
 
     def raised(self, error: BaseException) -> None:
+        pass
+
+    def cleanup_failed(self, error: BaseException) -> None:
         pass
 
 

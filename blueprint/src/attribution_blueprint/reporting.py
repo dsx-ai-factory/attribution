@@ -614,6 +614,7 @@ class AttemptReporter:
         self._stage = Stage.COLLECT
         self._stage_ms: Counter[Stage] = Counter()
         self._finished = False
+        self._cleanup_reason: Reason | None = None
         pass_reporter.stage = Stage.COLLECT
         pass_reporter.emit(Kind.CONTEXT_STARTED, "started", execution=self._execution, stage=Stage.COLLECT)
 
@@ -682,11 +683,21 @@ class AttemptReporter:
     def raised(self, error: BaseException) -> None:
         self._finish("failed", reason=error_reason(error, self._stage))
 
+    @_contained
+    def cleanup_failed(self, error: BaseException) -> None:
+        """Note that the attempt's session could not be deleted; its end carries ``cleanup_failed``.
+
+        The attempt's status does not change. A reason the end has of its own, such as a failed verdict, comes first.
+        """
+        self._cleanup_reason = safe_reason(ReasonCode.CLEANUP_FAILED, error)
+
     def _finish(self, status: str, reason: Reason | None = None) -> None:
         if self._finished:
             return
         self._finished = True
         self._lap()
+        if reason is None:
+            reason = self._cleanup_reason
         fields: dict[str, Any] = {
             "stage": self._stage,
             "stage_ms": {stage: ms for stage, ms in self._stage_ms.items() if ms},
@@ -733,6 +744,9 @@ class _NoAttempt:
         pass
 
     def raised(self, error: BaseException) -> None:
+        pass
+
+    def cleanup_failed(self, error: BaseException) -> None:
         pass
 
 

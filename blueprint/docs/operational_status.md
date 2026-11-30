@@ -171,6 +171,9 @@ The statuses mean:
   `stage` `attribute`, the session could not be created or the verdict
   request failed; with `stage` `output`, a verdict was obtained but no output
   accepted it. `conflicted` means another session already holds the attempt.
+  An `attributed` record can carry `reason.code` `cleanup_failed`: the
+  verdict stands, but the attempt's Attribution Service session could not be
+  deleted.
 - `pass_finished`: `succeeded` means discovery completed, at least one
   context was attributed, with its verdict accepted by at least one output,
   and none failed. Other contexts may have been held by another session
@@ -289,6 +292,7 @@ The list of codes is a proposal pending review, including the name
 | `verdict_failed` | The Attribution Service did not return a verdict. |
 | `no_output_accepted` | A verdict was obtained, but no output accepted it. |
 | `session_conflict` | Another session already holds the workload attempt. |
+| `cleanup_failed` | The attempt's Attribution Service session could not be deleted, so it stays on the Service until it expires. |
 | `write_failed` | An output rejected or failed a write. |
 | `flush_failed` | Buffered writes could not be flushed. |
 | `close_failed` | An output could not be closed cleanly, so buffered writes may be lost. |
@@ -632,6 +636,7 @@ reporting turned on.
 | A verdict that no output accepted | `context_finished` `failed`, `stage` `output`, `reason.code` `no_output_accepted` |
 | A verdict request that raised, or a session that could not be created for a reason other than a conflict | `context_finished` `failed`, `stage` `attribute`, `reason.code` `verdict_failed` or the transport's code |
 | An existing session for the attempt | `context_finished` `conflicted` |
+| A session that could not be deleted after its verdict request | `context_finished` with its usual status and `reason.code` `cleanup_failed`, unless the attempt has a reason of its own, such as `verdict_failed`. The metric `attribution.connector.errors` with `connector` `attribution_service` and `operation` `delete_attributor` counts every such failure. |
 | `ConnectorReport.status` `error` because the backend could not be reached, timed out, or returned an HTTP 5xx or 429 status | `evidence` `unavailable`, with the error's `reason.code` |
 | `ConnectorReport.status` `error` for any other error | `evidence` `collection_failed`, with the error's `reason.code` |
 | `ConnectorReport.status` `partial` (`PartialCollectionError`) | `evidence` `partial`, without a reason code. Of the connectors included with Blueprint, VictoriaLogs raises it when paging may have missed entries, when some of its queries or pages fail, when a query needs a template value that is not configured, or when rows cannot be read. Loki and PromQL raise it when at least one query answered and another query failed or needs a template value that is not configured; Loki raises `TruncatedCollectionError` instead when a query may also have left entries unread. The error does not say which. |

@@ -289,6 +289,7 @@ class AttributionOrchestrator:
                 self.attribution.delete_attributor(attributor_id)
             except Exception as e:
                 logger.warning(f"delete_attributor failed for {attributor_id}: {e}")
+                attempt.cleanup_failed(e)
 
         if result is None:
             return None

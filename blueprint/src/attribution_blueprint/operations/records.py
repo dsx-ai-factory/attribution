@@ -75,6 +75,7 @@ class ReasonCode(StrEnum):
     VERDICT_FAILED = "verdict_failed"
     NO_OUTPUT_ACCEPTED = "no_output_accepted"
     SESSION_CONFLICT = "session_conflict"
+    CLEANUP_FAILED = "cleanup_failed"
     # Delivery
     WRITE_FAILED = "write_failed"
     FLUSH_FAILED = "flush_failed"

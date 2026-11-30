@@ -313,6 +313,29 @@ def test_every_attempt_conflicting_fails_the_pass_with_session_conflict(tmp_path
     assert records[-1]["counts"]["conflicted"] == 1
 
 
+def test_a_session_that_cannot_be_deleted_is_reported_without_changing_the_attempt(tmp_path):
+    attribution = _attribution()
+    attribution.delete_attributor.side_effect = requests.ConnectionError("refused")
+    output = _ListOutput()
+    records = _report(tmp_path, [_ctx("1")], attribution=attribution, outputs=[output])
+    attempt = _of(records, "context_finished")[0]
+    assert (attempt["status"], attempt["reason"]) == (
+        "attributed",
+        {"code": "cleanup_failed", "details": {"error_type": "ConnectionError"}},
+    )
+    assert records[-1]["status"] == "succeeded"
+    assert [result["verdict"] for _ctx, result in output.entries] == [{"attribution_outcome": "Fail User"}]
+
+
+def test_a_failed_verdict_keeps_its_reason_when_the_session_also_cannot_be_deleted(tmp_path):
+    attribution = _attribution()
+    attribution.get_attribution.side_effect = RuntimeError("no verdict")
+    attribution.delete_attributor.side_effect = requests.ConnectionError("refused")
+    records = _report(tmp_path, [_ctx("1")], attribution=attribution)
+    attempt = _of(records, "context_finished")[0]
+    assert (attempt["status"], attempt["reason"]["code"]) == ("failed", "verdict_failed")
+
+
 @pytest.mark.parametrize(
     ("collector", "attribution", "status", "code"),
     [
