@@ -73,7 +73,7 @@ class AttributorWorkloadInfoV2(HashableModel):
     framework: str
     # Addresses of the job's processes, such as pod IPs, mapped to the node each runs on.
     # Rules that find an address in a log line use it to name the node.
-    address_nodes: Optional[dict[str, str]] = None
+    address_nodes: dict[str, str] | None = None
 
 
 class AttributorInfoV2(HashableModel):
