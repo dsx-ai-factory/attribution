@@ -176,6 +176,67 @@ early, inspect logs:
 docker logs "$ATTRIBUTION_CONTAINER"
 ```
 
+### Liveness, Readiness And Metrics
+
+The Service also answers two probes, outside the versioned API (they are not
+in the OpenAPI document), and exports their state as Prometheus metrics on
+`/metrics`.
+
+| Endpoint | Answers | Status |
+| --- | --- | --- |
+| `/livez` | The process serves HTTP requests. | `200` with `{"status": "live"}` |
+| `/readyz` | Every readiness check passes. | `200` when ready, `503` when not, with a JSON body that names each check and the Service version |
+
+`/readyz` runs three checks:
+
+| Check | Passes when |
+| --- | --- |
+| `rules` | The attribution rules are loaded and declare at least one symptom. |
+| `startup` | Startup finished. It opened the event storage with the configured settings once, before accepting requests. |
+| `cleanup` | The background task that removes expired attributors still runs. |
+
+A check that raises is logged with its traceback and reported as
+`check failed: <exception type>`.
+
+Readiness does not verify:
+
+- that the event storage still works after startup;
+- that Blueprint is discovering jobs, collecting evidence or delivering
+  results, or that any attribution succeeded;
+- evidence backends, outputs or other Services.
+
+A ready Service can therefore sit behind a stalled pipeline. Watch processing
+with Blueprint's own metrics and alerts. Readiness also does not drain the
+Service: when it stops, its server closes its listener before the application
+shuts down, so a load balancer stops sending work through your platform's
+termination handling, such as Kubernetes removing a terminating pod from its
+endpoints.
+
+Example Kubernetes probes, with the Service on container port 8080:
+
+```yaml
+livenessProbe:
+  httpGet: {path: /livez, port: 8080}
+  periodSeconds: 10
+  failureThreshold: 3
+readinessProbe:
+  httpGet: {path: /readyz, port: 8080}
+  periodSeconds: 10
+  failureThreshold: 3
+```
+
+Metrics:
+
+| Metric | Meaning |
+| --- | --- |
+| `nvidia_attribution_service_ready` | `1` while `/readyz` would answer `200`, otherwise `0`. |
+| `nvidia_attribution_service_readiness_check{check}` | `1` while that check passes, otherwise `0`. `check` is `rules`, `startup` or `cleanup`. |
+| `nvidia_attribution_service_attributors` | Attributors the Service holds now. |
+| `nvidia_attribution_service_version_info{version}` | `1` for the running version. |
+
+The gauges are read at each scrape and belong to the process. A deployed
+Service runs one application per process.
+
 ## Run Attribution Against The Service
 
 From the release bundle root, point the blueprint CLI at the running service and
