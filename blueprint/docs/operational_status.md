@@ -42,9 +42,14 @@ Producers report facts: a pass started, an evidence connector failed for one
 workload attempt, an output acknowledged a write. The supplied health rules
 derive health from those facts and the installation owner's expectations.
 Producers never report health. Deadlines are part of each check's expectation.
-Stall detection is not built yet, and its threshold will be a setting, not a
-code constant, so changing a deadline, the stall threshold or whether an output
-is required needs no Blueprint release. `derive_health` is the reference
+The installation owner sets them in the expectations file of the monitoring
+configuration (refer to
+[Installation expectations](observability.md#installation-expectations)):
+each check's reporting `deadline`, its stall threshold `stall_after` and its
+`catch_up_after`, and the outputs and evidence sources that are required.
+`nvidia-attribution-monitoring` renders that file into Prometheus and Loki
+rules, so changing a deadline, the stall threshold or whether an output is
+required needs no Blueprint release. `derive_health` is the reference
 implementation of the supplied health rules and the oracle for their tests.
 That this reference implementation ships in this package is a proposal pending
 review. `blueprint/tests/fixtures/operations/health_reference_cases.json` holds
@@ -75,7 +80,7 @@ refer to [Fields by kind](#fields-by-kind).
 | `source` | How the observation was made: `report` (Blueprint reported it), `probe` (monitoring checked something itself, such as with an HTTP availability check, a blackbox check or a read-back of a stored result) or `scrape` (monitoring read the component's metrics). Blueprint's records are `report`. A `delivery` can also be a monitoring read-back (`probe`), and a `probe` record is `probe` or `scrape`. That monitoring reports its checks as `probe` and `scrape` records is a proposal pending review. |
 | `config` | Name of the Blueprint configuration, normally the configuration file name without `.toml`. |
 | `config_fingerprint` | On `pass_started`: a 12-character hash of the configuration's effective settings, without credentials. A new value marks a configuration change. |
-| `pass_id` | Identifies one pass: Blueprint's processing of one configuration, from discovery to output. This format says pass, not run, because Blueprint already uses run for other things, such as a stored attribution result. That `pass_id` serves as the run ID is a proposal pending review. Every record of a pass carries the same `path` and `config`. |
+| `pass_id` | Identifies one pass: Blueprint's processing of one configuration, from discovery to output. This format says pass, not run, because Blueprint already uses run for other things, such as a stored attribution result. `pass_id` is the only run ID that records carry: they do not name the ID of a stored attribution result, and a read-back finds a stored result by the record's `execution`. Whether records should also carry a stored result's ID is an open decision. Every record of a pass carries the same `path` and `config`. |
 | `seq` | Order of the record within its pass, starting at 0. A gap means records were lost. |
 | `stage` | `discover`, `collect`, `attribute` or `output`: the current stage, or the stage that failed. |
 | `execution` | The existing workload-attempt identity: `context_id`, and when known `scheduler`, `job_id`, `attempt_id` and `cluster`. Blueprint takes `cluster` from the context, or from `[reporting] cluster` when the context does not name one. No other execution-context field is allowed. |
@@ -169,8 +174,8 @@ The statuses mean:
 - `pass_finished`: `succeeded` means discovery completed, at least one
   context was attributed, with its verdict accepted by at least one output,
   and none failed. Other contexts may have been held by another session
-  already (a conflict); a pass in which every context conflicted is covered
-  by the proposal below. A failure of one output shows in that output's
+  already (a conflict); a pass in which every context conflicted is `failed`,
+  as described below. A failure of one output shows in that output's
   delivery records, not in the pass status. `partial` means discovery
   completed and at least one context was attributed, but others failed
   (`reason.code` `contexts_failed`). `failed` means the pass raised an error,
@@ -180,8 +185,8 @@ The statuses mean:
   configuration was given neither job IDs nor a time window, so it could not
   discover anything (`stage` `discover`, `reason.code` `not_configured`). A
   pass in which every attempted context conflicted is also `failed`, with
-  `reason.code` `session_conflict`, because the command exits 1 for it. This
-  last rule is a proposal pending review. `no_work` means discovery completed
+  `reason.code` `session_conflict`, because the command exits 1 for it.
+  `no_work` means discovery completed
   and found nothing to attribute. For Slurm, `no_work` can also mean that
   `sacct` exited with a non-zero code, because the Slurm adapter then logs a
   warning and returns no execution contexts. It can also mean that the
@@ -190,9 +195,8 @@ The statuses mean:
   cannot be started, makes the pass raise an error instead, so the pass is
   `failed`. `skipped` means the configuration never ran, because an earlier
   configuration in the same invocation failed. Only a `failed` pass makes the
-  Blueprint command exit 1, apart from a pass in which every attempted
-  context conflicted, which the proposal above covers. A `partial` pass never
-  does, although health rule 8 proposes treating it as a failure. Neither
+  Blueprint command exit 1. A `partial` pass never does, although health
+  rule 8 assesses it as `failed`. Neither
   does a `failed` pass with `reason.code` `not_configured`, because a pass
   given neither job IDs nor a time window is how a configuration is
   smoke-tested (refer to [Config Checks](CONFIGURATION.md#config-checks)).
@@ -239,6 +243,9 @@ The statuses mean:
 - `delivery`: `acknowledged` means the output accepted the write, such as a
   Kafka broker acknowledgement. `verified` means the stored result was read
   back. `uncertain` means the outcome is unknown, such as after a timeout.
+  Neither `acknowledged` nor `verified` means that a downstream consumer
+  used the result: they say only that the output accepted it, or that a
+  read-back found it stored.
 - `probe`: `ok` and `failed` mean the component answered and reported itself
   healthy or unhealthy. `unreachable` means monitoring could not reach it,
   which is a collection error rather than a component failure.
@@ -333,8 +340,8 @@ failure in the same pass.
 
 The supplied health rules assess each check, such as "passes of the hourly
 configuration on the `production` path" or "delivery to `db`", as one of six
-states. That Stalled is not a seventh state is a proposal pending review; refer
-to [Progress](#progress). The check's expectation says what the installation
+states. Stalled is not one of them: it is a progress label, which
+[Progress](#progress) describes. The check's expectation says what the installation
 owner expects from it: whether it applies, whether it is enabled and required,
 and its reporting deadline. Refer to [Expectations](#expectations).
 
@@ -418,10 +425,9 @@ that may decide the check, with the check's expectation.
    `not_sent`, `unavailable`) are `failed`. Every other status, such as
    `uncertain` delivery, `partial`, `truncated`, `empty` or `rejected`
    evidence, a `skipped` pass or an `unreachable` probe, is `unknown`.
-   `rejected` evidence is `unknown` whatever its drop reasons. Two parts of
-   this rule are a proposal pending review: that a `partial` pass is
-   `failed`, and that each status this rule names as `unknown` is neither
-   `healthy` nor `failed`.
+   `rejected` evidence is `unknown` whatever its drop reasons. That each
+   status this rule names as `unknown` is neither `healthy` nor `failed` is a
+   proposal pending review.
 
 A pass that finds no work is `healthy`, however often it happens: an
 installation with no new jobs is not broken.
@@ -481,24 +487,49 @@ ignored.
 
 ### Progress
 
-Idle, Stalled, Catching up and Current describe progress, not health. That
-Stalled is a progress label shown beside the six health states, rather than a
-health state of its own, is a proposal pending review. The code does not
-derive them yet. Rules that derive them will use the same records, and show
-`unknown` when the records cannot support them:
+Idle, catching up, current, stalled and recovering describe progress, not
+health. `derive_health` does not derive them. The rules that
+`nvidia-attribution-monitoring` renders from the expectations file record them
+as `attribution:progress_state` series with a `state` label, each 1 while its
+state holds, and dashboards show them beside health, never instead of it. The
+rules read Blueprint's pass metrics, not records (refer to
+[Observability](observability.md)):
 
-- Idle: the latest pass is `no_work`.
-- Stalled: a pass has no `pass_finished` record and keeps sending heartbeats,
-  but its `finished` count has not grown for longer than the stall threshold.
-  A heartbeat shows that the process is alive, not that it makes progress.
-- A pass that has no `pass_finished` record, and from which no record of any
-  kind has arrived within the reporting deadline, is `not_reporting`, not
-  Stalled. A killed pass looks like this.
-- Catching up or Current: needs checkpoints that the launcher verifies, such as
-  the end of the last window it processed completely. Without them, coverage
-  is `unknown`. The windows that passes report are what they were asked to
-  cover: a gap between two windows is not proof that jobs were missed, and
-  windows that meet are not proof that every eligible job was attributed.
+- Idle (`idle`): the latest finished pass of the check found no work
+  (`no_work`).
+- Current or catching up (`current`, `catching_up`): from the discovery
+  watermark, `attribution.discovery.watermark.timestamp`, the end of the last
+  window that a pass discovered completely. A pass that fails discovery or
+  raises an error, or that has no window, such as one given only job IDs,
+  leaves the watermark unchanged. While the time since the watermark is at most the check's
+  `catch_up_after`, which defaults to its `deadline`, the check is current;
+  beyond it, the check is catching up and `AttributionDiscoveryBehind` fires.
+  While a check is catching up, `AttributionFallingBehind` fires when the
+  lowest discovery lag in the latest alert window is higher than in the
+  window before it. An `on_demand` check has no `catch_up_after`, so it is
+  neither.
+- Stalled (`stalled`): the running pass has executions pending
+  (`attribution.contexts.pending` above 0), and none has finished for longer
+  than the check's `stall_after`, which defaults to 30 minutes. The time
+  counts from the later of the last finished execution and the start of the
+  pass, so a pass whose first execution never finishes is also stalled.
+  `AttributionStalled` fires. A heartbeat shows that the process is alive, not
+  that it makes progress, so heartbeats never clear this state.
+- Hung: a pass that has run for longer than `stall_after`, has no pending
+  executions and has finished none within `stall_after`, such as one that
+  waits in discovery, fires `AttributionPassHung`. Hung is an alert, not a
+  progress state.
+- Recovering (`recovering`): the latest pass succeeded, or found no work,
+  after a pass that failed or was partial, while the check is catching up or
+  has executions pending.
+- A killed pass sends nothing more. Its start is later than its last finish,
+  so it can fire `AttributionPassHung`, and its pass check becomes
+  `not_reporting` once the deadline passes without a `pass_finished` record.
+
+The watermark says what discovery covered, not what was attributed: windows
+that meet are not proof that every eligible job was attributed. With
+`min_completeness` set, `AttributionCompletenessDrop` compares the executions
+that were started with those that were attributed.
 
 ### Transitions
 
@@ -507,12 +538,16 @@ reporting deadline, unless they say otherwise. A row that depends on a
 proposal pending review, such as those in rules 2, 3 and 8, shows the
 proposed outcome.
 
+The table lists health states only. A stalled or hung pass, or a check that is
+catching up, shows in the progress states and alerts under
+[Progress](#progress), beside the health that this table gives.
+
 | Situation | Latest record | Health |
 | --- | --- | --- |
 | The installation became active an hour ago and has not reported yet. | None | `unknown`: waiting for the first record |
 | The installation has never reported, more than two hours after it became active. | None | `not_reporting` |
 | The first pass finishes. | `pass_finished` `succeeded` | `healthy` |
-| No pass finishes for more than two hours. | The same record, now too old | `not_reporting`, last status `succeeded` |
+| No pass finishes for more than two hours, such as when a pass hangs or is killed, or its records stop arriving. Heartbeats never decide a pass check. | The same record, now too old | `not_reporting`, last status `succeeded` |
 | The next pass fails. | `pass_finished` `failed` | `failed`, with the reason code |
 | The following pass succeeds. | `pass_finished` `succeeded` | `healthy`; the failed pass stays in history |
 | An on-demand installation is idle for a week. | `pass_finished` `succeeded`, no deadline | `healthy` |
@@ -586,7 +621,7 @@ reporting turned on.
 | At least one context succeeded and none failed; others may have conflicted | `pass_finished` `succeeded` |
 | Some contexts succeeded and others failed | `pass_finished` `partial`, `reason.code` `contexts_failed` |
 | No context succeeded and at least one failed | `pass_finished` `failed`, `reason.code` `contexts_failed` |
-| Every attempted context conflicted | `pass_finished` `failed`, `reason.code` `session_conflict` (a proposal pending review) |
+| Every attempted context conflicted | `pass_finished` `failed`, `reason.code` `session_conflict` |
 | Discovery found nothing | `pass_finished` `no_work` |
 | A pass of a Slurm, Kueue or KAI configuration given neither job IDs nor a time window | `pass_finished` `failed`, `stage` `discover`, `reason.code` `not_configured` |
 | The pass raised an error | `pass_finished` `failed`, `reason.code` `exception`, or `missing_file` for a missing file |
@@ -656,6 +691,14 @@ a reason. `safe_reason` leaves out any detail that does not fit its format.
 strings and flattens text to one printable line of at most 200 characters. If
 credential-like text survives masking, such as the rest of a value after a
 mask, it replaces the whole message. Records never carry its output.
+
+Redaction covers operational records, which `validate_record` keeps free of
+credential-like text, and the warning that Blueprint logs when it drops
+records, whose error text passes through `redact_text`. When operational
+metrics, tracing or a read-back fail, their log lines name only the
+exception's class. Redaction does not change attribution results, including
+the reasons they carry, or Blueprint's other log lines, such as configuration
+errors, which are the same as without reporting.
 
 Some identifying information can still appear. `reason.details.endpoint` names
 a host and a port. `execution.job_id` is the scheduler's own job ID: for Slurm,
@@ -748,11 +791,22 @@ offers no stable external interfaces.
 - Reporting is optional: Blueprint never needs a monitoring stack to run, and
   a configuration without `[reporting]` works as it did before.
 
-Records are plain JSON and do not depend on a transport. Proposed: a transport
-that uses the [CloudEvents specification](https://github.com/cloudevents/spec)
-maps them as follows. `id` is `record_id`, `source` is
-`/installations/<installation_id>/<component>`, `type` is
-`attribution.operations.<kind>.v1`, or
-`com.nvidia.attribution.operations.<kind>.v1` to follow the reverse-DNS types
-of Blueprint's Kafka output, `time` is `observed_at`, and `data` is the
-record.
+### Design choices
+
+- `validate_record` is the authority on the record format. There is no
+  separate JSON Schema: a schema could not state every rule that
+  `validate_record` applies, such as the scan for credential-like text, and a
+  second definition could drift from the code. Tests check the tables on this
+  page against the code.
+- One `schema_version` covers every kind; kinds have no versions of their
+  own. `validate_record` accepts only version `"1"` and rejects unknown
+  fields and values, and `derive_health` assesses a record whose
+  `schema_version`, `kind`, `status` or `reason.code` it does not know as
+  `unknown`.
+- So an additive change, such as a new field, status or reason code, keeps
+  version `"1"`, and consumers that validate records are upgraded before
+  Blueprint. Only a change that removes or redefines a field or value
+  needs a new version, as the list above proposes.
+- Records are plain JSON lines and do not depend on a transport: Blueprint
+  writes them to a file or to standard error, and the deployment's collector
+  forwards them. Blueprint does not wrap them in an envelope.
