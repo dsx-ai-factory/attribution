@@ -298,14 +298,36 @@ class JobInfo(NamedTuple):
             return self.verify_node(actual_node)
         raise UnidentifiableNodeError(line)
 
+    def ray_emitter_node(self, line: str) -> Optional[str]:
+        """Return the job node of the Ray process that wrote this line, or None.
+
+        Ray's prefix names the process by address. An address that the hostname
+        mapping or the job's own node names identify as a job node is that node.
+
+        Args:
+            line: One application-log line.
+
+        Returns:
+            The job node, or None if the line has no Ray prefix or the address is
+            not a job node.
+        """
+        if (ip := utils.ray_prefix_ip(line)) is None:
+            return None
+        try:
+            return self.verify_node(utils.get_hostname(ip))
+        except UnknownNodeError:
+            return None
+
     def applog_extract_node(self, line: str) -> str:
         """Try to get a valid node out of this applog line, or raise an error.
 
-        NCCL lines often carry both a hostname and an srun rank. Prefer the
-        hostname when it belongs to this job. If it does not (shared cycle
-        logs, fixtures with synthetic hostnames), fall back to the rank so
-        in-job rank prefixes still map.
+        A Ray prefix naming a job node wins. NCCL lines often carry both a
+        hostname and an srun rank. Prefer the hostname when it belongs to this
+        job. If it does not (shared cycle logs, fixtures with synthetic
+        hostnames), fall back to the rank so in-job rank prefixes still map.
         """
+        if (ray_node := self.ray_emitter_node(line)) is not None:
+            return ray_node
         node, rank = utils.applog_extract_node_rank(line)
         if node is not None:
             try:
