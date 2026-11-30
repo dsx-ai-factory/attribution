@@ -100,6 +100,9 @@ class PrometheusClient:
         )
         response.raise_for_status()
         payload = response.json() or {}
+        # A body that is not a PromQL envelope (a JSON object) has no success status either.
+        if not isinstance(payload, dict):
+            payload = {"status": None, "error": "response is not a JSON object"}
         if payload.get("status") != "success":
             if raise_on_status:
                 raise PromQLStatusError(f"promql query {name!r} returned status={payload.get('status')!r}")
@@ -108,13 +111,16 @@ class PrometheusClient:
                 f"{payload.get('error') or payload.get('errorType') or '<no detail>'}"
             )
             return []
-        result = (payload.get("data") or {}).get("result")
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            data = {}
+        result = data.get("result")
         if result is None:
             return []
         if not isinstance(result, list):
             logger.warning(f"promql query {name!r} returned a non-list result")
             return []
         # Scalar and string results are a single [timestamp, value] pair, not series.
-        if (payload.get("data") or {}).get("resultType") in ("vector", "matrix"):
+        if data.get("resultType") in ("vector", "matrix"):
             record_series("promql", path, len(result))
         return result

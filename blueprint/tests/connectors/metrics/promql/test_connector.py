@@ -466,3 +466,28 @@ def test_a_template_missing_its_argument_makes_the_collection_partial(mocker):
     with pytest.raises(PartialCollectionError, match="template 'b' is missing 'missing'") as error:
         conn.collect(_ctx(nodes=("n1",)))
     assert len(error.value.observations) == 1
+
+
+@pytest.mark.parametrize("body", [[], {"status": "success", "data": []}, {"data": {"result": []}}])
+def test_a_response_that_is_not_a_promql_envelope_keeps_the_other_samples(mocker, body):
+    good = mocker.Mock(raise_for_status=mocker.Mock())
+    good.json.return_value = {
+        "status": "success",
+        "data": {"resultType": "matrix", "result": [{"metric": {"net_host_name": "n1"}, "values": [[1, "2"]]}]},
+    }
+    odd = mocker.Mock(raise_for_status=mocker.Mock())
+    odd.json.return_value = body
+    mocker.patch("requests.Session.post", side_effect=[good, odd])
+    conn = PromQLMetricsConnector(
+        endpoint="https://prom.example",
+        auth=TokenAuth("tok"),
+        cluster="c",
+        source=Source.NODE_METRICS,
+        templates={Source.NODE_METRICS: {"a": "{name}", "b": "{name}"}},
+    )
+    try:
+        observations = conn.collect(_ctx(nodes=("n1",)))
+    except PartialCollectionError as error:
+        observations = error.observations
+    assert len(observations) == 1
+

@@ -143,7 +143,9 @@ def test_a_404_naming_the_object_marks_it_missing():
     assert excinfo.value.object_missing is True
 
 
-@pytest.mark.parametrize("body", ["404 page not found", "", '{"kind":"Status","reason":"NotFound","code":404}'])
+@pytest.mark.parametrize(
+    "body", ["404 page not found", "", '{"kind":"Status","reason":"NotFound","code":404}', "[]", "null", "42", '"x"']
+)
 def test_a_404_that_does_not_name_the_object_is_not_a_missing_object(body):
     """A path the server does not serve, such as an API removed after discovery, is not a deleted object."""
     client = _client()

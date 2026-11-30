@@ -214,5 +214,7 @@ def _names_missing_object(body: object) -> bool:
         payload = json.loads(body)
     except ValueError:
         return False
-    details = payload.get("details") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        return False
+    details = payload.get("details")
     return payload.get("reason") == "NotFound" and isinstance(details, dict) and bool(details.get("name"))
