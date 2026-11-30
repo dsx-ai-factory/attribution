@@ -13,9 +13,63 @@ Use your existing Service, or build a demonstration Service from your checkout.
 This setup does not require
 a GPU, scheduler, Kafka or NVIDIA-internal services. It does not run attribution
 jobs, prove attribution accuracy, or provide processing/evidence/delivery alerts.
-The Service's existing version metric works without the proposed readiness PRs.
+The Service's existing version metric works without new readiness endpoints.
 
-## Start and verify
+## Choose a setup
+
+| Your starting point | What to use |
+| --- | --- |
+| Existing Service and monitoring stack | Add the direct scrape job below, or adapt the Collector configuration to your existing Collector. No new monitoring stack is required. |
+| Existing Service, no monitoring stack | Start the optional reference monitoring stack. It does not start or change the Service. |
+| No Service; trying the example locally | Enable the optional `demo` profile to build a Service alongside the monitoring stack. |
+
+These are source-checkout configuration assets, not tools installed by the
+Blueprint Python package. Prometheus is the reference backend, not a requirement
+for Attribution. The Collector is optional when your existing scraper can collect
+Service metrics directly. Operational dashboards, alert rules, logs, Kubernetes
+packaging and production monitoring infrastructure are not included in this slice.
+
+## Connect an existing monitoring stack
+
+Do not run the Compose commands below when you want to keep your current stack.
+The Service already exposes `/metrics`; no Service configuration or code change
+is needed for this example.
+
+1. Merge the job in [`scrape-service.yaml`](scrape-service.yaml) into your existing
+   Prometheus-compatible scraper configuration. Replace `127.0.0.1:8000` with
+   the Service address reachable **from the scraper**, and use a distinct job
+   name if that name is already used. Do not replace your other scrape jobs.
+2. Apply your normal configuration-validation and reload procedure. If you use
+   a Collector, merge the receiver and pipeline settings from `collector.yaml`
+   into that deployment instead; do not start a duplicate collector.
+3. Use the existing metrics datasource in Grafana. If adding a datasource,
+   adapt [`grafana/datasources.yaml`](grafana/datasources.yaml): use your backend's
+   reachable URL, a unique name/UID, and `isDefault: false` unless intentionally
+   changing the default. Do not copy the reference container address unchanged.
+4. Query the Service version and `up` for your job and target. Confirm recent
+   stored samples with `timestamp(...)`, not just a successful query response.
+   A version label identifies the build; it does not prove attribution progress.
+
+For a single direct target with the example job name:
+
+```promql
+up{job="attribution-service"}
+nvidia_attribution_service_version_info{job="attribution-service"}
+time() - timestamp(nvidia_attribution_service_version_info{job="attribution-service"})
+```
+
+Interpret sample age against your configured collection interval and deadline;
+missing or stale data is not healthy. The automated `smoke.py` below checks the
+specific reference topology, datasource UID and 5-second scrape intervals. It is
+not a general acceptance test for an existing stack.
+
+VictoriaMetrics users can reuse their existing compatible collection and Grafana
+setup rather than install Prometheus. The file is a Prometheus scrape example;
+this change does not validate VictoriaMetrics-specific query or alert semantics.
+Follow the same network, TLS and credential guidance below before adapting any
+example beyond localhost.
+
+## Start and verify the optional reference stack
 
 Prerequisites: Docker with Compose v2, permission to run local containers,
 Python 3.11+ for the smoke check, network access to pull the pinned monitoring

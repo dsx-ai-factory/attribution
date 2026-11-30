@@ -18,3 +18,6 @@ docker run --rm --network none -e MONITORING_SERVICE_TARGET \
 docker run --rm --network none --entrypoint promtool \
     -v "${monitoring_dir}/prometheus.yaml:/prometheus.yaml:ro" \
     "${prometheus_image}" check config /prometheus.yaml
+docker run --rm --network none --entrypoint promtool \
+    -v "${monitoring_dir}/scrape-service.yaml:/prometheus.yaml:ro" \
+    "${prometheus_image}" check config /prometheus.yaml

@@ -13,6 +13,9 @@ was required. Test environment: Docker Desktop on macOS, local HTTP only.
 | --- | --- |
 | Service → Collector → Prometheus → Grafana datasource | Passed using the real Service version metric and both scrape-hop `up` metrics. |
 | Existing Service, separate monitoring project | Passed through `host.docker.internal:18000`; only Collector, Prometheus and Grafana started in the test project. |
+| Existing scraper, no Collector | Passed: a disposable Prometheus instance used `scrape-service.yaml` directly against the local Service; `up=1`, the Service version and fresh stored timestamps were queryable. |
+| Missing Service target | Passed: Compose rejected an unset `MONITORING_SERVICE_TARGET` before startup. |
+| Service outage and recovery | Passed against a separate disposable copy of the real Service: `up=0` failed the smoke assertion; recovery required fresh samples collected after the Service restart. The original Service was not stopped. |
 | Collector outage | Passed: Prometheus reported Collector `up=0`; the smoke assertion failed rather than accepting retained version data. |
 | Collector recovery | Passed: both scrape hops and the Service version became queryable again. |
 | Monitoring stack recreation | Passed: `down` without volume deletion, then `up`; a version sample queried at the same pre-restart evaluation time was identical, and fresh scrapes resumed. |
@@ -24,20 +27,31 @@ Reproduce the acceptance cases against an existing local test Service:
 python3 blueprint/deploy/monitoring/integration.py --target host.docker.internal:18000
 ```
 
-The 23 pytest monitoring cases and the `.ci/tests/test_monitoring_reference.py`
-CI hook pass (24 focused checks). This includes a regression where a fresh query response contains a
+The 24 pytest monitoring cases and the `.ci/tests/test_monitoring_reference.py`
+CI hook pass (25 focused checks). This includes a regression where a fresh query response contains a
 90-second-old sample; the smoke check now rejects it using `timestamp(...)`.
 YAML contract checks cover private port bindings, required target configuration,
 the optional demo profile, data volumes and datasource/pipeline wiring. Both
 Compose modes and native Collector/Prometheus validation pass; the native
-checks are also wired into the Blueprint CI job. Ruff lint/format and repository
-license checks pass.
+checks are also wired into the Blueprint CI job. The direct-scrape example is
+validated by `promtool` as well. Ruff lint/format/complexity and repository
+license checks pass. The Python suites also pass:
+
+- Blueprint: 1,858 passed, 35 skipped.
+- Service: 279 passed.
+- Attribution Library: 7,079 passed, 6 expected failures.
+
 The broader CI-script rerun had 102 passes and three release/cherry-pick
 test failures; those three also failed in an untouched worktree at the base
-commit. They are not fixed by this change. The full application/frontend gate
-has not been run for this packaging change.
+commit. They are not fixed by this change. The repository-wide Docker
+end-to-end, generated-client drift and frontend gates have not been rerun for
+this packaging change. Local Node.js 26 and pnpm 11 do not match the frontend
+gate's Node.js 22 and pnpm 10 requirements. No application, rule, API or generated
+client files are changed. A merge-tree check against `origin/main` at `86be729`
+found no conflicts. The offline secret scan found no secrets in the changed files.
 
 This evidence does not validate production load, authenticated remote targets,
 TLS, Linux host-gateway behavior, alert delivery, attribution results, operational
-log collection or a customer deployment. Monitoring images are the fixed tags
+log collection, VictoriaMetrics compatibility or a customer deployment.
+Monitoring images are the fixed tags
 in `compose.yaml`; they are not immutable digest pins.

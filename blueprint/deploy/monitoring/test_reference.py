@@ -120,3 +120,18 @@ def test_configurations_are_connected_and_keep_exposure_local():
     datasource = yaml.safe_load((ROOT / "grafana/datasources.yaml").read_text())["datasources"][0]
     assert datasource["uid"] == smoke.DATASOURCE
     assert datasource["url"] == "http://prometheus:9090"
+
+
+def test_existing_scraper_example_needs_no_collector_or_reference_stack():
+    config = yaml.safe_load((ROOT / "scrape-service.yaml").read_text())
+    assert config == {
+        "scrape_configs": [
+            {
+                "job_name": "attribution-service",
+                "scrape_interval": "15s",
+                "scrape_timeout": "5s",
+                "metrics_path": "/metrics",
+                "static_configs": [{"targets": ["127.0.0.1:8000"]}],
+            }
+        ]
+    }
