@@ -32,6 +32,7 @@ from app.attributor import validate_event_storage_configuration
 from app.exceptions import AttributionHTTPException
 from app.logging_config import setup_logging
 from app.metrics import VERSION_INFO
+from app.readiness import ReadinessProbe, add_probe_routes
 
 _DESCRIPTION = """
 NVIDIA Attribution Service helps interpret workload information (primarily failures).
@@ -76,8 +77,11 @@ def create_app() -> FastAPI:
             instrumentator.expose(app)
             # Keep a strong ref to avoid garbage collection of the task.
             cleanup_task = app.state.cleanup_task = asyncio.create_task(_cleanup_expired_attributors(global_aim))
+            app.state.started = True
             yield
         finally:
+            # Not ready from the moment shutdown begins, so a load balancer stops sending new work.
+            app.state.started = False
             try:
                 if cleanup_task is not None:
                     cleanup_task.cancel()
@@ -192,6 +196,9 @@ def create_app() -> FastAPI:
 
     build_version = _installed_version()
     VERSION_INFO.labels(version=build_version).set(1)
+    probe = ReadinessProbe(lapp, global_aim)
+    probe.register_metrics()
+    add_probe_routes(lapp, probe, build_version)
     logger.info(f"Current Version: {build_version}")
 
     return lapp
