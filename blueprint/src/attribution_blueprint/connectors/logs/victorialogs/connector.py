@@ -131,8 +131,6 @@ class VictoriaLogsConnector:
     def collect(self, context: ExecutionContext) -> list[Observation]:
         """Collect deduplicated entries within the workload window.
 
-        With an ``ip_field``, also merge each address's node into ``context["address_nodes"]``.
-
         Args:
             context: Workload identity, nodes, cluster and collection interval.
 
@@ -148,9 +146,7 @@ class VictoriaLogsConnector:
         start_ns = _datetime_ns(start)
         end_ns = _datetime_ns(end) + 1
         rows, issues = self._collect_queries(context, start_ns, end_ns)
-        entries, skipped, address_nodes = _rows_to_entries(rows, self._node_field, self._ip_field)
-        if address_nodes:
-            context.setdefault("address_nodes", {}).update(address_nodes)
+        entries, skipped = _rows_to_entries(rows, self._node_field, self._ip_field)
         if skipped:
             issues.append(f"skipped {skipped} row(s) with invalid _time or non-string _msg")
         observations = [log_observation(source=self._source, entries=entries, context=context)] if entries else []
@@ -384,21 +380,20 @@ def _request_failure_reason(error: RequestException) -> str:
 
 def _rows_to_entries(
     rows: list[dict], node_field: str | None, ip_field: str | None = None
-) -> tuple[list[TimeseriesEntry], int, dict[str, str]]:
+) -> tuple[list[TimeseriesEntry], int]:
     """Normalize valid rows and order entries by timestamp.
 
     Args:
         rows: Rows already deduplicated across queries and page boundaries.
         node_field: Row field containing the node hostname, or None.
         ip_field: Row field containing the address of the process that wrote the row, or None.
+            The address goes on the row's replica, so a row without a pod sends none.
 
     Returns:
-        Timestamp-ordered entries, the count of rows dropped during normalization, and each
-        address mapped to the node of its rows. An address seen on more than one node is left out.
+        Timestamp-ordered entries and the count of rows dropped during normalization.
     """
     entries_with_timestamps = []
     skipped = 0
-    address_node_sets: dict[str, set[str]] = {}
     for row in rows:
         timestamp = _timestamp_ns(row.get("_time"))
         message = row.get("_msg")
@@ -416,15 +411,15 @@ def _rows_to_entries(
             resources.append({"kind": "node", "hostname": node})
         replica = row.get("pod")
         if isinstance(replica, str) and replica:
-            resources.append({"kind": "replica", "name": replica})
+            replica_resource: ReplicaResource = {"kind": "replica", "name": replica}
+            address = row.get(ip_field) if ip_field else None
+            if isinstance(address, str) and address:
+                replica_resource["address"] = address
+            resources.append(replica_resource)
         if resources:
             entry["resources"] = resources
         entries_with_timestamps.append((timestamp, entry))
-        address = row.get(ip_field) if ip_field else None
-        if isinstance(address, str) and address and node is not None:
-            address_node_sets.setdefault(address, set()).add(node)
 
     entries_with_timestamps.sort(key=lambda item: item[0])
     entries = [entry for _, entry in entries_with_timestamps]
-    address_nodes = {address: nodes.pop() for address, nodes in address_node_sets.items() if len(nodes) == 1}
-    return entries, skipped, address_nodes
+    return entries, skipped
