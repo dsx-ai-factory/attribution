@@ -263,3 +263,27 @@ def test_unfinished_executions_are_those_started_without_a_finished_record(loki)
     assert listed("1d") == [("c", "hung", "1"), ("c", "retried", "2")]
     # An execution started before the window is no longer listed.
     assert listed("1550s") == [("c", "hung", "1")]
+
+
+def test_the_service_probes_of_a_check_with_alerts_off_raise_no_ticket(loki):
+    """A probe record names its configuration, so a check set to ``alerts: none`` leaves out its own probes."""
+    inst = "probe-muted"
+    document = {
+        "installations": [
+            {
+                "installation": inst,
+                "owner": "o",
+                "checks": [
+                    {"config": "muted", "path": "test", "deadline": "1h", "alerts": "none"},
+                    {"config": "loud", "deadline": "1h"},
+                ],
+            }
+        ]
+    }
+    (rule,) = _loki_alerts(document, "AttributionServiceProbeFailing")
+    probe = {"component": "attribution_service", "source": "probe"}
+
+    loki.push([(120, _record(inst, "probe", "unreachable", config="muted", path="test", **probe))])
+    assert loki.query(rule["expr"]) == []
+    loki.push([(60, _record(inst, "probe", "unreachable", config="loud", **probe))])
+    assert [labels for labels, _ in loki.query(rule["expr"])] == [{"installation_id": inst}]
