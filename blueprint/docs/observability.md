@@ -222,7 +222,9 @@ With no started execution the share is unknown, not 100%. A pass killed
 before it finishes stops reporting; its check becomes
 `AttributionNotReporting` when its deadline passes, and
 `attribution:oldest_pending_age_seconds` shows how long the oldest job it
-discovered has waited since it ended.
+discovered has waited since it ended. A `skipped` pass is not a report either:
+the configuration never ran, so a check whose passes are all skipped becomes
+`AttributionNotReporting` when its deadline passes.
 
 `latency_slo` judges the delay from job end to result beyond
 `evidence_delay`, the time the installation waits on purpose for evidence to

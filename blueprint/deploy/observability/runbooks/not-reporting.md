@@ -7,9 +7,11 @@ Source: Prometheus metrics.
 ## What the alert means
 
 No pass of one configuration (`config`) of an installation finished within
-the reporting deadline of its check. A pass counts as finished with any
-outcome: `succeeded`, `partial`, `failed`, `no_work` or `skipped`. The alert
-also fires for a check that has never reported, because the expectations file
+the reporting deadline of its check. A pass counts as finished with the
+outcome `succeeded`, `partial`, `failed` or `no_work`. A `skipped` pass does
+not count: the configuration never ran, because an earlier configuration in
+the same invocation failed. So a check whose passes are all skipped alerts
+once its deadline passes. The alert also fires for a check that has never reported, because the expectations file
 creates the check's deadline series whether or not any pass ran.
 
 What the alert does not mean:
@@ -26,7 +28,7 @@ What the alert does not mean:
 | Parameter | Value |
 | --- | --- |
 | Source | Prometheus |
-| Expression | `time() - attribution:pass_last_report:timestamp` is greater than `attribution:expected_pass_deadline_seconds`, or the deadline series exists without any `attribution:pass_last_report:timestamp` series. `attribution:pass_last_report:timestamp` is the latest `attribution_pass_last_finished_timestamp_seconds` over all statuses. |
+| Expression | `time() - attribution:pass_last_report:timestamp` is greater than `attribution:expected_pass_deadline_seconds`, or the deadline series exists without any `attribution:pass_last_report:timestamp` series. `attribution:pass_last_report:timestamp` is the latest `attribution_pass_last_finished_timestamp_seconds` of any status except `skipped`. |
 | Window | Gauges are read with `last_over_time(...[7d])`, so a pass older than 7 days counts as no report. |
 | Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
 | Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
@@ -50,6 +52,11 @@ What the alert does not mean:
      the expectations file does not match the deployment. `config` is the
      configuration file name without `.toml`; `path` is `[reporting] path`.
      Correct the expectation or the configuration, then render the rules again.
+   - Only the `status="skipped"` series is recent: the configuration is
+     skipped because an earlier configuration in the same invocation fails.
+     Fix that configuration first; its failure is in its own
+     `AttributionPassFailing` alert or, with `alerts: none`, only on the
+     dashboards.
    - The series matches, but its value is old: go to step 2.
 
 2. Check the latest pass records in your log platform:

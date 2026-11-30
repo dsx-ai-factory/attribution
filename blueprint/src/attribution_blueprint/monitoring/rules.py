@@ -799,9 +799,11 @@ _STATE_RULES_RAW: list[dict[str, Any]] = [
         "expr": "max by (installation, path, config, status) "
         f"(last_over_time(attribution_pass_last_finished_timestamp_seconds[{LOOKBACK}]))",
     },
+    # A skipped configuration never ran, because an earlier one in the same invocation failed, so it is no report:
+    # a check whose passes are all skipped becomes not reporting once its deadline passes.
     {
         "record": "attribution:pass_last_report:timestamp",
-        "expr": "max by (installation, path, config) (attribution:pass_last_finished:timestamp)",
+        "expr": 'max by (installation, path, config) (attribution:pass_last_finished:timestamp{status!="skipped"})',
     },
     {
         "record": "attribution:pass_last_success:timestamp",

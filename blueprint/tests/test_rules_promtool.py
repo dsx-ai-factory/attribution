@@ -105,6 +105,32 @@ def test_a_check_past_its_deadline_is_not_reporting_after_its_tier_wait(tmp_path
     )
 
 
+def test_a_check_whose_passes_are_all_skipped_is_not_reporting(tmp_path, rules):
+    # A skipped configuration never ran, because an earlier one in the same invocation failed; it is no report.
+    series = [
+        _series("attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "succeeded"}, "0x400"),
+        _series("attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "skipped"}, "60+60x400"),
+        _fresh_events(),
+    ]
+    labels = {**SLURM, "severity": "page", "alerts": "page", "owner": "example-team", "tier": "M3"}
+    fired = _alert(
+        "AttributionNotReporting",
+        "not-reporting",
+        "No pass of hourly on example-slurm finished within its reporting deadline.",
+        labels,
+        "attribution:example-slurm:production:hourly:not-reporting",
+    )
+    _run(
+        tmp_path,
+        rules,
+        series,
+        [
+            {"eval_time": "2h", "alertname": "AttributionNotReporting", "exp_alerts": []},
+            {"eval_time": "2h20m", "alertname": "AttributionNotReporting", "exp_alerts": [fired]},
+        ],
+    )
+
+
 def test_an_expected_check_that_never_reported_alerts_and_a_retired_one_does_not(tmp_path, rules):
     series = [_series("attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "succeeded"}, "0+60x400")]
     labels = {
