@@ -80,8 +80,6 @@ def create_app() -> FastAPI:
             app.state.started = True
             yield
         finally:
-            # Not ready from the moment shutdown begins, so a load balancer stops sending new work.
-            app.state.started = False
             try:
                 if cleanup_task is not None:
                     cleanup_task.cancel()

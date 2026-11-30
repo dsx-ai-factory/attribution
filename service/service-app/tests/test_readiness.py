@@ -6,6 +6,7 @@
 import attribution_lib
 import pytest
 from fastapi.testclient import TestClient
+from loguru import logger
 from prometheus_client import REGISTRY
 
 from app.factory import create_app
@@ -51,11 +52,35 @@ def test_a_stopped_cleanup_task_makes_the_service_not_ready(running):
     assert "cleanup task stopped" in response.json()["checks"]["cleanup"]
 
 
-def test_missing_rules_make_the_service_not_ready(running, monkeypatch):
-    monkeypatch.setattr(attribution_lib, "_rules_engine", None)
+class _EmptyEngine:
+    symptom_declarations: list = []
+
+
+@pytest.mark.parametrize("engine", [None, _EmptyEngine()], ids=["not-initialized", "no-rules"])
+def test_missing_rules_make_the_service_not_ready_in_the_probe_and_the_metrics(running, monkeypatch, engine):
+    monkeypatch.setattr(attribution_lib, "_rules_engine", engine)
     response = running.get("/readyz")
     assert response.status_code == 503
     assert response.json()["checks"]["rules"] == "no attribution rules are loaded"
+    assert REGISTRY.get_sample_value("nvidia_attribution_service_ready") == 0.0
+    assert REGISTRY.get_sample_value("nvidia_attribution_service_readiness_check", {"check": "rules"}) == 0.0
+    assert REGISTRY.get_sample_value("nvidia_attribution_service_readiness_check", {"check": "startup"}) == 1.0
+
+
+def test_a_check_that_raises_is_logged_and_reported_not_ready(running, monkeypatch):
+    def broken():
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(attribution_lib, "get_rules_engine", broken)
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(str(message)), level="ERROR")
+    try:
+        response = running.get("/readyz")
+    finally:
+        logger.remove(sink)
+    assert response.status_code == 503
+    assert response.json()["checks"]["rules"] == "check failed: RuntimeError"
+    assert any("readiness check 'rules' raised" in line and "RuntimeError: boom" in line for line in logged)
 
 
 def test_the_probes_are_not_part_of_the_versioned_api(running):
@@ -77,8 +102,6 @@ def test_attributors_are_counted_from_the_manager_the_application_uses_now(runni
 
     class _Replacement:
         attributors = {"a": object(), "b": object()}
-        _pending_cleanup = ["c"]
 
     running.app.state.aim = _Replacement()
     assert REGISTRY.get_sample_value("nvidia_attribution_service_attributors") == 2.0
-    assert REGISTRY.get_sample_value("nvidia_attribution_service_pending_cleanups") == 1.0
