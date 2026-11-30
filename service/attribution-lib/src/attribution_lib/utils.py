@@ -157,7 +157,8 @@ NCCL_HOST_PID_TID_REGEX = re.compile(
 MEGATRON_RANK_ERROR_REGEX = re.compile(r"RuntimeError: Rank \d+, node (?P<node>[A-Za-z0-9._-]+), device \d+")
 # Ray forwards a worker's output to the driver behind "(Name pid=N, ip=ADDR)", possibly colored.
 # Prefixes nest, as in "(A pid=1, ip=X) (B pid=2) (raylet, ip=Y)", and the last ip= wrote the line.
-RAY_PREFIX_REGEX = re.compile(r"(?:\s*(?:\x1b\[[\d;]*m)*\([^()]*\b(?:pid|ip)=[^()]*\)(?:\x1b\[[\d;]*m)*)+")
+# The lookahead and the possessive body keep rejecting an unclosed "(" linear in the line length.
+RAY_PREFIX_REGEX = re.compile(r"(?:\s*(?:\x1b\[[\d;]*m)*\((?=[^()]*\b(?:pid|ip)=)[^()]*+\)(?:\x1b\[[\d;]*m)*)+")
 RAY_PREFIX_IP_REGEX = re.compile(r"\bip=(?P<ip>[^,)\s]+)")
 
 

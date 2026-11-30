@@ -215,9 +215,6 @@ class Format(StrEnum):
         - The body node is parsed from the rank-like or node-name text prefix. An entry that still names no node,
           or names an invalid one, is recorded against every job resource instead of dropped. An explicit
           `"AllJobResources"` skips the prefix parse altogether.
-        - A body that starts with Ray's `(Name pid=N, ip=ADDR)` prefix belongs to the job node at the last
-          `ip=`, in place of the declared or parsed node, when the address maps to a job node (through a
-          replica `address` or the hostname mapping) or is a job node's name.
       - `syslog` & `health_check`: the node is parsed from the hostname field of the body.
       - `ufmlog`:
         - `ts` can be null, in which case the entry is kept and treated as untimed.
