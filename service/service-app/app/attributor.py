@@ -30,7 +30,6 @@ from attribution_lib.observation.inbound import (
     Observation as LibObservation,
 )
 from attribution_lib.rules import CollectorRule, RuleId, RuleParameters
-from attribution_lib.utils import hostname_mapping
 from loguru import logger
 from pydantic import ConfigDict, Field, field_validator
 
@@ -236,7 +235,6 @@ class AttributorInput(Protocol):
 
     parameters: AttributionParameters
 
-    def address_nodes(self) -> dict[str, str]: ...
     def to_lib_jobinfo(self) -> JobInfo: ...
     def __hash__(self) -> int: ...
 
@@ -275,7 +273,6 @@ class AttributorWrapper:
         self.attributor = Attributor.new(event_stream, job_info)
         self._checkpoint_backend = MemoryCheckpointBackend()
         self.parameters = info.parameters
-        self._address_nodes = info.address_nodes()
         self._closed = False
         logger.info(f"Created AttributorWrapper with id: {self.id} for workload: {job_info.id}")
 
@@ -296,9 +293,7 @@ class AttributorWrapper:
                 raise UnknownAttributorIdError.new(self.id).to_http_exception()
             try:
                 logger.debug(f"Ingesting observation for attributor {self.id}")
-                # Rules resolve addresses while extracting events at ingest, and again when attributing.
-                with hostname_mapping(self._address_nodes):
-                    _id = self.attributor.ingest(observation.to_lib_observation(self.attributor.job_info))
+                _id = self.attributor.ingest(observation.to_lib_observation(self.attributor.job_info))
                 self.last_access_time = datetime.now()
                 logger.debug(f"Successfully ingested observation for attributor {self.id}, returned ingest_id: {_id}")
             except LibDuplicateObservationError as e:
@@ -337,13 +332,12 @@ class AttributorWrapper:
             logger.debug(f"Starting attribution for attributor {self.id}")
             try:
                 recorder = _GuardedRecorder(str(self.attributor.job_info.id)) if include_decision_graph else None
-                with hostname_mapping(self._address_nodes):
-                    result = self.attributor.attribute(
-                        self._checkpoint_backend,
-                        recorder=recorder,
-                        rule_params=self.parameters.rule_params,
-                        run_collectors=True,
-                    )
+                result = self.attributor.attribute(
+                    self._checkpoint_backend,
+                    recorder=recorder,
+                    rule_params=self.parameters.rule_params,
+                    run_collectors=True,
+                )
                 decision_graph = _try_build_decision_graph(recorder, result)
                 self.last_access_time = datetime.now()
                 ctx = AttributionContext(

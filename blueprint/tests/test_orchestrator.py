@@ -210,15 +210,6 @@ def test_build_attributor_info_payload_required_fields_have_concrete_types():
     assert "+" in w["job_start_time"] or "Z" in w["job_start_time"]
 
 
-def test_build_attributor_info_sends_collected_address_nodes():
-    ctx = _make_ctx("address-nodes")
-    pipeline = _make_pipeline(eca=MagicMock(), log_collectors=[])
-    assert "address_nodes" not in _wire(pipeline._build_attributor_info(ctx))["workload"]
-
-    ctx["address_nodes"] = {"192.0.2.1": "node-11"}
-    assert _wire(pipeline._build_attributor_info(ctx))["workload"]["address_nodes"] == {"192.0.2.1": "node-11"}
-
-
 def test_build_attributor_info_omits_legacy_straggler_parameters():
     """The service's AttributionParameters forbids unknown fields, so sending
     the legacy straggler parameter keys 422s every request. The payload must
