@@ -313,7 +313,7 @@ _OPTIONAL_BY_KIND: Mapping[str, frozenset[str]] = {
     ),
     Kind.DELIVERY.value: _PASS_FIELDS | {"execution", "destination", "counts", "duration_ms", "reason"},
     Kind.PASS_FINISHED.value: _PASS_FIELDS | _SCOPE_FIELDS | {"counts", "stage", "stage_ms", "duration_ms", "reason"},
-    Kind.PROBE.value: frozenset({"counts", "duration_ms", "reason"}),
+    Kind.PROBE.value: frozenset({"config", "counts", "duration_ms", "reason"}),
 }
 _REQUIRED_BY_KIND: Mapping[str, tuple[str, ...]] = {
     Kind.PASS_STARTED.value: ("pass_id", "seq"),

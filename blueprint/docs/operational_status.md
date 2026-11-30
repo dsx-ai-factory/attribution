@@ -142,7 +142,7 @@ Every limit in this list is a proposal pending review.
 | `evidence` | `pass_id`, `seq`, `connector` | `config`, `execution`, `evidence_source`, `counts`, `duration_ms`, `reason` |
 | `delivery` | `destination` | `config`, `pass_id`, `seq`, `execution`, `counts`, `duration_ms`, `reason` |
 | `pass_finished` | `pass_id`, `seq` | `config`, `window`, `timezone`, `selectors`, `counts`, `stage`, `stage_ms`, `duration_ms`, `reason` |
-| `probe` | None | `counts`, `duration_ms`, `reason` |
+| `probe` | None | `config`, `counts`, `duration_ms`, `reason` |
 
 Two kinds have extra rules:
 

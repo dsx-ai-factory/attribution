@@ -481,7 +481,9 @@ class PassReporter:
         if result.reason is not None:
             fields["reason"] = result.reason
         identity = {
-            key: self._common[key] for key in ("installation_id", "environment", "producer_id") if key in self._common
+            key: self._common[key]
+            for key in ("installation_id", "environment", "producer_id", "config")
+            if key in self._common
         }
         with self._lock:
             try:

@@ -72,6 +72,8 @@ def test_the_probe_becomes_a_valid_probe_record_of_the_service(tmp_path):
     assert (probe["component"], probe["source"], probe["status"]) == ("attribution_service", "probe", "failed")
     assert (probe["reason"]["code"], probe["reason"]["details"]["http_status"]) == ("unhealthy", 503)
     assert (probe["installation_id"], probe["path"], probe["environment"]) == ("site-p", "test", "lab")
+    # The configuration lets the rules leave out the probes of a check whose alerts are off.
+    assert probe["config"] == "probe"
     assert "pass_id" not in probe and validate_record(probe) == []
 
 

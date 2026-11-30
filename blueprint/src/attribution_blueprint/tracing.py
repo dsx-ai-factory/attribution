@@ -178,6 +178,9 @@ class AttemptTracing:
     def conflicted(self) -> None:
         self._end("conflicted")
 
+    def cleanup_failed(self, error: BaseException) -> None:
+        """Do nothing: the session is deleted after the attempt's span ends, and the failure is reported elsewhere."""
+
     @_contained
     def raised(self, error: BaseException) -> None:
         _add_error_event(self._span, error)
