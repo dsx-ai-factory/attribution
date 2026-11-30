@@ -365,8 +365,10 @@ and its reporting deadline. Refer to [Expectations](#expectations).
 Each check uses its own records, and only some of them decide its health:
 
 - Pass checks use `pass_finished` records of one configuration, keyed by
-  `installation_id`, `path` and `config`. A configuration's `skipped` record
-  never replaces another configuration's failure, and the next pass's
+  `installation_id`, `path` and `config`, other than `skipped` records: a
+  configuration that never ran has not reported, so its check uses its latest
+  pass that did run, and the supplied rules do the same. A configuration's
+  `skipped` record never replaces another configuration's failure, and the next pass's
   `pass_started` or `heartbeat` record never replaces a failed pass.
 - Output and connector checks use pass summaries of one processing path. A
   monitoring read-back is a separate verification check.

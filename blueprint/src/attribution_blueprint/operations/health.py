@@ -14,7 +14,8 @@ Health is never reported by producers, so changing an expectation never needs
 a producer release.
 
 Feed each check the right records. Pass checks use ``pass_finished`` records
-of one configuration. Output and connector checks use pass summaries
+of one configuration, other than ``skipped`` ones: a configuration that never ran
+has not reported, so pass its latest pass that did run. Output and connector checks use pass summaries
 (``delivery`` or ``evidence`` records without ``execution``), never single
 attempts, so a later success cannot hide an earlier failure in the same pass.
 Component checks use ``probe`` records; when the latest probe could not reach
