@@ -572,9 +572,9 @@ class TestBuildDecisionDAG:
 
         recorder = DecisionRecorder("job-123")
         recorder.record(
-            NodeType.REFINER,
-            "NodeSpecificRefiner",
-            Action.REMOVED,
+            NodeType.CASCADE_PRUNE,
+            "DagCascadePruning",
+            Action.PRUNED,
             symptom,
             hostname="node-001",
         )
@@ -582,7 +582,7 @@ class TestBuildDecisionDAG:
         graph = build_decision_graph(recorder, att_res)
 
         extraction = next(node for node in graph.nodes if node.node_type == NodeType.EXTRACTION)
-        decision = next(node for node in graph.nodes if node.node_type == NodeType.REFINER)
+        decision = next(node for node in graph.nodes if node.node_type == NodeType.CASCADE_PRUNE)
         parent_ids = {edge.parent_id for edge in graph.edges if edge.child_id == decision.node_id}
 
         assert extraction.hostname is None
@@ -601,9 +601,9 @@ class TestBuildDecisionDAG:
 
         recorder = DecisionRecorder("job-123")
         recorder.record(
-            NodeType.REFINER,
-            "NodeSpecificRefiner",
-            Action.REMOVED,
+            NodeType.CASCADE_PRUNE,
+            "DagCascadePruning",
+            Action.PRUNED,
             symptom,
             hostname="node-002",
         )
@@ -611,7 +611,7 @@ class TestBuildDecisionDAG:
         graph = build_decision_graph(recorder, att_res)
 
         extractions = {node.datum: node for node in graph.nodes if node.node_type == NodeType.EXTRACTION}
-        decision = next(node for node in graph.nodes if node.node_type == NodeType.REFINER)
+        decision = next(node for node in graph.nodes if node.node_type == NodeType.CASCADE_PRUNE)
         parent_ids = {edge.parent_id for edge in graph.edges if edge.child_id == decision.node_id}
 
         assert extractions["node evidence"].hostname == "node-001"
