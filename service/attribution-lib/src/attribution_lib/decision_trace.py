@@ -288,7 +288,7 @@ def build_decision_graph(
     edges: list[DecisionEdge] = []
     node_counter = 0
     extraction_ids: dict[str, list[str]] = {}
-    extraction_hosts: dict[str, Optional[str]] = {}
+    extraction_ids_by_host: dict[tuple[str, Optional[str]], list[str]] = {}
     _seen_extraction_sources: set[ExtractionKey] = set()
 
     def _add_extraction_node_from_evidence(
@@ -314,7 +314,7 @@ def build_decision_graph(
             )
         )
         extraction_ids.setdefault(symptom, []).append(nid)
-        extraction_hosts[nid] = evidence.hostname
+        extraction_ids_by_host.setdefault((symptom, evidence.hostname), []).append(nid)
 
     def _add_extraction_node(symptom: str, source: Source, hostname: Optional[str]) -> None:
         evidence = SourceEvidence.from_source(source, hostname=hostname)
@@ -333,11 +333,18 @@ def build_decision_graph(
         _add_extraction_node_from_evidence(symptom=symptom, evidence=source_evidence)
 
     def _matching_extraction_ids(symptom: str, hostname: Optional[str]) -> list[str]:
-        ids = extraction_ids.get(symptom, [])
         if hostname is None:
-            return ids
-        matching = [ext_id for ext_id in ids if extraction_hosts.get(ext_id) in (hostname, None)]
-        return matching
+            return extraction_ids.get(symptom, [])
+
+        exact_matches = extraction_ids_by_host.get((symptom, hostname), [])
+        if len(exact_matches) > 0:
+            return exact_matches
+
+        # A node-scoped decision may be backed only by genuinely job-level
+        # evidence. Use that evidence as a fallback, but never combine it with
+        # exact-host evidence: aggregated node sources also appear at job level
+        # and combining both creates a hosts-by-sources edge fan-out.
+        return extraction_ids_by_host.get((symptom, None), [])
 
     def _ensure_extraction_for_event(
         symptom: str, hostname: Optional[str], event_evidence: Optional[dict[str, Any]]

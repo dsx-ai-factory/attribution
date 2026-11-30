@@ -523,6 +523,72 @@ class TestBuildDecisionDAG:
         assert ext_nodes["node-001"].node_id not in parent_ids
         assert ext_nodes["node-002"].node_id in parent_ids
 
+    def test_node_events_prefer_exact_host_over_aggregated_job_evidence(self):
+        """Node decisions link only to same-host evidence when job aggregation duplicates it."""
+        node_1_source = _make_source(rule="xid_145", datum="node 1 XID-145", line_num=1)
+        node_2_source = _make_source(rule="xid_145", datum="node 2 XID-145", line_num=2)
+        symptom = "XID-145-RLW_RXPIPE-8"
+        att_res = _make_attribution_result(
+            {
+                "node-001": {symptom: [node_1_source]},
+                "node-002": {symptom: [node_2_source]},
+            },
+            job_symptoms={symptom: [node_1_source, node_2_source]},
+        )
+        att_res.outcome_attr = SourceSet(Mock(outcome="Incomplete Info", root_cause_symptom=""))
+
+        recorder = DecisionRecorder("job-123")
+        for hostname in ("node-001", "node-002"):
+            recorder.record(
+                NodeType.SCRUB,
+                "ExternalTermination",
+                Action.REMOVED,
+                symptom,
+                hostname=hostname,
+            )
+
+        graph = build_decision_graph(recorder, att_res)
+
+        extraction_ids_by_host: dict[Optional[str], set[str]] = {}
+        for node in graph.nodes:
+            if node.node_type == NodeType.EXTRACTION:
+                extraction_ids_by_host.setdefault(node.hostname, set()).add(node.node_id)
+        decision_nodes = {node.hostname: node for node in graph.nodes if node.node_type == NodeType.SCRUB}
+
+        assert len(extraction_ids_by_host[None]) == 2
+        for hostname in ("node-001", "node-002"):
+            parent_ids = {edge.parent_id for edge in graph.edges if edge.child_id == decision_nodes[hostname].node_id}
+            assert parent_ids == extraction_ids_by_host[hostname]
+            assert parent_ids.isdisjoint(extraction_ids_by_host[None])
+
+    def test_node_event_falls_back_to_job_level_evidence(self):
+        """Node decisions remain connected when a symptom has only job-level evidence."""
+        source = _make_source(rule="job_rule", datum="job-level evidence")
+        symptom = "Job-level symptom"
+        att_res = _make_attribution_result(
+            node_symptoms={},
+            job_symptoms={symptom: [source]},
+        )
+        att_res.outcome_attr = SourceSet(Mock(outcome="Incomplete Info", root_cause_symptom=""))
+
+        recorder = DecisionRecorder("job-123")
+        recorder.record(
+            NodeType.REFINER,
+            "NodeSpecificRefiner",
+            Action.REMOVED,
+            symptom,
+            hostname="node-001",
+        )
+
+        graph = build_decision_graph(recorder, att_res)
+
+        extraction = next(node for node in graph.nodes if node.node_type == NodeType.EXTRACTION)
+        decision = next(node for node in graph.nodes if node.node_type == NodeType.REFINER)
+        parent_ids = {edge.parent_id for edge in graph.edges if edge.child_id == decision.node_id}
+
+        assert extraction.hostname is None
+        assert parent_ids == {extraction.node_id}
+
     def test_graph_uses_recorder_snapshot_for_purged_symptom(self):
         """Symptoms absent from final snapshots can still be wired from recorder evidence."""
         src = _make_source(
