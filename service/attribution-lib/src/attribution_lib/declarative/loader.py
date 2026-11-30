@@ -514,6 +514,10 @@ def _check_emit_names(
         case _:
             if etype in ("bad_node", "interesting_node") and "symptom" in emit:
                 _reject_undeclared_names(emit["symptom"], allowed, field="symptom", where=where)
+            # A capture can't take an injected name, so one of those is never a capture.
+            capture = emit.get("node_from_ip")
+            if capture is not None and (capture not in allowed or capture in INJECTED_NAMES):
+                raise LoadError(f"{where}: node_from_ip {capture!r} is not a match capture")
             if etype == "generic_event":
                 for key, value in emit.get("payload", {}).items():
                     _reject_undeclared_names(key, allowed, field=f"payload key {key!r}", where=where)
