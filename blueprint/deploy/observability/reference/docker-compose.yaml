@@ -80,6 +80,8 @@ services:
       GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
     secrets: [grafana_admin_password]
     # The password file keeps its host owner and mode, so Grafana runs as that owner; up.sh sets it.
+    # Start the stack with up.sh: with plain `docker compose up`, the fallback UID 472 cannot read
+    # a mode-0600 password file owned by you, and Grafana does not start.
     user: "${GRAFANA_UID:-472}:0"
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
