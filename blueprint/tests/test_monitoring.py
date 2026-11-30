@@ -361,8 +361,9 @@ def test_discovery_behind_and_completeness_drop_alerts():
     assert "AttributionDiscoveryBehind" in [r["alert"] for r in m3["rules"]]
     (drop,) = [a for a in _all(loki) if a["alert"] == "AttributionCompletenessDrop"]
     expr = drop["expr"]
-    # Each execution attempt counts once, so a retried execution never inflates coverage.
-    assert expr.count("count by (installation_id, config, execution_context_id, execution_attempt_id)") == 3
+    # Each execution attempt counts once, so a retried execution never inflates coverage, and an attributed one
+    # counts only when it also started in the window.
+    assert expr.count("count by (installation_id, config, execution_context_id, execution_attempt_id)") == 4
     assert 'kind="context_started"' in expr and 'status="attributed"' in expr
     # With no attributed execution, coverage is 0 rather than no result.
     assert " or count by (installation_id, config)" in expr and expr.endswith("< 0.9")

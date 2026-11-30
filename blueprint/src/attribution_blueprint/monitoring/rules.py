@@ -652,18 +652,23 @@ def coverage(records: str, window: str) -> str:
     """LogQL: the share of executions started in ``window`` that were attributed, by installation and config.
 
     Each execution attempt counts once however often a pass retried it, so retries and re-attribution never
-    inflate it. Without a started execution there is no result: coverage is unknown, not 100%.
+    inflate it. An execution attributed in ``window`` but started before it counts in neither part, so it cannot
+    hide a failure among those started in it. Without a started execution there is no result: coverage is unknown,
+    not 100%.
     """
 
-    def unique(selector: str) -> str:
+    def attempts(selector: str) -> str:
         return (
-            "count by (installation_id, config) (count by (installation_id, config, execution_context_id,"
-            f" execution_attempt_id) (count_over_time({selector} [{window}])))"
+            "count by (installation_id, config, execution_context_id, execution_attempt_id)"
+            f" (count_over_time({selector} [{window}]))"
         )
 
-    started = unique(f'{records} | kind="context_started"')
-    attributed = unique(f'{records} | kind="context_finished" | status="attributed"')
-    return f"({attributed} or {started} * 0) / {started}"
+    def per_config(executions: str) -> str:
+        return f"count by (installation_id, config) ({executions})"
+
+    started = attempts(f'{records} | kind="context_started"')
+    attributed = attempts(f'{records} | kind="context_finished" | status="attributed"')
+    return f"({per_config(f'{attributed} and {started}')} or {per_config(started)} * 0) / {per_config(started)}"
 
 
 # The stall clock: the later of the last finished execution and the start of the running pass. Until a pass finishes

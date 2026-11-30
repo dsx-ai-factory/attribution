@@ -1,0 +1,137 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Evaluate the rendered Loki rules with a local Loki over pushed operational records.
+
+Set LOKI to a Loki binary, or put one named ``loki`` on PATH, to run these tests; without one they are skipped.
+Each test uses its own installation, so the tests share one Loki.
+"""
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import time
+import urllib.parse
+import urllib.request
+from collections.abc import Iterator, Mapping
+
+import pytest
+
+from attribution_blueprint.monitoring import Expectations, RuleRenderer
+from attribution_blueprint.monitoring.rules import DEFAULT_RECORDS_SELECTOR
+
+LOKI = os.environ.get("LOKI") or shutil.which("loki")
+pytestmark = pytest.mark.skipif(LOKI is None, reason="Loki is not available")
+_STARTUP_SECONDS = 120
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class _Loki:
+    """A running single-binary Loki that takes records and answers instant queries at one fixed time."""
+
+    def __init__(self, base: str) -> None:
+        self._base = base
+        self.now = time.time()
+
+    def push(self, records: list[tuple[int, Mapping[str, object]]]) -> None:
+        """Push records, each ``seconds`` before ``now``, to the operational records stream."""
+        values = [[str(int((self.now - ago) * 1e9)), json.dumps(record)] for ago, record in records]
+        body = json.dumps({"streams": [{"stream": {"service_name": "attribution-records"}, "values": values}]})
+        request = urllib.request.Request(
+            f"{self._base}/loki/api/v1/push", body.encode(), {"Content-Type": "application/json"}
+        )
+        urllib.request.urlopen(request, timeout=10).close()
+
+    def query(self, expr: str) -> list[tuple[dict[str, str], float]]:
+        """Return each series of an instant query at ``now`` with its value."""
+        params = urllib.parse.urlencode({"query": expr, "time": str(int(self.now * 1e9))})
+        with urllib.request.urlopen(f"{self._base}/loki/api/v1/query?{params}", timeout=10) as response:
+            result = json.load(response)["data"]["result"]
+        return [(series["metric"], float(series["value"][1])) for series in result]
+
+
+@pytest.fixture(scope="session")
+def loki(tmp_path_factory) -> Iterator[_Loki]:
+    data = tmp_path_factory.mktemp("loki")
+    http, grpc = _free_port(), _free_port()
+    config = data / "loki.yaml"
+    config.write_text(
+        f"""
+auth_enabled: false
+server: {{http_listen_address: 127.0.0.1, http_listen_port: {http}, grpc_listen_address: 127.0.0.1,
+  grpc_listen_port: {grpc}, log_level: warn}}
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: {data}
+  replication_factor: 1
+  ring: {{kvstore: {{store: inmemory}}}}
+  storage: {{filesystem: {{chunks_directory: {data}/chunks, rules_directory: {data}/rules}}}}
+schema_config:
+  configs:
+    - {{from: "2020-01-01", store: tsdb, object_store: filesystem, schema: v13, index: {{prefix: index_, period: 24h}}}}
+analytics: {{reporting_enabled: false}}
+"""
+    )
+    with open(data / "loki.log", "w") as log:
+        process = subprocess.Popen([LOKI, f"-config.file={config}"], stdout=log, stderr=subprocess.STDOUT)
+    base = f"http://127.0.0.1:{http}"
+    try:
+        _wait_ready(base, process)
+        yield _Loki(base)
+    finally:
+        process.terminate()
+        process.wait(timeout=30)
+
+
+def _wait_ready(base: str, process: subprocess.Popen) -> None:
+    deadline = time.monotonic() + _STARTUP_SECONDS
+    while time.monotonic() < deadline and process.poll() is None:
+        try:
+            with urllib.request.urlopen(f"{base}/ready", timeout=2) as response:
+                if response.read().strip() == b"ready":
+                    return
+        except OSError:
+            pass
+        time.sleep(0.5)
+    pytest.fail("Loki did not become ready")
+
+
+def _loki_alerts(document: dict, name: str) -> list[dict]:
+    rules = RuleRenderer(Expectations.parse(document), "https://runbooks.example", DEFAULT_RECORDS_SELECTOR).loki()
+    return [rule for group in rules["groups"] for rule in group["rules"] if rule.get("alert") == name]
+
+
+def _record(installation: str, kind: str, status: str, **fields: object) -> dict[str, object]:
+    return {"installation_id": installation, "kind": kind, "status": status, **fields}
+
+
+def _execution(name: str) -> dict[str, object]:
+    return {"execution": {"context_id": name, "attempt_id": "1"}}
+
+
+def test_an_execution_started_before_the_window_does_not_raise_coverage(loki):
+    """Coverage counts only executions started in the window, so an earlier one cannot hide a failure."""
+    inst = "coverage-earlier"
+    (drop,) = _loki_alerts(
+        {"installations": [{"installation": inst, "owner": "o", "min_completeness": 0.9}]},
+        "AttributionCompletenessDrop",
+    )
+    started = _record(inst, "context_started", "running", config="c")
+    loki.push(
+        [
+            (7200, {**started, **_execution("earlier")}),
+            (600, {**_record(inst, "context_finished", "attributed", config="c"), **_execution("earlier")}),
+            (1800, {**started, **_execution("attributed")}),
+            (1700, {**_record(inst, "context_finished", "attributed", config="c"), **_execution("attributed")}),
+            (1800, {**started, **_execution("failed")}),
+            (1700, {**_record(inst, "context_finished", "failed", config="c"), **_execution("failed")}),
+        ]
+    )
+    assert loki.query(drop["expr"]) == [({"installation_id": inst, "config": "c"}, 0.5)]

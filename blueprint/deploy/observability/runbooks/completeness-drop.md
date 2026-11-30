@@ -11,10 +11,12 @@ attributed fell below the installation's `min_completeness`. The denominator
 is the distinct executions (`execution.context_id` and `execution.attempt_id`)
 with a `context_started` record in the window: the jobs the installation's
 passes discovered, within the scope its configuration queries, such as the
-Slurm accounts and window that `sacct` reads. The numerator is those with a
-`context_finished` record whose status is `attributed`: the verdict reached
-at least one output. Each execution counts once however often a pass retried
-it, so retries and re-attribution never raise the share.
+Slurm accounts and window that `sacct` reads. The numerator is those of them
+with a `context_finished` record whose status is `attributed`: the verdict
+reached at least one output. An execution that started before the window and
+was attributed in it counts in neither, so it cannot hide a failure among the
+executions started in the window. Each execution counts once however often a
+pass retried it, so retries and re-attribution never raise the share.
 
 What the alert does not mean:
 
@@ -33,7 +35,7 @@ What the alert does not mean:
 | Parameter | Value |
 | --- | --- |
 | Source | Loki ruler |
-| Expression | `(<distinct attributed> or <distinct started> * 0) / <distinct started> < <min_completeness>`, where each distinct count is `count by (installation_id, config) (count by (installation_id, config, execution_context_id, execution_attempt_id) (count_over_time(<records> [<window>])))` |
+| Expression | `(<distinct attributed and started> or <distinct started> * 0) / <distinct started> < <min_completeness>`, where each distinct count is `count by (installation_id, config) (count by (installation_id, config, execution_context_id, execution_attempt_id) (count_over_time(<records> [<window>])))` |
 | Window | The tier's window: with the default tiers, 30 minutes (`M5`, `M4`), 1 hour (`M3`), 3 hours (`M2`, `M1`), 3 days (`M0`). |
 | Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
 | Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
