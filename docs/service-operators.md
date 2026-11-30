@@ -208,19 +208,21 @@ Readiness does not verify:
 A ready Service can therefore sit behind a stalled pipeline. Watch processing
 with Blueprint's own metrics and alerts. Readiness also does not drain the
 Service: when it stops, its server closes its listener before the application
-shuts down, so a load balancer stops sending work through your platform's
-termination handling, such as Kubernetes removing a terminating pod from its
-endpoints.
+shuts down. Kubernetes removes a terminating pod from its endpoints at the same
+time as it starts the shutdown, so a load balancer can still send a request
+after the listener closed. To let endpoint removal finish first, delay the stop
+with a `preStop` hook, such as `sleep 10`, within the pod's
+`terminationGracePeriodSeconds`.
 
-Example Kubernetes probes, with the Service on container port 8080:
+Example Kubernetes probes, with the Service on its default container port 8000:
 
 ```yaml
 livenessProbe:
-  httpGet: {path: /livez, port: 8080}
+  httpGet: {path: /livez, port: 8000}
   periodSeconds: 10
   failureThreshold: 3
 readinessProbe:
-  httpGet: {path: /readyz, port: 8080}
+  httpGet: {path: /readyz, port: 8000}
   periodSeconds: 10
   failureThreshold: 3
 ```
