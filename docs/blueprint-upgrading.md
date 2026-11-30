@@ -93,3 +93,54 @@ is not complete. A later pass that reads the live API clears the flag. A
 lookup by ID that returns 404 because the Workload or PodGroup was deleted is
 not a failure: when retained history has that object, the pass uses it and
 stays complete.
+
+## Operational reporting
+
+This version adds optional operational reporting: with it on, each pass
+writes [operational status records](../blueprint/docs/operational_status.md)
+for the deployment's log collector. It is off unless you turn it on. For its
+settings, refer to
+[`[reporting]`](../blueprint/docs/CONFIGURATION.md#reporting).
+
+### Versions without reporting
+
+A Blueprint version that predates reporting does not know its settings:
+
+- A `[reporting]` section in a TOML configuration stops the command before
+  any pass starts, with the message `unknown TOML key 'reporting'` and exit
+  code 2.
+- `NVAB_REPORTING_*` environment variables are ignored. Blueprint logs the
+  warning `ignoring unknown env var <name>: no schema match` for each one, and
+  the pass runs without reporting.
+
+So upgrade Blueprint on every host that runs a configuration before you add
+`[reporting]` to it, and remove the section before you roll back to such a
+version. While hosts run different versions, setting reporting through the
+environment variables keeps the older hosts running.
+
+### Turn reporting on
+
+1. Upgrade Blueprint on every host that runs the configuration.
+2. Set `[reporting] installation_id`, or `NVAB_REPORTING_INSTALLATION_ID`, to
+   the stable ID of the deployment, such as `example-slurm`. Reporting is on
+   only with `installation_id` set. Any other reporting setting without it,
+   or a value that is not valid, stops the command before the pass starts,
+   with exit code 2.
+3. Optionally set `path`, `environment`, `cluster`, `log_file` and
+   `heartbeat_seconds`. Without `log_file`, records go to standard error.
+4. Run a pass and confirm that the records file, or standard error, has a
+   `pass_started` record and a `pass_finished` record for it.
+
+### Turn reporting off
+
+Remove the `[reporting]` section and the `NVAB_REPORTING_*` environment
+variables. Blueprint then writes no records, does not probe the Attribution
+Service for them, and leaves the `installation` label off its metrics.
+Reporting never changes a pass: job selection, verdicts, outputs and exit
+codes are the same with it on or off, so turning it off changes none of them.
+Turning reporting off does not undo the other changes in this guide, which do
+not depend on reporting.
+
+Monitoring that expects records from the installation shows its checks as not
+healthy while reporting is off. For the states they show, refer to
+[Versioning and compatibility](../blueprint/docs/operational_status.md#versioning-and-compatibility).
