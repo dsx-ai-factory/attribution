@@ -11,11 +11,12 @@ was required. Test environment: Docker Desktop on macOS, local HTTP only.
 
 | Scenario | Result |
 | --- | --- |
-| Service → Collector → Prometheus → Grafana datasource | Passed using the real Service version metric and both scrape-hop `up` metrics. |
+| Service → Collector → Prometheus → Grafana datasource | Passed using the real Service version metric, both scrape-hop `up` metrics, and the existing HTTP request counter and duration histogram. |
 | Existing Service, separate monitoring project | Passed through `host.docker.internal:18000`; only Collector, Prometheus and Grafana started in the test project. |
 | Existing scraper, no Collector | Passed: a disposable Prometheus instance used `scrape-service.yaml` directly against the local Service; `up=1`, the Service version and fresh stored timestamps were queryable. |
 | Missing Service target | Passed: Compose rejected an unset `MONITORING_SERVICE_TARGET` before startup. |
-| Service outage and recovery | Passed against a separate disposable copy of the real Service: `up=0` failed the smoke assertion; recovery required fresh samples collected after the Service restart. The original Service was not stopped. |
+| Automated Service outage and recovery | Passed with `integration.py --demo`, which built a disposable Service from this checkout: `up=0` failed the smoke assertion; recovery required fresh samples collected after the Service restart. The original Service was not stopped. |
+| HTTP metric conversion | Passed: counter, histogram count/sum and `+Inf` bucket remained queryable by the expected metric names and handler/method/status/bucket labels. Counts were positive and consistent, and stored samples were fresh. |
 | Collector outage | Passed: Prometheus reported Collector `up=0`; the smoke assertion failed rather than accepting retained version data. |
 | Collector recovery | Passed: both scrape hops and the Service version became queryable again. |
 | Monitoring stack recreation | Passed: `down` without volume deletion, then `up`; a version sample queried at the same pre-restart evaluation time was identical, and fresh scrapes resumed. |
@@ -27,15 +28,25 @@ Reproduce the acceptance cases against an existing local test Service:
 python3 blueprint/deploy/monitoring/integration.py --target host.docker.internal:18000
 ```
 
-The 24 pytest monitoring cases and the `.ci/tests/test_monitoring_reference.py`
-CI hook pass (25 focused checks). This includes a regression where a fresh query response contains a
+To reproduce the Service-outage case as well, run the explicit disposable-Service mode:
+
+```bash
+python3 blueprint/deploy/monitoring/integration.py --demo --project attribution-monitoring-test-demo
+```
+
+Both modes passed, including Collector recovery and history after stack recreation.
+The 48 pytest monitoring cases and the `.ci/tests/test_monitoring_reference.py`
+CI hook pass (49 focused checks). This includes a regression where a fresh query response contains a
 90-second-old sample; the smoke check now rejects it using `timestamp(...)`.
 YAML contract checks cover private port bindings, required target configuration,
 the optional demo profile, data volumes and datasource/pipeline wiring. Both
 Compose modes and native Collector/Prometheus validation pass; the native
 checks are also wired into the Blueprint CI job. The direct-scrape example is
 validated by `promtool` as well. Ruff lint/format/complexity and repository
-license checks pass. The Python suites also pass:
+license checks pass. Tests also cover explicit demo opt-in, preserving external
+Services, refusing existing test projects, inherited profile isolation, HTTP metric
+consistency and safe actionable errors that do not print backend response details.
+The unchanged application Python suites also passed in this validation session:
 
 - Blueprint: 1,858 passed, 35 skipped.
 - Service: 279 passed.

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Test existing-Service monitoring, Collector failure, recovery and retained history locally."""
+"""Test local monitoring recovery using an existing Service or an opt-in disposable Service."""
 
 import argparse
 import os
@@ -30,30 +30,36 @@ def wait_for(check: Callable[[], None], timeout: float = 90) -> None:
 def parse_arguments() -> argparse.Namespace:
     """Validate the dedicated project name, target and local ports before operating Docker."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", required=True, help="Existing local Service host:port, reachable from Docker")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--target", help="Existing local Service host:port, reachable from Docker; never stopped")
+    source.add_argument("--demo", action="store_true", help="Build a disposable Service and test its outage too")
     parser.add_argument("--project", default="attribution-monitoring-test-existing")
     parser.add_argument("--grafana-port", type=int, default=13001)
     parser.add_argument("--prometheus-port", type=int, default=19091)
+    parser.add_argument("--service-port", type=int, default=18001, help="Localhost Service port for --demo only")
     args = parser.parse_args()
     if not re.fullmatch(r"attribution-monitoring-test-[a-z0-9-]+", args.project):
         parser.error("--project must start with attribution-monitoring-test- and use lowercase letters/digits/hyphens")
-    if not re.fullmatch(r"[a-zA-Z0-9.-]+:[0-9]+", args.target):
+    if args.target is not None and not re.fullmatch(r"[a-zA-Z0-9.-]+:[0-9]+", args.target):
         parser.error("--target must be host:port without a URL, path or credentials")
-    if not all(1 <= port <= 65535 for port in (args.grafana_port, args.prometheus_port)):
+    if not all(1 <= port <= 65535 for port in (args.grafana_port, args.prometheus_port, args.service_port)):
         parser.error("ports must be in 1..65535")
     return args
 
 
 def compose_command(args: argparse.Namespace) -> Callable[..., str]:
-    """Build a Compose runner scoped to the selected monitoring-only test project."""
+    """Build a Compose runner scoped to this test project, with an explicit optional demo profile."""
     environment = {
         **os.environ,
         "COMPOSE_PROFILES": "",
-        "MONITORING_SERVICE_TARGET": args.target,
+        "MONITORING_SERVICE_TARGET": "attribution-service:8000" if args.demo else args.target,
+        "MONITORING_SERVICE_PORT": str(args.service_port),
         "MONITORING_GRAFANA_PORT": str(args.grafana_port),
         "MONITORING_PROMETHEUS_PORT": str(args.prometheus_port),
     }
     command = ["docker", "compose", "-p", args.project, "-f", str(Path(__file__).with_name("compose.yaml"))]
+    if args.demo:
+        command.extend(["--profile", "demo"])
 
     def compose(*arguments: str) -> str:
         result = subprocess.run(
@@ -64,16 +70,27 @@ def compose_command(args: argparse.Namespace) -> Callable[..., str]:
     return compose
 
 
-def collector_is_down(url: str) -> None:
-    """Require a failed Collector scrape and rejection by the normal smoke check."""
-    rows = smoke.query(url, smoke.COLLECTOR_QUERY)
+def scrape_is_down(url: str, expression: str) -> None:
+    """Require a failed scrape and rejection by the normal smoke check."""
+    rows = smoke.query(url, expression)
     if len(rows) != 1 or float(rows[0]["value"][1]) != 0:
-        raise ValueError("Collector has not yet been observed down")
+        raise ValueError("Target has not yet been observed down")
     try:
         smoke.check(url)
     except ValueError:
         return
-    raise AssertionError("a failed Collector scrape must fail the smoke check")
+    raise AssertionError("a failed scrape must fail the smoke check")
+
+
+def check_service_recovery(compose: Callable[..., str], url: str) -> None:
+    """Stop and restore only the explicitly opted-in Service owned by the dedicated test project."""
+    compose("stop", "attribution-service")
+    wait_for(lambda: scrape_is_down(url, smoke.SOURCE_QUERY))
+    print("PASS: disposable Service outage visible and smoke check fails", flush=True)
+    recovery_time = time.time()
+    compose("start", "attribution-service")
+    wait_for(lambda: smoke.check(url, since=recovery_time))
+    print("PASS: fresh metrics recover after disposable Service restart", flush=True)
 
 
 def check_recovery(compose: Callable[..., str], url: str) -> None:
@@ -82,7 +99,7 @@ def check_recovery(compose: Callable[..., str], url: str) -> None:
     history = smoke.query(url, smoke.VERSION_QUERY, at=history_time)
     smoke.assert_current(history, require_version=True)
     compose("stop", "collector")
-    wait_for(lambda: collector_is_down(url))
+    wait_for(lambda: scrape_is_down(url, smoke.COLLECTOR_QUERY))
     print("PASS: Collector outage visible and smoke check fails", flush=True)
     recovery_time = time.time()
     compose("start", "collector")
@@ -98,7 +115,7 @@ def check_recovery(compose: Callable[..., str], url: str) -> None:
 
 
 def main() -> None:
-    """Operate only a dedicated monitoring test project; never stop the supplied Service."""
+    """Operate only a dedicated test project; never stop a supplied external Service."""
     args = parse_arguments()
     compose = compose_command(args)
 
@@ -107,17 +124,24 @@ def main() -> None:
         raise SystemExit("the test project already has containers; choose a fresh --project")
     url = f"http://127.0.0.1:{args.grafana_port}"
     try:
-        compose("up", "-d")
+        startup = ("up", "--build", "-d") if args.demo else ("up", "-d")
+        compose(*startup)
         wait_for(lambda: smoke.check(url))
         services = set(compose("ps", "--services", "--status", "running").split())
-        if services != {"collector", "prometheus", "grafana"}:
-            raise AssertionError("expected only Collector, Prometheus and Grafana")
-        print("PASS: existing Service monitored without starting another Attribution Service", flush=True)
+        expected = {"collector", "prometheus", "grafana"}
+        if args.demo:
+            expected.add("attribution-service")
+        if services != expected:
+            raise AssertionError("unexpected services in dedicated test project")
+        if args.demo:
+            check_service_recovery(compose, url)
+        else:
+            print("PASS: existing Service monitored without starting another Attribution Service", flush=True)
 
         check_recovery(compose, url)
     finally:
         compose("down")
-        print("Stopped test monitoring containers; retained their volumes; existing Service untouched", flush=True)
+        print("Stopped dedicated test containers; retained volumes; external Services untouched", flush=True)
 
 
 if __name__ == "__main__":

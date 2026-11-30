@@ -5,8 +5,9 @@
 
 import io
 import json
+import subprocess
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import integration
 import pytest
@@ -24,18 +25,18 @@ def point(value="1", version="test-build"):
 def test_stored_sample_time_not_evaluation_time_controls_freshness(sample_time):
     # All API result points have a fresh evaluation timestamp, including old data.
     with patch.object(smoke, "query", side_effect=[point(), point(sample_time)] * 3):
-        with patch.object(smoke.time, "time", return_value=1000):
+        with patch.object(smoke.time, "time", return_value=1000), patch.object(smoke, "check_http_metrics"):
             if sample_time == "999":
                 smoke.check("http://localhost")
             else:
-                with pytest.raises(ValueError, match="stale or missing"):
+                with pytest.raises(smoke.SmokeFailure, match="Collector scrape: sample stale or missing"):
                     smoke.check("http://localhost")
 
 
 @pytest.mark.parametrize("since", [998, 999, 1000])
 def test_recovery_requires_samples_newer_than_the_restart(since):
     with patch.object(smoke, "query", side_effect=[point(), point("999")] * 3):
-        with patch.object(smoke.time, "time", return_value=1000):
+        with patch.object(smoke.time, "time", return_value=1000), patch.object(smoke, "check_http_metrics"):
             if since < 999:
                 smoke.check("http://localhost", since=since)
             else:
@@ -55,6 +56,7 @@ def test_missing_duplicate_failed_or_unversioned_values_fail(rows):
         {"status": "error"},
         {"status": "success", "warnings": ["partial response"]},
         {"status": "success", "data": {"resultType": "matrix", "result": []}},
+        [],
     ],
 )
 def test_query_rejects_incomplete_responses(payload):
@@ -80,6 +82,150 @@ def test_invalid_timeouts_fail_before_network(value):
     with patch("sys.argv", ["smoke.py", "--timeout", value]), pytest.raises(SystemExit) as error:
         smoke.main()
     assert error.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [[], ["--demo", "--target", "localhost:8000"], ["--demo", "--service-port", "0"]],
+)
+def test_demo_requires_explicit_exclusive_choice_and_valid_port(arguments):
+    with patch("sys.argv", ["integration.py", *arguments]), pytest.raises(SystemExit) as error:
+        integration.parse_arguments()
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize("demo", [False, True])
+def test_only_explicit_demo_can_build_or_stop_a_service(demo):
+    arguments = ["--demo"] if demo else ["--target", "localhost:8000"]
+    running = "collector prometheus grafana attribution-service" if demo else "collector prometheus grafana"
+    compose = Mock(side_effect=["", "", running, ""])
+    with (
+        patch("sys.argv", ["integration.py", *arguments]),
+        patch.object(integration, "compose_command", return_value=compose),
+        patch.object(integration, "wait_for"),
+        patch.object(integration, "check_recovery"),
+        patch.object(integration, "check_service_recovery") as service_recovery,
+    ):
+        integration.main()
+    assert service_recovery.call_count == int(demo)
+    assert compose.call_args_list[1].args == (("up", "--build", "-d") if demo else ("up", "-d"))
+    assert compose.call_args_list[-1].args == ("down",)
+
+
+@pytest.mark.parametrize("demo", [False, True])
+def test_compose_profile_cannot_be_enabled_by_inherited_environment(demo):
+    arguments = ["--demo"] if demo else ["--target", "localhost:8000"]
+    with patch("sys.argv", ["integration.py", *arguments]):
+        args = integration.parse_arguments()
+    with (
+        patch.dict(integration.os.environ, {"COMPOSE_PROFILES": "demo"}),
+        patch.object(integration.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="")) as run,
+    ):
+        integration.compose_command(args)("ps")
+    command = run.call_args.args[0]
+    assert ("--profile" in command) is demo
+    assert run.call_args.kwargs["env"]["COMPOSE_PROFILES"] == ""
+    assert run.call_args.kwargs["env"]["MONITORING_SERVICE_TARGET"] == (
+        "attribution-service:8000" if demo else "localhost:8000"
+    )
+
+
+def test_integration_refuses_existing_test_containers_without_cleanup():
+    compose = Mock(return_value="existing-container")
+    with (
+        patch("sys.argv", ["integration.py", "--demo"]),
+        patch.object(integration, "compose_command", return_value=compose),
+        pytest.raises(SystemExit, match="already has containers"),
+    ):
+        integration.main()
+    compose.assert_called_once_with("ps", "--all", "--quiet")
+
+
+@pytest.mark.parametrize(
+    ("collector", "service", "version", "reason"),
+    [("0", "1", "1", "Collector scrape"), ("1", "0", "1", "Service scrape"), ("1", "1", "0", "Service version")],
+)
+def test_failed_metric_identifies_the_affected_hop(collector, service, version, reason):
+    samples = [point(collector), point("999"), point(service), point("999"), point(version), point("999")]
+    with patch.object(smoke, "query", side_effect=samples), patch.object(smoke.time, "time", return_value=1000):
+        with pytest.raises(smoke.SmokeFailure, match=reason):
+            smoke.check("http://localhost")
+
+
+@pytest.mark.parametrize("response", [OSError("private-backend-detail"), ValueError("private-backend-detail")])
+def test_datasource_errors_do_not_include_backend_details(response):
+    with patch.object(smoke.urllib.request, "build_opener") as opener:
+        opener.return_value.open.side_effect = response
+        with pytest.raises(smoke.SmokeFailure) as error:
+            smoke.query("http://localhost", smoke.VERSION_QUERY)
+    assert "private-backend-detail" not in str(error.value)
+    assert "datasource" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "error", [smoke.SmokeFailure("Service scrape: sample stale"), ValueError("private-backend-detail")]
+)
+def test_cli_prints_safe_reason_without_backend_details(error, capsys):
+    with (
+        patch("sys.argv", ["smoke.py", "--timeout", "1"]),
+        patch.object(smoke, "check", side_effect=error),
+        patch.object(smoke.time, "monotonic", side_effect=[0, 2]),
+        pytest.raises(SystemExit) as exit_error,
+    ):
+        smoke.main()
+    assert exit_error.value.code == 1
+    message = capsys.readouterr().err
+    assert "private-backend-detail" not in message
+    assert (
+        "Service scrape: sample stale" if isinstance(error, smoke.SmokeFailure) else "malformed or unavailable"
+    ) in message
+
+
+@pytest.mark.parametrize(
+    ("counter", "count", "total", "bucket", "passes"),
+    [
+        ("2", "2", "0.25", "2", True),
+        ("2", "1", "0.25", "1", False),
+        ("2", "2", "0.25", "1", False),
+        ("0", "0", "0", "0", False),
+        ("2", "2", "NaN", "2", False),
+        ("2", "2", "-1", "2", False),
+    ],
+)
+def test_http_counter_and_histogram_must_have_valid_consistent_values(counter, count, total, bucket, passes):
+    responses = [
+        point(counter),
+        point("999"),
+        point(count),
+        point("999"),
+        point(total),
+        point("999"),
+        point(bucket),
+        point("999"),
+    ]
+    with (
+        patch.object(smoke, "query", side_effect=responses) as query,
+        patch.object(smoke.time, "time", return_value=1000),
+    ):
+        if passes:
+            smoke.check_http_metrics("http://localhost")
+            assert query.call_args_list[0].args[1] == smoke.HTTP_COUNTER_QUERY
+            assert query.call_args_list[2].args[1] == smoke.HTTP_COUNT_QUERY
+            assert query.call_args_list[4].args[1] == smoke.HTTP_SUM_QUERY
+            assert query.call_args_list[6].args[1] == smoke.HTTP_BUCKET_QUERY
+            assert all(call.kwargs["at"] == 1000 for call in query.call_args_list)
+        else:
+            with pytest.raises(smoke.SmokeFailure):
+                smoke.check_http_metrics("http://localhost")
+
+
+@pytest.mark.parametrize("rows", [[], point() * 2])
+def test_missing_or_duplicate_http_metrics_fail(rows):
+    with (
+        patch.object(smoke, "query", return_value=rows),
+        pytest.raises(smoke.SmokeFailure, match="HTTP metrics missing"),
+    ):
+        smoke.check_http_metrics("http://localhost")
 
 
 @pytest.mark.parametrize(

@@ -114,9 +114,13 @@ python3 blueprint/deploy/monitoring/smoke.py
 ### View the metrics
 
 The smoke check queries the actual Service version through Grafana's provisioned
-Prometheus datasource and checks both scrape hops. It exits nonzero on missing,
-stale or failed samples. It makes read-only requests and creates no workloads.
-It verifies the monitoring path, not successful attribution.
+Prometheus datasource and checks both scrape hops. It also checks the existing
+`http_requests_total` counter and `http_request_duration_seconds` histogram for
+`GET /metrics`, including the handler/method/status/bucket labels, finite values,
+and agreement between the successful-request counter, histogram count and `+Inf`
+bucket. These use one query evaluation time to avoid mixing scrapes.
+It exits nonzero on missing, stale or failed samples. It makes read-only requests
+and creates no workloads. It verifies the monitoring path, not successful attribution.
 
 Open <http://127.0.0.1:13000>, then Explore, select **Attribution Prometheus**,
 choose Code mode and query:
@@ -149,7 +153,11 @@ version metric alone. No alert rules or external outage detector are included.
 If startup or the smoke check fails, use `docker compose -p attribution-monitoring
 -f blueprint/deploy/monitoring/compose.yaml ps` and the equivalent `logs` command.
 Check Service startup, scrape targets, datasource provisioning and port conflicts
-before retrying. Do not post raw logs or rendered configuration containing your
+before retrying. Smoke failures identify the Collector scrape, Service scrape,
+Service version, datasource connection or HTTP metric checks without printing
+endpoints, backend responses or credentials. For example, a stopped Service
+reports `Service scrape: scrape failed (up is not 1)` rather than a generic
+exception class. Do not post raw logs or rendered configuration containing your
 own credentials. Set `MONITORING_SERVICE_PORT`, `MONITORING_PROMETHEUS_PORT` or
 `MONITORING_GRAFANA_PORT` to change host ports; pass the new Grafana URL to
 `smoke.py --grafana-url`. Do not run multiple copies against the same ports.
@@ -211,7 +219,7 @@ bash blueprint/deploy/monitoring/validate.sh
 
 ## Local integration acceptance test
 
-With an existing **local test** Service already running, run:
+Choose exactly one mode. With an existing **local test** Service already running:
 
 ```bash
 python3 blueprint/deploy/monitoring/integration.py --target host.docker.internal:18000
@@ -227,3 +235,19 @@ retains test volumes. The supplied Service remains untouched. Use a fresh
 the script refuses to operate on an already-running project. Port flags allow
 testing alongside another local stack. Do not use this test with production
 targets. This validates local HTTP connectivity, not remote TLS or authentication.
+
+To include an automated Service-outage test, explicitly opt into a disposable
+Service instead of supplying `--target`:
+
+```bash
+python3 blueprint/deploy/monitoring/integration.py --demo --project attribution-monitoring-test-demo
+```
+
+This builds a Service from the checkout using the existing `demo` Compose profile,
+publishes it on localhost port 18001, and deliberately stops/restarts **only that
+test project's Service**. It tests Service and Collector outages, recovery with
+new stored samples, HTTP metric conversion and history after stack recreation.
+It removes its dedicated containers afterward and retains monitoring volumes.
+It never stops an external Service. Use `--service-port`, `--grafana-port` and
+`--prometheus-port` if these localhost ports are already in use. The script rejects
+`--demo` combined with `--target`, and refuses a project that already has containers.
