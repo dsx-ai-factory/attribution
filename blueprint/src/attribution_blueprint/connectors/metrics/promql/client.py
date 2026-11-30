@@ -35,7 +35,12 @@ class PromQLStatusError(RuntimeError):
 
     def __init__(self, name: str, reason: str) -> None:
         super().__init__(f"promql query {name!r} {reason}")
+        self.name = name
         self.reason = reason
+
+    def __reduce__(self) -> tuple[type, tuple[str, str]]:
+        """Pickle with both constructor arguments, so the error survives a process boundary."""
+        return (type(self), (self.name, self.reason))
 
 
 class PrometheusClient:

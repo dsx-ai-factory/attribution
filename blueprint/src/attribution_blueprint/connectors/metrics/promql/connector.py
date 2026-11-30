@@ -212,8 +212,9 @@ class PromQLMetricsConnector:
     ) -> list[PrometheusMetricEntry]:
         """Fetch and map range samples, skipping missing node labels and invalid timestamps.
 
-        A response without usable success raises PromQLStatusError; non-list results are logged and skipped by the client;
-        transport, HTTP, JSON and other malformed-data exceptions propagate.
+        A response without usable success, including a success without a result list, raises PromQLStatusError;
+        transport, HTTP and JSON failures raise RequestException. Series without a node label and points with invalid
+        timestamps are skipped.
         """
         result = self._client.query_range(
             name=name,

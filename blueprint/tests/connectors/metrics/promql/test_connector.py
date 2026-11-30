@@ -517,3 +517,14 @@ def test_a_success_with_an_empty_result_is_complete(mocker):
         templates={Source.NODE_METRICS: {"a": "{name}"}},
     )
     assert conn.collect(_ctx(nodes=("n1",))) == []
+
+
+def test_a_status_error_survives_pickling():
+    import pickle
+
+    error = pickle.loads(pickle.dumps(PromQLStatusError("b", "returned status='error'")))
+    assert (error.name, error.reason, str(error)) == (
+        "b",
+        "returned status='error'",
+        "promql query 'b' returned status='error'",
+    )
