@@ -220,9 +220,9 @@ class KafkaExecutionContextAdapter:
         self._reset_stats()
         try:
             self._read_batch()
+            self._record_final_offsets()
             contexts = self._dedupe(self._commit_batch())
             self.last_discovery_stats["returned"] = len(contexts)
-            self._record_final_offsets()
             return contexts
         except BaseException:
             self.discovery_incomplete = True
@@ -307,10 +307,12 @@ class KafkaExecutionContextAdapter:
         return deliveries
 
     def _record_final_offsets(self) -> None:
-        """Publish each owned partition's offsets from the broker before discovery closes the consumer.
+        """Publish each owned partition's offsets from the broker before discovery commits its batch.
 
-        The consumer's metrics keep these last values after it closes, so a short run's final export carries the
-        lag that the batch left. A failure leaves the gauges without lag, as before.
+        Each successful commit then moves the group offset without another broker round trip, and the consumer's
+        metrics keep these last values after it closes, so a short run's final export carries the lag that the batch
+        left. Discovery commits before attribution, so this lookup must not run between the commit and the handoff:
+        an interrupt there would skip the committed batch. A failure leaves the gauges without lag, as before.
         """
         self._next_offset_refresh = 0.0
         self._refresh_offsets(cached=False)

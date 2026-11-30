@@ -339,6 +339,30 @@ def test_discovery_reports_the_lag_it_leaves_after_the_consumer_closes(reader):
     assert by_partition(reader, "unacknowledged", group) == {0: 0}
 
 
+@pytest.mark.parametrize("interruption", [KeyboardInterrupt, RuntimeError])
+def test_discovery_interrupted_during_its_lag_lookup_commits_nothing(reader, interruption):
+    """An interrupt, such as SIGTERM, or an unexpected error in the final lag lookup leaves the batch uncommitted.
+
+    Discovery commits before attribution, so a commit followed by a failed lookup would skip the batch for good.
+
+    Args:
+        reader: Metric reader for this process.
+        interruption: Exception raised by the broker watermark lookup.
+    """
+    events = [{**_events()[0], "id": f"event-{offset}"} for offset in range(3)]
+    adapter, consumer = _make_eca(_structured(events), group_id="interrupted-lag", max_messages=2)
+
+    def interrupted(tp, *, timeout=None, cached=False):
+        raise interruption
+
+    consumer.get_watermark_offsets = interrupted
+    with pytest.raises(interruption):
+        adapter.discover()
+    assert consumer.commits == []
+    assert consumer.closed
+    assert adapter.discovery_incomplete
+
+
 def test_a_new_consumer_replaces_the_last_lag_of_a_closed_one(reader, stream):
     """The retained lag of a closed consumer gives way to a live consumer with the same labels.
 
