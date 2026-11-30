@@ -1,7 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Check that a run shorter than a scrape interval, or one stopped with SIGTERM, still reports its outcome."""
+"""Check that a run shorter than a scrape interval, or one stopped with SIGTERM, still reports its outcome.
+
+A run killed with SIGKILL reports nothing more, and leaves only complete records behind.
+"""
 
 import json
 import os
@@ -20,6 +23,9 @@ from loguru import logger
 from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
 
 from attribution_blueprint import cli, telemetry
+from attribution_blueprint.operations import Component, Kind, new_record, validate_record
+from attribution_blueprint.readback import read_records
+from attribution_blueprint.reporting import RecordLog
 from attribution_blueprint.telemetry import EXIT_FLUSH_MILLIS, MetricsExport, TracesExport
 
 
@@ -287,6 +293,86 @@ def test_sigterm_ends_the_pass_as_interrupted_and_keeps_its_records_and_metrics(
     assert (last["kind"], last["status"], last["reason"]["code"]) == ("pass_finished", "failed", "interrupted")
     passes = receiver.points("attribution.passes")
     assert any(p.get("config") == "term" and p.get("reason") == "interrupted" for p in passes)
+
+
+def _wait_for_records(log_file, kinds: set[str], process: subprocess.Popen, timeout: float = 30) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and process.poll() is None:
+        if log_file.exists() and kinds <= {json.loads(line)["kind"] for line in log_file.read_text().splitlines()}:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"records {kinds} were not written: {process.stderr.read() if process.poll() else ''}")
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="the platform has no SIGKILL")
+def test_sigkill_leaves_the_pass_unfinished_with_only_complete_records(tmp_path):
+    log_file = tmp_path / "records.jsonl"
+    config = tmp_path / "kill.toml"
+    config.write_text(
+        f'[reporting]\ninstallation_id = "site-k"\nlog_file = "{log_file}"\n'
+        '[eca.slurm]\nstart_time = "2026-11-01T00:00:00Z"\nend_time = "2026-11-01T01:00:00Z"\n'
+    )
+    script = f"""
+        import sys, time
+        from attribution_blueprint import cli
+        from attribution_blueprint.orchestrator import AttributionOrchestrator
+
+        def analyze(self, **kwargs):
+            ctx = {{"id": "7", "scheduler": "slurm", "workload_type": "slurm", "nodes": ["node-1"],
+                   "start_time": "2026-11-01T00:00:00Z", "end_time": "2026-11-01T00:30:00Z",
+                   "job_id": "7", "attempt_id": "0", "state": "COMPLETED"}}
+            self.reporter.discovered(1, [ctx])
+            self.reporter.attempt(ctx)  # the attempt is in its collect stage when the pass is killed
+            time.sleep(60)
+
+        AttributionOrchestrator.analyze = analyze
+        sys.exit(cli.main(["--config", {str(config)!r}]))
+    """
+    process = _cli(script, {}, cwd=tmp_path)
+    try:
+        _wait_for_records(log_file, {"pass_started", "context_started"}, process)
+        process.send_signal(signal.SIGKILL)
+        process.communicate(timeout=30)
+    finally:
+        process.kill()
+    assert process.returncode == -signal.SIGKILL
+    text = log_file.read_text()
+    assert text.endswith("\n")  # no torn last line
+    records = [json.loads(line) for line in text.splitlines()]
+    assert all(validate_record(record) == [] for record in records)
+    assert not {"pass_finished", "context_finished"} & {r["kind"] for r in records}
+    pass_records = [r for r in records if "pass_id" in r]
+    assert [(r["kind"], r["status"]) for r in pass_records] == [
+        ("pass_started", "started"),
+        ("context_started", "started"),
+    ]
+    assert pass_records[1]["stage"] == "collect"
+    assert list(read_records(log_file)) == records  # what the read-back sees: unfinished, no invented outcome
+
+
+def _pass_started(pass_id: str) -> dict:
+    return new_record(
+        Kind.PASS_STARTED,
+        installation_id="site-k",
+        component=Component.BLUEPRINT,
+        status="started",
+        pass_id=pass_id,
+        seq=1,
+    )
+
+
+def test_a_torn_last_line_costs_only_its_own_record(tmp_path):
+    log_file = tmp_path / "records.jsonl"
+    started = _pass_started("p1")
+    whole = json.dumps(started, separators=(",", ":"))
+    log_file.write_text(whole + "\n" + whole[: len(whole) // 2])  # a write cut short mid-line
+    assert list(read_records(log_file)) == [started]  # the reader skips the torn line
+
+    log = RecordLog(str(log_file))
+    later = _pass_started("p2")
+    log.write(later)
+    log.close()
+    assert list(read_records(log_file)) == [started, later]  # the next pass's first record is not lost
 
 
 def test_pushed_counters_and_histograms_are_deltas_by_default():

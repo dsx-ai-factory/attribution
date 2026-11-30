@@ -243,6 +243,9 @@ class RecordLog:
             return sys.stderr
         if self._stream is None:
             self._stream = open(self._log_file, "a", encoding="utf-8")  # noqa: SIM115 - kept open for the pass
+            # A line cut short by an earlier run, such as on a full disk, must not swallow this run's first record.
+            if _ends_mid_line(self._log_file):
+                self._stream.write("\n")
         return self._stream
 
     def _drop(self, error: BaseException) -> None:
@@ -251,6 +254,15 @@ class RecordLog:
         _last_drop.mark()
         if self.dropped == 1:
             logger.warning(f"operational reporting failed, records are dropped: {redact_text(str(error))}")
+
+
+def _ends_mid_line(path: str) -> bool:
+    """Whether the file at ``path`` is not empty and does not end with a newline."""
+    with open(path, "rb") as file:
+        if file.seek(0, os.SEEK_END) == 0:
+            return False
+        file.seek(-1, os.SEEK_END)
+        return file.read(1) != b"\n"
 
 
 class RecordLogs:
