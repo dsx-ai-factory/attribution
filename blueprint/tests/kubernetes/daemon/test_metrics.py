@@ -26,10 +26,10 @@ class _Store:
         self.gaps = []
         self.error = None
 
-    def list_coverage_gaps(self, cluster_id, namespace):
+    def count_unrecovered_coverage_gaps(self, cluster_id, namespace, *, timeout_seconds):
         if self.error is not None:
             raise self.error
-        return self.gaps
+        return sum(1 for gap in self.gaps if gap.recovered_at is None)
 
 
 @pytest.fixture(scope="module")
@@ -191,3 +191,55 @@ def test_the_chart_renders_metrics_when_enabled():
     assert 'value: "0.0.0.0:9464"' in rendered
     assert re.search(r"- name: metrics\s+containerPort: 9464", rendered)
     assert 'prometheus.io/scrape: "true"' in rendered
+
+
+def test_a_locked_store_leaves_the_gap_gauge_out_without_holding_the_scrape(tmp_path, monkeypatch):
+    """Another process holding the store's lock costs a scrape at most the scrape timeout, not the store's 30 s."""
+    import sqlite3
+    import time
+
+    from attribution_blueprint.kubernetes.daemon import metrics as daemon_metrics
+    from attribution_blueprint.kubernetes.daemon.sqlite_store import SQLitePlacementStore
+
+    store = SQLitePlacementStore(str(tmp_path / "placements.sqlite"))
+    monkeypatch.setattr(daemon_metrics, "SCRAPE_TIMEOUT_SECONDS", 0.2)
+    holder = sqlite3.connect(store.path)
+    holder.execute("PRAGMA locking_mode = EXCLUSIVE")
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        started = time.monotonic()
+        observations = DaemonMetrics(HealthState(), store, "cluster-l", "team-a")._gaps(None)
+        elapsed = time.monotonic() - started
+    finally:
+        holder.rollback()
+        holder.close()
+    assert observations == []
+    assert elapsed < 5
+
+
+def test_the_gap_count_reads_only_unrecovered_gaps_of_its_cluster_and_namespace(tmp_path):
+    import sqlite3
+
+    from attribution_blueprint.kubernetes.daemon.sqlite_store import SQLitePlacementStore
+
+    store = SQLitePlacementStore(str(tmp_path / "placements.sqlite"))
+    now = "2026-11-30T12:00:00+00:00"
+    gaps = [  # (cluster, namespace, source, recovered_at)
+        ("cluster-l", "team-a", "open-1", None),
+        ("cluster-l", "team-a", "open-2", None),
+        ("cluster-l", "team-a", "recovered", now),
+        ("cluster-l", "team-b", "other-namespace", None),
+        ("cluster-x", "team-a", "other-cluster", None),
+    ]
+    with sqlite3.connect(store.path) as connection:
+        connection.executemany(
+            """
+            INSERT INTO coverage_gap(
+                cluster_id, namespace, source_name, api_version, kind, reason,
+                start_resource_version, started_at, detected_at, end_resource_version, recovered_at
+            ) VALUES (?, ?, ?, 'v1', 'Pod', 'RESOURCE_VERSION_EXPIRED', '1', ?, ?, NULL, ?)
+            """,
+            [(cluster, namespace, source, now, now, recovered) for cluster, namespace, source, recovered in gaps],
+        )
+    assert store.count_unrecovered_coverage_gaps("cluster-l", "team-a", timeout_seconds=1) == 2
+

@@ -19,6 +19,8 @@ from opentelemetry.metrics import CallbackOptions, Observation
 from attribution_blueprint.kubernetes.daemon.health import HealthState
 
 _meter = metrics.get_meter("attribution_blueprint")
+# How long a scrape waits for the placement store; a busy or locked store leaves the gap gauge out of that scrape.
+SCRAPE_TIMEOUT_SECONDS = 1.0
 
 
 class DaemonMetrics:
@@ -65,8 +67,10 @@ class DaemonMetrics:
 
     def _gaps(self, _options: CallbackOptions) -> Iterable[Observation]:
         try:
-            gaps = self._store.list_coverage_gaps(self._labels["cluster"], self._namespace)  # type: ignore[attr-defined]
-        except Exception as error:
+            count = self._store.count_unrecovered_coverage_gaps(  # type: ignore[attr-defined]
+                self._labels["cluster"], self._namespace, timeout_seconds=SCRAPE_TIMEOUT_SECONDS
+            )
+        except Exception as error:  # a scrape callback must not raise; the gauge is left out instead
             logger.warning(f"daemon gap metric unavailable: {type(error).__name__}: {error}")
             return []
-        return [Observation(sum(1 for gap in gaps if gap.recovered_at is None), self._labels)]
+        return [Observation(count, self._labels)]
