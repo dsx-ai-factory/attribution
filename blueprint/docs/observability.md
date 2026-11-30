@@ -117,8 +117,37 @@ output. It writes a `delivery` record with `source` `probe`: `verified`, or
 `attribution.output.read_backs` and exits with code 1 when any result is not
 verified. Run it from a schedule after the passes, such as every hour.
 
-The SQLite output supports read-back. Other outputs are skipped; a Kafka
-acknowledgement already confirms that the broker stored the message.
+The SQLite and Kafka outputs support read-back; it needs no setting. The
+stdout output is a stream that cannot be read again, so it is skipped.
+
+- SQLite: Blueprint opens the database read-only and looks up the latest
+  result for the attempt.
+- Kafka: each lookup opens a new consumer on the output's
+  `bootstrap_servers`, with the output's security settings and credentials,
+  in a consumer group of its own. It never produces, never commits offsets
+  and is closed after the lookup. It finds, in every partition of the
+  output's `topic`, the first message written at or after the
+  acknowledgement less the output's `delivery_timeout_seconds` and a minute
+  for clock differences, and reads from there to the end of the partition.
+  A result event of the output's `event_type` whose `data.job_id`,
+  `data.attempt_id` and `data.scheduler` name the attempt is `verified` when
+  its `time` falls in that window, and `mismatch` when only older ones are
+  read. The consumer needs permission to describe and read the topic; it
+  does not join or store the group.
+
+The Kafka read-back has these limits:
+
+- Retention: a message deleted by the topic's retention before the
+  read-back runs is reported as `not_found`. Run the read-back well within
+  the topic's `retention.ms`.
+- Compaction: on a compacted topic, a later message with the same key, such
+  as a result for another attempt of the run, replaces an earlier one. A
+  result replaced before the read-back runs is `not_found`.
+- Scan bound: one lookup reads at most 10,000 messages and takes at most 30
+  seconds. A lookup that reaches either limit before the end of the topic
+  does not report `not_found`; it counts as `error`, writes no record and
+  makes the run exit with code 1. On a busy topic, run the read-back soon
+  after the passes, so less is written after each acknowledgement.
 
 ## Installation expectations
 

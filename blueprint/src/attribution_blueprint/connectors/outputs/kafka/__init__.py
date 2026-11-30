@@ -4,6 +4,8 @@
 """Register the optional Kafka result sink with the output framework."""
 
 import math
+from collections.abc import Callable
+from uuid import uuid4
 
 from attribution_blueprint import mca_registry as _registry
 from attribution_blueprint.connectors.kafka_client import SECURITY_SCHEMA_KEYS, security_config
@@ -15,6 +17,7 @@ from attribution_blueprint.connectors.outputs.kafka.connector import (
     KafkaOutputError,
     _validate_options,
 )
+from attribution_blueprint.connectors.outputs.kafka.readback import KafkaConsumer, KafkaReadBack
 from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.mca_registry import _PARAM
 
@@ -53,9 +56,27 @@ def _output_options(spec: dict) -> dict:
     return options
 
 
+def _read_back_consumers(
+    consumer: Callable[[dict], KafkaConsumer], spec: dict, security: dict
+) -> Callable[[], KafkaConsumer]:
+    """Open read-only consumers on the output's brokers with its credentials, each in a group of its own.
+
+    A lookup assigns partitions at explicit offsets and never commits, so the group is never joined or stored.
+    """
+    config = {
+        "bootstrap.servers": str(spec["bootstrap_servers"]),
+        "enable.auto.commit": False,
+        "enable.auto.offset.store": False,
+        "enable.partition.eof": True,
+        **security,
+    }
+    return lambda: consumer({**config, "group.id": f"attribution-read-back-{uuid4().hex}"})
+
+
 def _build(spec: dict, ctx: dict) -> KafkaOutput:
-    """Construct an idempotent native producer, importing the optional extra on use."""
+    """Construct an idempotent native producer and a read-back reader, importing the optional extra on use."""
     options = _output_options(spec)
+    security = security_config(spec, "output.kafka")
     config = {
         "bootstrap.servers": str(spec["bootstrap_servers"]),
         "acks": "all",
@@ -64,14 +85,21 @@ def _build(spec: dict, ctx: dict) -> KafkaOutput:
         # Blueprint checks the event cap before enqueueing. Keep the native
         # 1 MB default unless the configured event limit requires more.
         "message.max.bytes": max(1_000_000, options["max_message_bytes"]),
-        **security_config(spec, "output.kafka"),
+        **security,
     }
     try:
-        from confluent_kafka import KafkaException, Producer
+        from confluent_kafka import Consumer, KafkaException, Producer, TopicPartition
     except ImportError as exc:
         raise MCAError("output.kafka requires the kafka extra: install nvidia-attribution-blueprint[kafka]") from exc
     try:
-        return KafkaOutput(producer=Producer(config), **options)
+        reader = KafkaReadBack(
+            consumer_factory=_read_back_consumers(Consumer, spec, security),
+            topic_partition=TopicPartition,
+            topic=options["topic"],
+            event_type=options["event_type"],
+            delivery_timeout_seconds=options["delivery_timeout_seconds"],
+        )
+        return KafkaOutput(producer=Producer(config), reader=reader, **options)
     except KafkaException as exc:
         raise MCAError(f"output.kafka invalid producer configuration: {exc}") from exc
 
@@ -95,4 +123,4 @@ _registry.register_component(
     build=_build,
 )
 
-__all__ = ["KafkaOutput", "KafkaOutputError"]
+__all__ = ["KafkaOutput", "KafkaOutputError", "KafkaReadBack"]

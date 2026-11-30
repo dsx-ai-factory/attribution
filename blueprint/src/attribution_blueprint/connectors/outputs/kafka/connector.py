@@ -13,11 +13,14 @@ from __future__ import annotations
 import json
 import math
 from datetime import datetime, timezone
-from typing import Any, Callable, Protocol
+from typing import TYPE_CHECKING, Any, Callable, Protocol
 from uuid import uuid4
 
 from attribution_blueprint.telemetry import track
 from attribution_blueprint.types import ExecutionContext, context_run_id
+
+if TYPE_CHECKING:
+    from attribution_blueprint.connectors.outputs.kafka.readback import KafkaReadBack
 
 EVENT_TYPE = "com.nvidia.attribution.job.attributed.v1"
 EVENT_SOURCE = "/attribution/blueprint"
@@ -99,8 +102,9 @@ class KafkaOutput:
         cluster: str | None = None,
         max_message_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
         delivery_timeout_seconds: float = 30.0,
+        reader: KafkaReadBack | None = None,
     ):
-        """Use an injected producer; the registry builder supplies the native client."""
+        """Use an injected producer, and reader for read-back; the registry builder supplies the native clients."""
         _validate_options(topic, event_type, source, max_message_bytes, delivery_timeout_seconds)
         self._producer = producer
         self._topic = topic
@@ -109,6 +113,7 @@ class KafkaOutput:
         self._cluster = cluster
         self._max_bytes = max_message_bytes
         self._timeout = delivery_timeout_seconds
+        self._reader = reader
         self._closed = False
 
     def write(self, context: ExecutionContext, attribution: dict) -> None:
@@ -137,6 +142,12 @@ class KafkaOutput:
                 )
             if delivery[0] is not None:
                 raise KafkaOutputError(f"output.kafka delivery failed: {delivery[0]}")
+
+    def read_back(self, job_id: str, attempt_id: str, scheduler: str, written_at: datetime) -> str:
+        """Check that a result this output acknowledged is in its topic, as ``KafkaReadBack.read_back`` describes."""
+        if self._reader is None:
+            raise KafkaOutputError("output.kafka has no read-back consumer; build it from the registry")
+        return self._reader.read_back(job_id, attempt_id, scheduler, written_at)
 
     def close(self) -> None:
         """Flush pending records once; reject writes even if that final flush fails."""

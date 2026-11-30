@@ -19,8 +19,8 @@ What the alert does not mean:
 
 - It does not mean that writes fail now. The write was acknowledged; the
   result is missing afterwards.
-- It covers every output, required or not. Only the SQLite output supports
-  read-back; other outputs are skipped.
+- It covers every output, required or not. The SQLite and Kafka outputs
+  support read-back; the stdout output is skipped.
 - Without a scheduled `--read-back` run, no probe records exist and the alert
   never fires.
 
@@ -55,8 +55,9 @@ What the alert does not mean:
 
 2. Check that the read-back reads the same output as the passes. The
    read-back uses the configuration files it is given, so a different
-   `[output.<name>]` path, such as a copy of the database, reports every
-   result as `not_found`.
+   `[output.<name>]` path, such as a copy of the database, or a different
+   Kafka `bootstrap_servers` or `topic`, reports every result as
+   `not_found`.
 
 3. Act on the reason:
    - `not_found` for many results: the database was replaced, restored from
@@ -64,6 +65,17 @@ What the alert does not mean:
    - `not_found` for a few results: those writes were acknowledged but not
      kept, such as after a crash before the data reached storage.
    - `mismatch`: the output holds only an older result for the attempt.
+   - Kafka `not_found` for results older than the topic's `retention.ms`:
+     retention deleted them before the read-back ran. Run the read-back
+     sooner after the passes, or keep the topic longer.
+   - Kafka `not_found` on a compacted topic: a later result with the same
+     message key, such as one for another attempt of the run, replaced the
+     acknowledged one.
+
+   A Kafka lookup that cannot read the topic, or reaches its limit of 10,000
+   messages or 30 seconds before the end of the topic, writes no record. It
+   is counted with `result="error"` in the metrics, logged as a warning, and
+   makes the run exit with code 1.
 
 4. Run the read-back by hand to check the current state. It exits with code
    1 when any result is not verified:
@@ -72,7 +84,8 @@ What the alert does not mean:
    nvidia-attribution-blueprint --config ./attribution-blueprint.toml --read-back /var/log/attribution/records.jsonl
    ```
 
-5. Escalate to the output owner, such as the database administrator, with
+5. Escalate to the output owner, such as the database administrator or the
+   Kafka cluster owner, with
    the output name, the `execution_context_id` values, the reason and the
    acknowledgement times.
 

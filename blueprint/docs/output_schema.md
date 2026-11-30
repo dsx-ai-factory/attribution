@@ -208,6 +208,8 @@ authentication, and size/timeout settings.
 A write succeeds only after broker acknowledgement, using `acks=all` and an
 idempotent producer. Enqueue errors, delivery failures, and unconfirmed delivery
 raise to the caller. Broker acceptance does not confirm RunAPI consumption.
+A [read-back](observability.md#read-back) can later check that an
+acknowledged result is still in the topic.
 
 A timeout can occur after the broker stored the record. Native idempotence
 covers client transport retries; separate writes and application restarts can

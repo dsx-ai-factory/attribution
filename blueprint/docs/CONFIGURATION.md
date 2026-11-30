@@ -812,6 +812,9 @@ also apply.
 For payload fields and delivery guarantees, see
 [Kafka result events](output_schema.md#kafka-result-events).
 
+The [read-back](observability.md#read-back) reads acknowledged results from
+the topic with the same broker and security settings; it needs no setting.
+
 ## Log Collection
 
 Log evidence is required for attribution. Logs must either be sent directly to
