@@ -164,11 +164,6 @@ def _fixed(name: str, *values: str) -> Label:
     return Label(name, len(values), frozenset(values))
 
 
-def _enum(name: str, enum: Iterable[StrEnum]) -> Label:
-    """Return a label whose values are an enumeration's values."""
-    return _fixed(name, *(str(member) for member in enum))
-
-
 # Labels shared by several metrics.
 CONNECTOR = _fixed(
     "connector",

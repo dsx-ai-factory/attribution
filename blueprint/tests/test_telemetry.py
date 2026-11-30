@@ -875,11 +875,10 @@ def test_loki_query_records_truncation(reader, mocker, monkeypatch, offsets, exp
         offsets: Entry offsets from the window start in each page, newest first.
         expected: Increases in the query totals.
     """
+    from contextlib import suppress
     from datetime import UTC, datetime
 
     from attribution_blueprint.connectors.auth import TokenAuth
-    from contextlib import suppress
-
     from attribution_blueprint.connectors.logs.loki import LokiConnector, connector
     from attribution_blueprint.exceptions import TruncatedCollectionError
     from attribution_blueprint.types import Source
