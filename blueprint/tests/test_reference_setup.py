@@ -53,6 +53,11 @@ def test_compose_mounts_existing_files_pins_images_and_listens_on_localhost_only
                 assert (REFERENCE / source).exists(), (name, source)
 
 
+def test_the_collector_sends_a_records_line_it_cannot_parse_on_rather_than_dropping_it():
+    (parser,) = _load("otelcol.yaml")["receivers"]["filelog/records"]["operators"]
+    assert (parser["type"], parser["on_error"]) == ("json_parser", "send")
+
+
 def test_the_collector_runs_in_utc_so_collected_at_is_utc():
     assert _load("docker-compose.yaml")["services"]["collector"]["environment"]["TZ"] == "UTC"
     assert "TZ=UTC" in (REFERENCE / "otelcol.yaml").read_text()

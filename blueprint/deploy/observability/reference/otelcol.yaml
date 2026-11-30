@@ -32,7 +32,10 @@ receivers:
     start_at: beginning
     storage: null
     operators:
+      # A line that is not JSON, such as one cut short when a process was killed, goes on unparsed with the
+      # collector's receive time, and the collector logs the error: it stays findable in Loki instead of vanishing.
       - type: json_parser
+        on_error: send
         parse_from: body
         parse_to: attributes
         timestamp:

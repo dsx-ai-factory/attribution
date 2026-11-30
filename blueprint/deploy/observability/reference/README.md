@@ -114,6 +114,12 @@ collection time.
 - The collector reads the records file from the beginning after it restarts,
   so records can arrive twice. Each record keeps its `record_id`; query by it
   to drop duplicates.
+- A line of the records file that is not JSON, such as one cut short when a
+  process was killed, is not dropped: the collector logs the parse error and
+  sends the line on unparsed (`on_error: send`), stamped with the time it read
+  the line. Find such lines with
+  `{service_name="attribution-records"} | json | __error__!=""`. The panels
+  and alerts filter on record fields, so they do not count them.
 
 ## Alerts and noise
 
