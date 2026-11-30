@@ -427,6 +427,7 @@ class TimeseriesEntryObj(EntryBase):
         verified: list[ResourceBase] = []
         node_count = 0
         # A Ray-forwarded line belongs to the node that wrote it, not the driver's node that logged it.
+        # It also becomes the line's declared node, because rules read that as the host that wrote the line.
         ray_node = job_info.ray_emitter_node(self._body) if self._context.source == ObservationSource.APPLOG else None
         for resource in self._resources or ():
             if isinstance(resource, NodeResource):
