@@ -328,7 +328,7 @@ class PassReporter:
             self._write(Kind.HEARTBEAT, "running", stage=self.stage, counts={n: self.counts[n] for n in _PASS_COUNTS})
 
     @_contained
-    def discovered(self, count: int) -> None:
+    def discovered(self, count: int, contexts: Iterable[Mapping[str, Any]] = ()) -> None:
         # Discovery is the first stage, so it has taken all the time since the pass started.
         self.stage_ms[Stage.DISCOVER] = _elapsed_ms(self._started_ns)
         self.counts["discovered"] = count
@@ -639,7 +639,7 @@ class NoReporting:
     def started(self) -> None:
         pass
 
-    def discovered(self, count: int) -> None:
+    def discovered(self, count: int, contexts: Iterable[Mapping[str, Any]] = ()) -> None:
         pass
 
     def attempt(self, ctx: Mapping[str, Any]) -> _NoAttempt:

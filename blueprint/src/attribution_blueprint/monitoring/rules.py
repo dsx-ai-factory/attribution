@@ -162,6 +162,12 @@ class RuleRenderer:
                 yield _series("attribution:target_version", 1, {**base, "component": component, "version": version})
             if inst.latency_slo_seconds is not None:
                 yield _series("attribution:latency_slo_seconds", inst.latency_slo_seconds, base)
+            if inst.evidence_delay_seconds is not None:
+                yield _series("attribution:evidence_delay_seconds", inst.evidence_delay_seconds, base)
+            if inst.service is not None:
+                yield _series("attribution:installation_service", 1, {**base, "service": inst.service})
+            for feature, state in _features(inst):
+                yield _series("attribution:feature_state", 1, {**base, "feature": feature, "state": state})
             if inst.maintenance:
                 # One rule for every window, so overlapping windows do not write the same series at one timestamp.
                 within = " or ".join(
@@ -294,11 +300,13 @@ class RuleRenderer:
         )
         yield self._alert(
             "AttributionServiceNotReady",
-            f'(max by (installation) ({{__name__=~"nvidia_attribution_service_ready(_ratio)?"}}) == 0) * {scope} {quiet}',
+            f'max by (installation, service) ((max by (installation) ({_SERVICE_READY}installation!=""}}) == 0)'
+            f' or on(installation) ((max by (service) ({_SERVICE_READY}service!=""}}) == 0)'
+            f" * on(service) group_right() attribution:installation_service)) * {scope} {quiet}",
             tier,
             _PAGE,
-            "The Attribution Service of {{ $labels.installation }} answers but cannot attribute; its /readyz names"
-            " the failing check.",
+            "The Attribution Service{{ with $labels.service }} {{ . }}, which several installations may share,{{ end }}"
+            " of {{ $labels.installation }} answers but cannot attribute; its /readyz names the failing check.",
             "service-not-ready",
             ("installation",),
             static={"tier": tier_name},
@@ -326,12 +334,12 @@ class RuleRenderer:
         )
         yield self._alert(
             "AttributionLatencyAboveObjective",
-            "(histogram_quantile(0.95, sum by (installation, le) (rate(attribution_latency_seconds_bucket["
-            f"{tier.window_seconds}s]))) > on(installation) attribution:latency_slo_seconds) * {scope} {quiet}",
+            f"({latency_beyond_delay(f'{tier.window_seconds}s')} > on(installation) attribution:latency_slo_seconds)"
+            f" * {scope} {quiet}",
             tier,
             _TICKET,
             "Over the last window, 5% of results on {{ $labels.installation }} took more than the objective from job"
-            " end to output.",
+            " end to output, beyond the evidence delay the installation expects.",
             "latency-above-objective",
             ("installation",),
             static={"tier": tier_name},
@@ -491,16 +499,14 @@ class RuleRenderer:
                 static={"installation": inst.installation, "owner": inst.owner},
             )
         if inst.min_completeness is not None:
-            finished = f'{records} | kind="pass_finished" | status!="skipped"'
             yield self._alert(
                 "AttributionCompletenessDrop",
-                f'sum by (installation_id, config) (sum_over_time({finished} | unwrap counts_succeeded | __error__="" [{window}]))'
-                f' / sum by (installation_id, config) (sum_over_time({finished} | unwrap counts_attempted | __error__="" [{window}]))'
-                f" < {inst.min_completeness}",
+                f"{coverage(records, window)} < {inst.min_completeness}",
                 tier,
                 _PAGE,
-                "Fewer than {{ $value | humanizePercentage }} of attempted executions of {{ $labels.config }} on"
-                " {{ $labels.installation_id }} were attributed in the last window.",
+                "Only {{ $value | humanizePercentage }} of the executions of {{ $labels.config }} on"
+                " {{ $labels.installation_id }} started in the last window were attributed, each counted once however"
+                " often it was retried.",
                 "completeness-drop",
                 ("installation_id", "config"),
                 static={"installation": inst.installation, "owner": inst.owner},
@@ -519,6 +525,18 @@ class RuleRenderer:
                 (flood.host_label,),
                 static={"installation": inst.installation, "owner": inst.owner},
             )
+        yield self._alert(
+            "AttributionServiceProbeFailing",
+            f'sum by (installation_id) (count_over_time({records} | kind="probe" | component="attribution_service"'
+            f' | status=~"failed|unreachable" [{window}])) > 0',
+            tier,
+            _TICKET,
+            "Passes of {{ $labels.installation_id }} could not reach a ready Attribution Service; this installation's"
+            " own probe, not the Service's shared readiness, says so.",
+            "service-probe-failing",
+            ("installation_id",),
+            static={"installation": inst.installation, "owner": inst.owner},
+        )
         yield self._alert(
             "AttributionReadBackFailing",
             f'sum by (installation_id, destination) (count_over_time({records} | kind="delivery" | source="probe"'
@@ -564,6 +582,62 @@ class RuleRenderer:
 
     def _active(self, tier_name: str) -> Iterable[Installation]:
         return (i for i in self._expectations.installations if i.tier == tier_name and not i.retired)
+
+
+_SERVICE_READY = '{__name__=~"nvidia_attribution_service_ready(_ratio)?", '
+NOT_CONFIGURED = "not_configured"
+NOT_APPLICABLE = "not_applicable"
+
+
+def _features(inst: Installation) -> Iterator[tuple[str, str]]:
+    """Each optional feature and component check of an installation: configured, not_configured or not_applicable.
+
+    An optional feature that the installation leaves off is not configured, so its panels and alerts stay empty
+    without reading as a failure; a component it does not run, and everything of a retired installation, is not
+    applicable.
+    """
+    optional = {
+        "kafka": inst.kafka is not None,
+        "required_outputs": bool(inst.required_outputs),
+        "required_evidence": bool(inst.required_sources),
+        "version_targets": bool(inst.target_versions),
+        "latency_objective": inst.latency_slo_seconds is not None,
+        "evidence_delay": inst.evidence_delay_seconds is not None,
+        "completeness": inst.min_completeness is not None,
+        "log_flood": inst.log_flood is not None,
+        "shared_service": inst.service is not None,
+    }
+    for feature, on in optional.items():
+        yield feature, NOT_APPLICABLE if inst.retired else ("configured" if on else NOT_CONFIGURED)
+    for component in ("attribution_service", "kubernetes_daemon"):
+        yield component, NOT_APPLICABLE if inst.retired or component not in inst.components else "configured"
+
+
+def latency_beyond_delay(window: str, match: str = "") -> str:
+    """The 95th percentile delay from job end to output, less the evidence delay each installation expects (none: 0)."""
+    return (
+        f"(histogram_quantile(0.95, sum by (installation, le) (rate(attribution_latency_seconds_bucket{{{match}}}"
+        f"[{window}]))) - on(installation) max by (installation) (attribution:evidence_delay_seconds"
+        " or attribution:expected_installation * 0))"
+    )
+
+
+def coverage(records: str, window: str) -> str:
+    """LogQL: the share of executions started in ``window`` that were attributed, by installation and config.
+
+    Each execution attempt counts once however often a pass retried it, so retries and re-attribution never
+    inflate it. Without a started execution there is no result: coverage is unknown, not 100%.
+    """
+
+    def unique(selector: str) -> str:
+        return (
+            "count by (installation_id, config) (count by (installation_id, config, execution_context_id,"
+            f" execution_attempt_id) (count_over_time({selector} [{window}])))"
+        )
+
+    started = unique(f'{records} | kind="context_started"')
+    attributed = unique(f'{records} | kind="context_finished" | status="attributed"')
+    return f"({attributed} or {started} * 0) / {started}"
 
 
 # The stall clock: the later of the last finished execution and the start of the running pass. Until a pass finishes
@@ -723,6 +797,30 @@ _STATE_RULES_RAW: list[dict[str, Any]] = [
         ' (attribution:progress_state{state="catching_up"} or (attribution_contexts_pending > 0))',
         "labels": {"state": "recovering"},
     },
+    # The oldest job the running pass still has to finish; across passes, discovery lag covers what waits.
+    {
+        "record": "attribution:oldest_pending_age_seconds",
+        "expr": "time() - max by (installation, path, config)"
+        " (attribution_contexts_oldest_pending_end_timestamp_seconds > 0)",
+    },
+    # Checks whose alerts do not reach anyone now, and why; Alertmanager silences are on the Overview beside them.
+    {
+        "record": "attribution:muted_check",
+        "expr": 'max by (installation, path, config) (attribution:check_alerting{alerts="none"})',
+        "labels": {"reason": "alerts_none"},
+    },
+    {
+        "record": "attribution:muted_check",
+        "expr": "max by (installation, path, config) (attribution:expected_stall_seconds)"
+        " and on(installation) attribution:maintenance",
+        "labels": {"reason": "maintenance"},
+    },
+    {
+        "record": "attribution:muted_check",
+        "expr": "max by (installation, path, config) (attribution:expected_stall_seconds)"
+        " and on(installation) attribution:retired",
+        "labels": {"reason": "retired"},
+    },
     # A pass runs while it started later than it last finished. A killed pass keeps running here until the next
     # pass starts and finishes, so a hang and a kill both show.
     {
@@ -847,6 +945,7 @@ _STATE_SERIES = {
     "attribution:report_state",
     "attribution:monitoring_path_failing",
     "attribution:report_last_known_state",
+    "attribution:muted_check",
 }
 _STATE_RULES: list[dict[str, Any]] = [
     _one(rule) if rule["record"] in _STATE_SERIES else rule for rule in _STATE_RULES_RAW

@@ -550,6 +550,15 @@ _ADDED_BLUEPRINT = (
         max_series=CONFIG.limit,
     ),
     _added(
+        "attribution.contexts.oldest_pending.end.timestamp",
+        Instrument.GAUGE,
+        "s",
+        _PASS,
+        Area.BACKLOG,
+        "Unix end time of the oldest job that the running pass discovered and has not finished; 0 when none waits.",
+        max_series=CONFIG.limit,
+    ),
+    _added(
         "attribution.context.duration",
         Instrument.HISTOGRAM,
         "s",

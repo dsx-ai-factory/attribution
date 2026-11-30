@@ -763,3 +763,129 @@ def test_every_dashboard_query_is_valid_promql(tmp_path):
     path.write_text(yaml.safe_dump(rules))
     result = subprocess.run([PROMTOOL, "check", "rules", str(path)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_shared_service_that_is_not_ready_alerts_every_installation_that_uses_it(tmp_path, rules):
+    shared = {"job": "attribution-service", "service": "shared-service"}
+
+    def fired(installation: str, tier: str) -> dict:
+        return {
+            "exp_labels": {
+                "severity": "page",
+                "installation": installation,
+                "service": "shared-service",
+                "owner": "example-team",
+                "tier": tier,
+            },
+            "exp_annotations": {
+                "summary": "The Attribution Service shared-service, which several installations may share, of"
+                f" {installation} answers but cannot attribute; its /readyz names the failing check.",
+                "runbook_url": f"{RUNBOOKS}/service-not-ready.md",
+                "dedup_key": f"attribution:{installation}:service-not-ready",
+            },
+        }
+
+    test = {"eval_time": "30m", "alertname": "AttributionServiceNotReady"}
+    ready = _series("nvidia_attribution_service_ready", shared, "1x60")
+    _run(tmp_path, rules, [ready, _fresh_events()], [{**test, "exp_alerts": []}])
+    not_ready = _series("nvidia_attribution_service_ready", shared, "0x60")
+    _run(
+        tmp_path,
+        rules,
+        [not_ready, _fresh_events()],
+        [{**test, "exp_alerts": [fired("example-slurm", "M3"), fired("example-events", "M4")]}],
+    )
+
+
+@pytest.mark.parametrize(("bounds", "fires"), [(("7000", "7500"), False), (("8000", "9000"), True)])
+def test_latency_counts_only_the_time_beyond_the_evidence_delay(tmp_path, rules, bounds, fires):
+    """example-slurm expects 2 h beyond a 10-minute evidence delay: a 95th percentile of 7475 s is within it."""
+    empty, full = bounds
+    series = [
+        _series("attribution_latency_seconds_bucket", {"installation": "example-slurm", "le": le}, values)
+        for le, values in ((empty, "0x120"), (full, "0+10x120"), ("+Inf", "0+10x120"))
+    ]
+    alert = {
+        "exp_labels": {"severity": "ticket", "installation": "example-slurm", "owner": "example-team", "tier": "M3"},
+        "exp_annotations": {
+            "summary": "Over the last window, 5% of results on example-slurm took more than the objective from job"
+            " end to output, beyond the evidence delay the installation expects.",
+            "runbook_url": f"{RUNBOOKS}/latency-above-objective.md",
+            "dedup_key": "attribution:example-slurm:latency-above-objective",
+        },
+    }
+    test = {
+        "eval_time": "100m",
+        "alertname": "AttributionLatencyAboveObjective",
+        "exp_alerts": [alert] if fires else [],
+    }
+    _run(tmp_path, rules, [*series, _fresh_events()], [test])
+
+
+def test_the_oldest_waiting_job_and_the_checks_whose_alerts_reach_no_one(tmp_path, rules):
+    oldest = _series("attribution_contexts_oldest_pending_end_timestamp_seconds", SLURM, "60x20")
+    finished = _series(
+        "attribution_contexts_oldest_pending_end_timestamp_seconds",
+        {**SLURM, "config": "ci-faults", "path": "test"},
+        "0x20",
+    )
+    exprs = [
+        {
+            "expr": "attribution:oldest_pending_age_seconds",
+            "eval_time": "10m",
+            # 0 means nothing waits, so the finished pass of ci-faults shows no age.
+            "exp_samples": [{"labels": _labels_of("attribution:oldest_pending_age_seconds", SLURM), "value": 540}],
+        },
+        {
+            "expr": "attribution:muted_check",
+            "eval_time": "10m",
+            "exp_samples": [
+                {
+                    "labels": _labels_of(
+                        "attribution:muted_check",
+                        {
+                            "installation": "example-slurm",
+                            "path": "test",
+                            "config": "ci-faults",
+                            "reason": "alerts_none",
+                        },
+                    ),
+                    "value": 1,
+                },
+                {
+                    "labels": _labels_of(
+                        "attribution:muted_check",
+                        {"installation": "example-old", "config": "nightly", "reason": "retired"},
+                    ),
+                    "value": 1,
+                },
+            ],
+        },
+    ]
+    _run(tmp_path, rules, [oldest, finished], [], exprs=exprs)
+
+
+def test_a_check_in_maintenance_reaches_no_one_until_the_window_ends(tmp_path):
+    expectations = Expectations.parse(
+        {
+            "installations": [
+                {
+                    "installation": "m",
+                    "owner": "o",
+                    "checks": [{"config": "c", "deadline": "1h"}],
+                    "maintenance": [{"start": "1970-01-01T00:05:00Z", "end": "1970-01-01T00:15:00Z"}],
+                }
+            ]
+        }
+    )
+    muted = _labels_of("attribution:muted_check", {"installation": "m", "config": "c", "reason": "maintenance"})
+    exprs = [
+        {"expr": "attribution:muted_check", "eval_time": "10m", "exp_samples": [{"labels": muted, "value": 1}]},
+        {"expr": "attribution:muted_check", "eval_time": "20m", "exp_samples": []},
+    ]
+    _run(tmp_path, _rules_file(tmp_path, expectations), [], [], exprs=exprs)
+
+
+def _labels_of(name: str, labels: dict[str, str]) -> str:
+    inner = ", ".join(f'{key}="{value}"' for key, value in sorted(labels.items()))
+    return f"{name}{{{inner}}}"

@@ -12,7 +12,7 @@ contained: a tracing failure never reaches attribution.
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from loguru import logger
@@ -64,7 +64,7 @@ class PassTracing:
         pass
 
     @_contained
-    def discovered(self, count: int) -> None:
+    def discovered(self, count: int, contexts: Iterable[Mapping[str, Any]] = ()) -> None:
         self._discover.set_attribute("attribution.discovered", count)
         self._discover.end()
 

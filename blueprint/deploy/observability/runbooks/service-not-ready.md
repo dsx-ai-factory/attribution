@@ -26,19 +26,23 @@ What the alert does not mean:
   fail; read `nvidia_attribution_service_ready` per instance to find it.
 - A short `startup` failure during a deployment or restart is expected; the
   tier wait keeps it from paging.
+- For a Service that several installations share, it says that the Service
+  cannot attribute for any of them, not that any one installation is
+  otherwise healthy or failing. Whether each installation's passes reach the
+  Service is [service-probe-failing](service-probe-failing.md).
 
 ## Parameters
 
 | Parameter | Value |
 | --- | --- |
 | Source | Prometheus |
-| Expression | `max by (installation) (nvidia_attribution_service_ready) == 0`, scoped to the installation's tier. |
+| Expression | `max by (installation) (nvidia_attribution_service_ready{installation!=""}) == 0`, or, for a shared Service, `max by (service) (nvidia_attribution_service_ready{service!=""}) == 0` for every installation whose `service` names it; scoped to the installation's tier. |
 | Window | Instant. |
 | Evaluation interval (tier) | The installation's tier interval. |
 | Pending (`for`) | The installation's tier wait. |
-| Labels | `severity="page"`, `installation`, `owner`, `tier`. |
+| Labels | `severity="page"`, `installation`, `owner`, `tier`, and `service` for a shared Service. |
 | Deduplication key | `attribution:<installation>:service-not-ready` |
-| Expectation fields | `components` (include `attribution_service`), `tier`. The scrape must add the `installation` label, as the reference collector does. |
+| Expectation fields | `components` (include `attribution_service`), `tier`, and `service` for a shared Service. The scrape adds the `installation` label to a Service that one installation uses, or the `service` label to one that several share. |
 
 ## Steps
 

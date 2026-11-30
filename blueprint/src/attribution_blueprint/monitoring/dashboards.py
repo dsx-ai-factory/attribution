@@ -17,7 +17,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from attribution_blueprint.monitoring.rules import LOOKBACK
+from attribution_blueprint.monitoring.rules import LOOKBACK, coverage, latency_beyond_delay
 
 _RECORD_STREAM = '{service_name="attribution-records"} | json'
 RECORDS = f'{_RECORD_STREAM} | installation_id=~"$installation"'
@@ -78,9 +78,9 @@ class Dashboard:
                 "editable": True,
                 "time": {"from": "now-24h", "to": "now"},
                 "refresh": "1m",
-                "templating": {"list": [*self._variables(), *self.variables]},
+                "templating": {"list": [*self._variables(), *self.variables, *_LINK_VARIABLES]},
                 "annotations": {"list": self.annotations},
-                "links": [_LINKS],
+                "links": [_LINKS, *_TOOL_LINKS],
                 "panels": panels,
             }
         )
@@ -150,6 +150,21 @@ _LINKS: dict[str, Any] = {
     "includeVars": True,
     "keepTime": True,
 }
+
+
+# Links to the operator's own tools. Their addresses differ per deployment, so each is a dashboard variable that the
+# operator sets once, such as in the dashboard settings or with ?var-results_url=... in the link that opens it.
+_TOOLS = (
+    ("results_url", "Results UI URL", "Attribution results"),
+    ("deploy_url", "Deployment tool URL", "Deployments (such as Argo CD or Kargo)"),
+)
+_LINK_VARIABLES: list[dict[str, Any]] = [
+    {"name": name, "type": "textbox", "label": label, "query": "", "hide": 0} for name, label, _title in _TOOLS
+]
+_TOOL_LINKS: list[dict[str, Any]] = [
+    {"title": title, "type": "link", "url": f"${{{name}}}", "targetBlank": True, "icon": "external link"}
+    for name, _label, title in _TOOLS
+]
 
 
 def _alerts(match: str) -> str:
@@ -265,17 +280,73 @@ def _overview() -> Dashboard:
                 description="1 when the collector reaches the component. A reachable Service does not prove that attribution progresses.",
             ),
             Panel(
-                "Attribution Service readiness",
+                "Attribution Service readiness (one value per Service, which installations may share)",
                 "stat",
-                [(f"max by (installation) (nvidia_attribution_service_ready{{{_CHECK}}})", "{{installation}}")],
-                description="1 when the Service's rules are loaded, its startup finished and its cleanup task runs. "
-                "Its /readyz names a failing check.",
+                [
+                    (f"max by (installation) (nvidia_attribution_service_ready{{{_CHECK}}})", "{{installation}}"),
+                    ('max by (service) (nvidia_attribution_service_ready{service!=""})', "shared: {{service}}"),
+                ],
+                description="1 when the Service's rules are loaded, its startup finished and its cleanup task runs;"
+                " its /readyz names a failing check. A shared Service's readiness says nothing about any one"
+                " installation: the next panel shows whether each installation's own passes reached it.",
+            ),
+            Panel(
+                "Service probe from each installation",
+                "timeseries",
+                [
+                    (
+                        f'sum by (installation_id, status) (count_over_time({RECORDS} | kind="probe" | component="attribution_service" [$__interval]))',
+                        "{{installation_id}} {{status}}",
+                    )
+                ],
+                loki=True,
+                description="What each pass found when it probed the Attribution Service it uses: ok, failed or"
+                " unreachable. This, not the Service's own readiness, scopes Service health to an installation.",
             ),
             Panel(
                 "Running versions",
                 "table",
                 [(f"attribution:running_version{{{_CHECK}}}", "{{installation}} {{component}} {{version}}")],
                 instant=True,
+            ),
+            Panel(
+                "Configured features",
+                "table",
+                [(f"attribution:feature_state{{{_CHECK}}}", "{{installation}} {{feature}} {{state}}")],
+                instant=True,
+                description="From the expectations file. Not configured: an optional feature left off, whose panels"
+                " stay empty without meaning a failure. Not applicable: a component the installation does not run,"
+                " or anything of a retired installation.",
+            ),
+            Panel(
+                "Checks whose alerts reach no one",
+                "table",
+                [
+                    (f"attribution:muted_check{{{_CHECK}}}", "{{installation}} {{config}} {{reason}}"),
+                    ('max(alertmanager_silences{state="active"})', "active silences"),
+                    ('max(alertmanager_alerts{state="suppressed"})', "suppressed alerts"),
+                ],
+                instant=True,
+                description="Checks set to alerts: none, in a maintenance window or retired, and Alertmanager's"
+                " active silences and the alerts they or an inhibition suppress. List silences with amtool silence"
+                " query; check routing with amtool config routes test (see the observability documentation).",
+            ),
+            Panel(
+                "Oldest job still waiting in the running pass",
+                "timeseries",
+                [(f"attribution:oldest_pending_age_seconds{{{_CHECK}}}", "{{installation}} {{config}}")],
+                unit="s",
+                description="Time since the end of the oldest job the running pass discovered and has not"
+                " finished. Between passes, discovery lag shows how far behind discovery is.",
+            ),
+            Panel(
+                "Executions attributed, each counted once",
+                "timeseries",
+                [(coverage(RECORDS, "1h"), "{{installation_id}} {{config}}")],
+                loki=True,
+                unit="percentunit",
+                description="Of the executions started in the last hour, the share attributed. A retried"
+                " execution counts once. No started execution means unknown, not 100%.",
             ),
             Panel(
                 "Time since the last finished execution",
@@ -291,9 +362,12 @@ def _overview() -> Dashboard:
                     (
                         f"histogram_quantile(0.95, sum by (installation, le) (rate(attribution_latency_seconds_bucket{{{_CHECK}}}[1h])))",
                         "{{installation}}",
-                    )
+                    ),
+                    (latency_beyond_delay("1h", _CHECK), "{{installation}} beyond the evidence delay"),
                 ],
                 unit="s",
+                description="Discovery lag is separate. Beyond the evidence delay: less the time the installation"
+                " expects its evidence to take to settle, which is what its latency objective judges.",
             ),
             Panel(
                 "Output failures by destination",
@@ -758,6 +832,16 @@ def _kafka() -> Dashboard:
         "Attribution: Kafka input",
         "Optional: consumer lag, unacknowledged work, commits and errors of Kafka input.",
         [
+            Panel(
+                "Kafka input of each installation",
+                "table",
+                [(f'attribution:feature_state{{feature="kafka", {_CHECK}}}', "{{installation}} {{state}}")],
+                width=24,
+                height=5,
+                instant=True,
+                description="Not configured: the installation reads no Kafka input, so the panels below stay"
+                " empty for it and its other checks stay active.",
+            ),
             Panel(
                 "Lag by partition",
                 "timeseries",

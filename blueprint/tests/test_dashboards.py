@@ -23,6 +23,7 @@ RECORD_FIELDS = {
     "installation_id",
     "config",
     "execution_context_id",
+    "component",
     "evidence_source",
     "destination",
     "reason_code",
@@ -49,7 +50,8 @@ def _metric_names(expr: str) -> set[str]:
     unquoted = re.sub(r'"[^"]*"', '""', expr)
     names = set(
         re.findall(
-            r"\b(?:attribution[_:][a-z_:]+|nvidia_attribution_service_[a-z_]+|ALERTS|up)\b(?=\{|\[|\)|\s|$)",
+            r"\b(?:attribution[_:][a-z_:]+|nvidia_attribution_service_[a-z_]+|alertmanager_[a-z_]+|ALERTS|up)\b"
+            r"(?=\{|\[|\)|\s|$)",
             unquoted,
         )
     )
@@ -74,7 +76,8 @@ def test_the_committed_dashboards_match_the_generator():
 
 
 def test_metric_panels_read_only_catalog_metrics_and_rule_series():
-    known = _prometheus_names() | _recorded() | {"ALERTS", "up"}
+    # Alertmanager's own silence and suppression gauges, scraped with the monitoring stack.
+    known = _prometheus_names() | _recorded() | {"ALERTS", "up", "alertmanager_silences", "alertmanager_alerts"}
     for title, expr in [*_queries(loki=False), *_annotations(loki=False)]:
         names = _metric_names(expr)
         assert names, title
@@ -84,7 +87,8 @@ def test_metric_panels_read_only_catalog_metrics_and_rule_series():
 def test_record_panels_filter_on_documented_kinds_and_fields():
     kinds = {str(kind) for kind in Kind}
     for title, expr in _queries(loki=True):
-        assert expr.startswith("sum by") or expr.startswith("max by"), title
+        # A coverage panel divides two counts of distinct executions.
+        assert expr.startswith(("sum by", "max by", "(count by")), title
         assert set(re.findall(r'kind="([a-z_]+)"', expr)) <= kinds, title
         fields = _record_fields(expr)
         assert fields <= RECORD_FIELDS, (title, fields - RECORD_FIELDS)

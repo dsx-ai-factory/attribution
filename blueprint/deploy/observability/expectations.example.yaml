@@ -16,8 +16,10 @@ installations:
     tier: M3
     components: [blueprint, attribution_service]
     target_versions: {blueprint: 0.2.0}
-    latency_slo: 2h                  # 95% of results within this time of the job's end
-    min_completeness: 0.9            # page when fewer attempted executions than this are attributed
+    latency_slo: 2h                  # 95% of results within this time beyond the evidence delay
+    evidence_delay: 10m              # evidence is complete this long after a job ends; attribution waits for it
+    min_completeness: 0.9            # page when fewer started executions than this are attributed, each counted once
+    service: shared-service          # the Attribution Service it calls; installations that share one name the same
     checks:
       - config: hourly               # configuration file name without .toml
         path: production             # [reporting] path, if set
@@ -41,6 +43,8 @@ installations:
   - installation: example-events
     owner: example-team
     tier: M4
+    components: [blueprint, attribution_service]
+    service: shared-service
     checks:
       - config: events
         schedule: continuous

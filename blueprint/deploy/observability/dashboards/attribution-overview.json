@@ -39,6 +39,20 @@
         "multi": true,
         "includeAll": true,
         "refresh": 2
+      },
+      {
+        "name": "results_url",
+        "type": "textbox",
+        "label": "Results UI URL",
+        "query": "",
+        "hide": 0
+      },
+      {
+        "name": "deploy_url",
+        "type": "textbox",
+        "label": "Deployment tool URL",
+        "query": "",
+        "hide": 0
       }
     ]
   },
@@ -55,6 +69,20 @@
       "asDropdown": true,
       "includeVars": true,
       "keepTime": true
+    },
+    {
+      "title": "Attribution results",
+      "type": "link",
+      "url": "${results_url}",
+      "targetBlank": true,
+      "icon": "external link"
+    },
+    {
+      "title": "Deployments (such as Argo CD or Kargo)",
+      "type": "link",
+      "url": "${deploy_url}",
+      "targetBlank": true,
+      "icon": "external link"
     }
   ],
   "panels": [
@@ -296,8 +324,8 @@
     {
       "id": 8,
       "type": "stat",
-      "title": "Attribution Service readiness",
-      "description": "1 when the Service's rules are loaded, its startup finished and its cleanup task runs. Its /readyz names a failing check.",
+      "title": "Attribution Service readiness (one value per Service, which installations may share)",
+      "description": "1 when the Service's rules are loaded, its startup finished and its cleanup task runs; its /readyz names a failing check. A shared Service's readiness says nothing about any one installation: the next panel shows whether each installation's own passes reached it.",
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"
@@ -313,6 +341,11 @@
           "refId": "A",
           "expr": "max by (installation) (nvidia_attribution_service_ready{installation=~\"$installation\"})",
           "legendFormat": "{{installation}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (service) (nvidia_attribution_service_ready{service!=\"\"})",
+          "legendFormat": "shared: {{service}}"
         }
       ],
       "fieldConfig": {
@@ -323,6 +356,34 @@
     },
     {
       "id": 9,
+      "type": "timeseries",
+      "title": "Service probe from each installation",
+      "description": "What each pass found when it probed the Attribution Service it uses: ok, failed or unreachable. This, not the Service's own readiness, scopes Service health to an installation.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (installation_id, status) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"probe\" | component=\"attribution_service\" [$__interval]))",
+          "legendFormat": "{{installation_id}} {{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 10,
       "type": "table",
       "title": "Running versions",
       "description": "",
@@ -331,8 +392,8 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 32,
+        "x": 0,
+        "y": 40,
         "w": 12,
         "h": 8
       },
@@ -352,7 +413,147 @@
       "options": {}
     },
     {
-      "id": 10,
+      "id": 11,
+      "type": "table",
+      "title": "Configured features",
+      "description": "From the expectations file. Not configured: an optional feature left off, whose panels stay empty without meaning a failure. Not applicable: a component the installation does not run, or anything of a retired installation.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution:feature_state{installation=~\"$installation\"}",
+          "legendFormat": "{{installation}} {{feature}} {{state}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "Checks whose alerts reach no one",
+      "description": "Checks set to alerts: none, in a maintenance window or retired, and Alertmanager's active silences and the alerts they or an inhibition suppress. List silences with amtool silence query; check routing with amtool config routes test (see the observability documentation).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution:muted_check{installation=~\"$installation\"}",
+          "legendFormat": "{{installation}} {{config}} {{reason}}",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "expr": "max(alertmanager_silences{state=\"active\"})",
+          "legendFormat": "active silences",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "C",
+          "expr": "max(alertmanager_alerts{state=\"suppressed\"})",
+          "legendFormat": "suppressed alerts",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {},
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Oldest job still waiting in the running pass",
+      "description": "Time since the end of the oldest job the running pass discovered and has not finished. Between passes, discovery lag shows how far behind discovery is.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution:oldest_pending_age_seconds{installation=~\"$installation\"}",
+          "legendFormat": "{{installation}} {{config}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Executions attributed, each counted once",
+      "description": "Of the executions started in the last hour, the share attributed. A retried execution counts once. No started execution means unknown, not 100%.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(count by (installation_id, config) (count by (installation_id, config, execution_context_id, execution_attempt_id) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"context_finished\" | status=\"attributed\" [1h]))) or count by (installation_id, config) (count by (installation_id, config, execution_context_id, execution_attempt_id) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"context_started\" [1h]))) * 0) / count by (installation_id, config) (count by (installation_id, config, execution_context_id, execution_attempt_id) (count_over_time({service_name=\"attribution-records\"} | json | installation_id=~\"$installation\" | kind=\"context_started\" [1h])))",
+          "legendFormat": "{{installation_id}} {{config}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 15,
       "type": "timeseries",
       "title": "Time since the last finished execution",
       "description": "Advances only when an execution finishes. A heartbeat does not reset it.",
@@ -361,8 +562,8 @@
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 0,
-        "y": 40,
+        "x": 12,
+        "y": 56,
         "w": 12,
         "h": 8
       },
@@ -382,17 +583,17 @@
       "options": {}
     },
     {
-      "id": 11,
+      "id": 16,
       "type": "timeseries",
       "title": "Delay from job end to result (95th percentile)",
-      "description": "",
+      "description": "Discovery lag is separate. Beyond the evidence delay: less the time the installation expects its evidence to take to settle, which is what its latency objective judges.",
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 40,
+        "x": 0,
+        "y": 64,
         "w": 12,
         "h": 8
       },
@@ -401,6 +602,11 @@
           "refId": "A",
           "expr": "histogram_quantile(0.95, sum by (installation, le) (rate(attribution_latency_seconds_bucket{installation=~\"$installation\"}[1h])))",
           "legendFormat": "{{installation}}"
+        },
+        {
+          "refId": "B",
+          "expr": "(histogram_quantile(0.95, sum by (installation, le) (rate(attribution_latency_seconds_bucket{installation=~\"$installation\"}[1h]))) - on(installation) max by (installation) (attribution:evidence_delay_seconds or attribution:expected_installation * 0))",
+          "legendFormat": "{{installation}} beyond the evidence delay"
         }
       ],
       "fieldConfig": {
@@ -412,7 +618,7 @@
       "options": {}
     },
     {
-      "id": 12,
+      "id": 17,
       "type": "timeseries",
       "title": "Output failures by destination",
       "description": "",
@@ -421,8 +627,8 @@
         "uid": "${loki}"
       },
       "gridPos": {
-        "x": 0,
-        "y": 48,
+        "x": 12,
+        "y": 64,
         "w": 12,
         "h": 8
       },

@@ -336,3 +336,21 @@ def test_a_write_is_timed_alone_and_the_output_stage_keeps_its_own_time(reader):
     (written,) = _points(reader, "attribution.output.write.duration", output="slow-out", result="ok")
     assert 0.2 <= written.sum < 1
     assert output_stage_seconds() - before >= 0.2
+
+
+def test_the_oldest_waiting_job_advances_as_the_pass_finishes_jobs(reader):
+    scope = PassScope(config="m-oldest", since=WINDOW[0], until=WINDOW[1])
+    pass_metrics = start_pass_metrics(scope, ReportingSettings("site-m", path="test"))
+    labels = {"installation": "site-m", "path": "test", "config": "m-oldest"}
+    ended = [datetime(2026, 1, 1, hour, tzinfo=UTC) for hour in (3, 1, 2)]
+    contexts = [{**_ctx(str(i)), "end_time": end} for i, end in enumerate(ended)]
+    # A job whose end time has no time zone cannot be placed, so it never counts as the oldest.
+    contexts.append({**_ctx("naive"), "end_time": datetime(2025, 1, 1)})
+    pass_metrics.discovered(len(contexts), contexts)
+    assert _value(reader, "attribution.contexts.oldest_pending.end.timestamp", **labels) == ended[1].timestamp()
+    pass_metrics.attempt(contexts[1]).attributed(True)
+    assert _value(reader, "attribution.contexts.oldest_pending.end.timestamp", **labels) == ended[2].timestamp()
+    pass_metrics.attempt(contexts[2]).raised(RuntimeError("failed"))
+    assert _value(reader, "attribution.contexts.oldest_pending.end.timestamp", **labels) == ended[0].timestamp()
+    pass_metrics.finish()
+    assert _value(reader, "attribution.contexts.oldest_pending.end.timestamp", **labels) == 0

@@ -6,28 +6,34 @@ Source: Loki records.
 
 ## What the alert means
 
-In the tier's window, the share of attempted executions of one configuration
-that were attributed fell below the installation's `min_completeness`. The
-share is the sum of `counts.succeeded` divided by the sum of
-`counts.attempted` over the `pass_finished` records in the window, excluding
-`skipped` passes. An attempt counts as succeeded when it ends `attributed`:
-its verdict reached at least one output.
+In the tier's window, the share of executions of one configuration that were
+attributed fell below the installation's `min_completeness`. The denominator
+is the distinct executions (`execution.context_id` and `execution.attempt_id`)
+with a `context_started` record in the window: the jobs the installation's
+passes discovered, within the scope its configuration queries, such as the
+Slurm accounts and window that `sacct` reads. The numerator is those with a
+`context_finished` record whose status is `attributed`: the verdict reached
+at least one output. Each execution counts once however often a pass retried
+it, so retries and re-attribution never raise the share.
 
 What the alert does not mean:
 
 - It does not measure attribution accuracy. It counts whether verdicts were
   produced and delivered, not whether they are correct.
-- Conflicted attempts count as attempted and not as succeeded, so another
+- Conflicted attempts count as started and not as attributed, so another
   session holding attempts lowers the share.
-- With no attempted executions in the window, such as when passes find no
-  work, there is no share and the alert does not fire.
+- With no started execution in the window, such as when passes find no work,
+  coverage is unknown, not 100%: there is no share and the alert does not
+  fire. A share of 0 does fire.
+- Jobs outside the configuration's scope, such as other users' jobs that
+  `sacct` does not return, are not in the denominator.
 
 ## Parameters
 
 | Parameter | Value |
 | --- | --- |
 | Source | Loki ruler |
-| Expression | `sum by (installation_id, config) (sum_over_time(<pass_finished, status!="skipped"> \| unwrap counts_succeeded [<window>])) / sum by (installation_id, config) (sum_over_time(<same> \| unwrap counts_attempted [<window>])) < <min_completeness>` |
+| Expression | `(<distinct attributed> or <distinct started> * 0) / <distinct started> < <min_completeness>`, where each distinct count is `count by (installation_id, config) (count by (installation_id, config, execution_context_id, execution_attempt_id) (count_over_time(<records> [<window>])))` |
 | Window | The tier's window: with the default tiers, 30 minutes (`M5`, `M4`), 1 hour (`M3`), 3 hours (`M2`, `M1`), 3 days (`M0`). |
 | Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
 | Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |

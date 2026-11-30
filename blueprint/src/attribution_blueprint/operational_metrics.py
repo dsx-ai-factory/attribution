@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import heapq
 import json
 import os
 import re
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 from typing import Any
@@ -87,6 +89,11 @@ _in_stage = _RetainedGauge(
 _contexts = _meter.create_counter("attribution.contexts", unit="{context}", description="Executions that finished.")
 _pending = _RetainedGauge(
     "attribution.contexts.pending", unit="{context}", description="Executions discovered and not yet finished."
+)
+_oldest_pending = _RetainedGauge(
+    "attribution.contexts.oldest_pending.end.timestamp",
+    unit="s",
+    description="Unix end time of the oldest job that the running pass discovered and has not finished; 0 when none.",
 )
 _context_duration = _meter.create_histogram(
     "attribution.context.duration",
@@ -237,6 +244,7 @@ class PassMetrics:
         self._started = time.monotonic()
         self._finished = False
         self._in_stage = dict.fromkeys(Stage, 0)
+        self._waiting = _EndTimes()
 
     @_contained
     def started(self) -> None:
@@ -247,10 +255,12 @@ class PassMetrics:
         self.move(None, Stage.DISCOVER)
 
     @_contained
-    def discovered(self, count: int) -> None:
+    def discovered(self, count: int, contexts: Iterable[Mapping[str, Any]] = ()) -> None:
         _stage_duration.record(time.monotonic() - self._started, {"stage": Stage.DISCOVER.value})
         self._discovered = count
         _pending.set(count, self.labels)
+        self._waiting = _EndTimes(end_seconds(ctx) for ctx in contexts)
+        _oldest_pending.set(self._waiting.oldest(), self.labels)
         self.move(Stage.DISCOVER, None)
 
     def move(self, left: Stage | None, entered: Stage | None) -> None:
@@ -294,13 +304,15 @@ class PassMetrics:
     def destination(self, sink: object) -> str:
         return self._destinations.get(id(sink), type(sink).__name__)
 
-    def context_finished(self, outcome: str) -> None:
-        """Count one finished execution and advance last progress."""
+    def context_finished(self, outcome: str, end: float | None = None) -> None:
+        """Count one finished execution, whose job ended at Unix time ``end``, and advance last progress."""
         self.counts["finished"] += 1
         key = {"ok": "succeeded", "conflicted": "conflicted"}.get(outcome, "failed")
         self.counts[key] += 1
         _last_progress.set(self._clock(), self.labels)
         _pending.set(max(self._discovered - self.counts["finished"], 0), self.labels)
+        self._waiting.remove(end)
+        _oldest_pending.set(self._waiting.oldest(), self.labels)
 
     def _finish(self, status: str, reason: str | None, *, timed: bool = True) -> None:
         if self._finished:
@@ -313,6 +325,7 @@ class PassMetrics:
         _last_finished.set(self._clock(), outcome)
         # The pass is over: nothing it discovered is still waiting in it.
         _pending.set(0, self.labels)
+        _oldest_pending.set(0, self.labels)
         for stage in Stage:
             self._in_stage[stage] = 0
             _in_stage.set(0, {**self.labels, "stage": stage.value})
@@ -337,7 +350,7 @@ class AttemptMetrics:
         self._pass = pass_metrics
         cluster = ctx.get("cluster") or pass_metrics.cluster
         self._cluster = {"cluster": cluster} if is_label(cluster) else {}
-        self._end_time = ctx.get("end_time")
+        self._end = end_seconds(ctx)
         self._started = self._mark = time.monotonic()
         self._stage = Stage.COLLECT
         self._finished = False
@@ -364,8 +377,8 @@ class AttemptMetrics:
         labels = {"source": source if is_label(source) else "unknown", "framework": framework, **self._cluster}
         status = evidence_status(report, ingestion, error)
         _collections.add(1, {**labels, "result": status})
-        if isinstance(self._end_time, datetime) and self._end_time.tzinfo is not None:
-            delay = collected_at - self._end_time.timestamp()
+        if self._end is not None:
+            delay = collected_at - self._end
             if delay >= 0:
                 outcome = _SETTLE_OUTCOME.get(status, "incomplete")
                 _settle.record(delay, {"source": labels["source"], "outcome": outcome, **self._pass.installation})
@@ -409,7 +422,7 @@ class AttemptMetrics:
         labels = {"outcome": outcome, **self._cluster}
         _contexts.add(1, {**self._pass.installation, **labels})
         _context_duration.record(time.monotonic() - self._started, labels)
-        self._pass.context_finished(outcome)
+        self._pass.context_finished(outcome, self._end)
 
     def _lap(self) -> None:
         now = time.monotonic()
@@ -417,14 +430,41 @@ class AttemptMetrics:
         self._mark = now
 
     def _record_latency(self) -> None:
-        if not isinstance(self._end_time, datetime) or self._end_time.tzinfo is None:
+        if self._end is None:
             return
         labels = {**self._pass.installation, **self._cluster}
-        latency = time.time() - self._end_time.timestamp()
+        latency = time.time() - self._end
         if latency < 0:
             _latency_skew.add(1, labels)
         else:
             _latency.record(latency, labels)
+
+
+def end_seconds(ctx: Mapping[str, Any]) -> float | None:
+    """Return the Unix end time of an execution's job, or None when its end time is unknown or has no time zone."""
+    end = ctx.get("end_time")
+    if isinstance(end, datetime) and end.tzinfo is not None:
+        return end.timestamp()
+    return None
+
+
+class _EndTimes:
+    """The end times of jobs that still wait in a pass, oldest first; finishing one removes it in O(log n)."""
+
+    def __init__(self, ends: Iterable[float | None] = ()) -> None:
+        self._heap = [end for end in ends if end is not None]
+        heapq.heapify(self._heap)
+        self._done: Counter[float] = Counter()
+
+    def remove(self, end: float | None) -> None:
+        if end is not None:
+            self._done[end] += 1
+
+    def oldest(self) -> float:
+        """Return the oldest end time still waiting, or 0 when none does."""
+        while self._heap and self._done[self._heap[0]]:
+            self._done[heapq.heappop(self._heap)] -= 1
+        return self._heap[0] if self._heap else 0.0
 
 
 class _NoAttemptMetrics:

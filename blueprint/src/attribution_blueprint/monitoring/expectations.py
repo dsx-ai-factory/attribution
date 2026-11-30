@@ -171,6 +171,10 @@ class Installation:
     min_completeness: float | None = None
     kafka: Kafka | None = None
     log_flood: LogFlood | None = None
+    # The Attribution Service this installation calls; installations that share one name the same Service.
+    service: str | None = None
+    # How long after a job ends its evidence is expected to be complete, so attribution waits at least this long.
+    evidence_delay_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -280,6 +284,7 @@ class _Parser:
         if not isinstance(retired, bool):
             self.problems.append(f"{where}: retired must be true or false")
         slo = entry.get("latency_slo")
+        delay = entry.get("evidence_delay")
         return Installation(
             installation=name,
             owner=self._label(entry.get("owner"), f"{where}.owner"),
@@ -301,6 +306,8 @@ class _Parser:
             min_completeness=self._fraction(entry.get("min_completeness"), f"{where}.min_completeness"),
             kafka=self._kafka(entry.get("kafka"), f"{where}.kafka"),
             log_flood=self._log_flood(entry.get("log_flood"), f"{where}.log_flood"),
+            service=None if entry.get("service") is None else self._label(entry["service"], f"{where}.service"),
+            evidence_delay_seconds=None if delay is None else self._duration(delay, f"{where}.evidence_delay"),
         )
 
     def _checks(self, where: str, value: Any) -> tuple[Check, ...]:

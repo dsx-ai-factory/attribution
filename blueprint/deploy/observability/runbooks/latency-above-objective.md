@@ -7,9 +7,12 @@ Source: Prometheus metrics.
 ## What the alert means
 
 Over the tier's window, the 95th percentile of attribution latency on an
-installation is above its `latency_slo`. Attribution latency is the time from
-a job's end to its result being written. More than 5% of results in the
-window took longer than the objective.
+installation, less its `evidence_delay`, is above its `latency_slo`.
+Attribution latency is the time from a job's end to its result being written;
+the evidence delay is the time the installation waits on purpose for evidence
+to settle, so the objective judges only the time beyond it. More than 5% of
+results in the window took longer than the objective beyond that delay.
+Discovery lag is measured apart, in [discovery-behind](discovery-behind.md).
 
 What the alert does not mean:
 
@@ -28,13 +31,13 @@ What the alert does not mean:
 | Parameter | Value |
 | --- | --- |
 | Source | Prometheus |
-| Expression | `histogram_quantile(0.95, sum by (installation, le) (rate(attribution_latency_seconds_bucket[<window>]))) > attribution:latency_slo_seconds` |
+| Expression | `histogram_quantile(0.95, sum by (installation, le) (rate(attribution_latency_seconds_bucket[<window>]))) - (attribution:evidence_delay_seconds, or 0 without one) > attribution:latency_slo_seconds` |
 | Window | The tier's window: with the default tiers, 30 minutes (`M5`, `M4`), 1 hour (`M3`), 3 hours (`M2`, `M1`), 3 days (`M0`). |
 | Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
 | Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="ticket"`, `installation`, `owner`, `tier`. |
 | Deduplication key | `attribution:<installation>:latency-above-objective` |
-| Expectation fields | `latency_slo`, `tier`, `maintenance`, `retired`. |
+| Expectation fields | `latency_slo`, `evidence_delay` (default none), `tier`, `maintenance`, `retired`. |
 
 The histogram buckets end at 1, 5, 10, 15 and 30 minutes, 1, 2, 4, 8 and 12
 hours, and 1 and 2 days. The quantile is interpolated between them, so an

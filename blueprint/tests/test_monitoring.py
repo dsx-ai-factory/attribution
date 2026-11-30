@@ -360,7 +360,12 @@ def test_discovery_behind_and_completeness_drop_alerts():
     m3 = next(g for g in prometheus["groups"] if g["name"] == "attribution-alerts-M3")
     assert "AttributionDiscoveryBehind" in [r["alert"] for r in m3["rules"]]
     (drop,) = [a for a in _all(loki) if a["alert"] == "AttributionCompletenessDrop"]
-    assert "unwrap counts_succeeded" in drop["expr"] and drop["expr"].endswith("< 0.9")
+    expr = drop["expr"]
+    # Each execution attempt counts once, so a retried execution never inflates coverage.
+    assert expr.count("count by (installation_id, config, execution_context_id, execution_attempt_id)") == 3
+    assert 'kind="context_started"' in expr and 'status="attributed"' in expr
+    # With no attributed execution, coverage is 0 rather than no result.
+    assert " or count by (installation_id, config)" in expr and expr.endswith("< 0.9")
     assert drop["labels"]["installation"] == "example-slurm"
 
 
@@ -571,3 +576,45 @@ def test_two_installations_may_share_a_consumer_group_name():
         ]
     }
     assert [i.kafka.consumer_group for i in Expectations.parse(document).installations] == ["g", "g"]
+
+
+def test_each_feature_is_configured_not_configured_or_not_applicable():
+    prometheus, _loki = _rules()
+    states = {
+        (r["labels"]["installation"], r["labels"]["feature"]): r["labels"]["state"]
+        for r in prometheus["groups"][0]["rules"]
+        if r["record"] == "attribution:feature_state"
+    }
+    # An optional feature left off is not configured: Kafka on the Slurm installation, which reads none.
+    assert states["example-slurm", "kafka"] == "not_configured"
+    assert states["example-events", "kafka"] == "configured"
+    assert states["example-slurm", "evidence_delay"] == "configured"
+    # A component the installation does not run, and everything of a retired installation, is not applicable.
+    assert states["example-slurm", "kubernetes_daemon"] == "not_applicable"
+    assert states["example-adhoc", "attribution_service"] == "not_applicable"
+    assert {state for (inst, _f), state in states.items() if inst == "example-old"} == {"not_applicable"}
+
+
+def test_a_shared_service_and_an_evidence_delay_become_series():
+    prometheus, _loki = _rules()
+    series = prometheus["groups"][0]["rules"]
+    shared = {r["labels"]["installation"] for r in series if r["record"] == "attribution:installation_service"}
+    assert shared == {"example-slurm", "example-events"}
+    (delay,) = [r for r in series if r["record"] == "attribution:evidence_delay_seconds"]
+    assert delay == {
+        "record": "attribution:evidence_delay_seconds",
+        "expr": "vector(600)",
+        "labels": {"installation": "example-slurm"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("service", "two words", "service must be a label"),
+        ("evidence_delay", "soon", "evidence_delay must be a duration"),
+    ],
+)
+def test_a_bad_service_or_evidence_delay_is_reported(field, value, message):
+    with pytest.raises(ExpectationsError, match=message):
+        Expectations.parse({"installations": [{"installation": "x", "owner": "o", field: value}]})

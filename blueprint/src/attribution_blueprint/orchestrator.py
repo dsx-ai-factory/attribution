@@ -136,7 +136,7 @@ class AttributionOrchestrator:
                 contexts.extend(eca.discover())
             else:
                 contexts.extend(eca.discover_by_time_range(since, until, nodelist))
-        self.reporter.discovered(len(contexts))
+        self.reporter.discovered(len(contexts), contexts)
 
         collectors = [*self.log_connectors, *self.metrics_connectors]
         results: list[dict] = []

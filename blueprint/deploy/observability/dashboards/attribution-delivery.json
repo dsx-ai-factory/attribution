@@ -39,6 +39,20 @@
         "multi": true,
         "includeAll": true,
         "refresh": 2
+      },
+      {
+        "name": "results_url",
+        "type": "textbox",
+        "label": "Results UI URL",
+        "query": "",
+        "hide": 0
+      },
+      {
+        "name": "deploy_url",
+        "type": "textbox",
+        "label": "Deployment tool URL",
+        "query": "",
+        "hide": 0
       }
     ]
   },
@@ -55,6 +69,20 @@
       "asDropdown": true,
       "includeVars": true,
       "keepTime": true
+    },
+    {
+      "title": "Attribution results",
+      "type": "link",
+      "url": "${results_url}",
+      "targetBlank": true,
+      "icon": "external link"
+    },
+    {
+      "title": "Deployments (such as Argo CD or Kargo)",
+      "type": "link",
+      "url": "${deploy_url}",
+      "targetBlank": true,
+      "icon": "external link"
     }
   ],
   "panels": [

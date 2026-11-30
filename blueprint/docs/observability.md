@@ -166,10 +166,70 @@ series with a `state` label, each 1 while its state holds: `idle`,
 (the latest pass succeeded after a failure while discovery is behind or work
 is pending). `AttributionDiscoveryBehind` fires while a check is catching up.
 With `min_completeness` set, `AttributionCompletenessDrop` fires when the
-share of attempted executions that were attributed, summed over the window
-from the `pass_finished` records, falls below it. A pass killed before it
-finishes stops reporting; its check becomes `AttributionNotReporting` when
-its deadline passes.
+share of executions started in the window that were attributed falls below
+it. The share counts distinct executions from the `context_started` and
+`context_finished` records, so a retried or re-attributed execution counts
+once; the denominator is the jobs the configuration discovered within the
+scope it queries, such as the Slurm accounts and window that `sacct` reads.
+With no started execution the share is unknown, not 100%. A pass killed
+before it finishes stops reporting; its check becomes
+`AttributionNotReporting` when its deadline passes, and
+`attribution:oldest_pending_age_seconds` shows how long the oldest job it
+discovered has waited since it ended.
+
+`latency_slo` judges the delay from job end to result beyond
+`evidence_delay`, the time the installation waits on purpose for evidence to
+settle; without `evidence_delay` it judges the whole delay. Discovery lag is
+measured apart.
+
+### Shared Attribution Service
+
+Several installations can call one Attribution Service. Its readiness then
+says nothing about any one installation, so name the Service in each
+installation's `service` field and give its scrape a `service` label instead
+of an `installation` label. `AttributionServiceNotReady` then fires for every
+installation that names a Service that is not ready, with the `service`
+label. Whether each installation's own passes reach a ready Service comes
+from the `probe` record at the start of each pass, which
+`AttributionServiceProbeFailing` reads per installation.
+
+### Configured, not configured and not applicable
+
+The renderer records `attribution:feature_state` for each installation and
+feature, with a `state` label: `configured`; `not_configured` for an optional
+feature the installation leaves off, such as Kafka input, a latency objective
+or required outputs, whose panels stay empty without meaning a failure; and
+`not_applicable` for a component the installation does not run
+(`attribution_service`, `kubernetes_daemon`) and for everything of a retired
+installation. Required functionality stays visibly unmet: an expected
+component that is not scraped raises `AttributionComponentNotMonitored`, and
+a required output or source that fails raises its alert.
+
+### Checks whose alerts reach no one
+
+`attribution:muted_check` lists each check whose alerts reach no one now,
+with its `reason`: `alerts_none`, `maintenance` or `retired`. The Overview
+dashboard shows them beside Alertmanager's active silences and the alerts that
+silences or inhibitions suppress. Alertmanager does not expose which route an
+alert takes as a metric, so validate routing when you change it, and after
+each change to the expectations:
+
+```bash
+amtool silence query --alertmanager.url=http://<alertmanager>:9093
+amtool config routes test --config.file=alertmanager.yml owner=<owner> severity=page
+amtool config routes test --config.file=alertmanager.yml owner=<owner> severity=ticket
+```
+
+Each owner's page and ticket alerts must reach that owner's receivers, not a
+default receiver that nobody reads.
+
+### Host and certificate monitoring
+
+The package does not watch hosts or certificates. Keep the host resource
+monitoring (CPU, memory, disk, such as node_exporter) and certificate expiry
+monitoring that your platform already runs, for the Blueprint, Attribution
+Service and monitoring hosts and for the TLS certificates of the collector,
+the Service and the evidence backends.
 
 A check's `alerts` field sets how its own alerts reach people: `page` (the
 default), `ticket` or `none`, such as for a test configuration whose jobs
@@ -204,15 +264,21 @@ rendered expectation series.
 
 | Dashboard | Shows |
 | --- | --- |
-| Overview | Firing alerts, time since each check reported, reporting state, progress state, the monitoring path, scrapeable components, Service readiness, running versions, time since the last finished execution, delay from job end to result, output failures. |
+| Overview | Firing alerts, time since each check reported, reporting state, progress state, the monitoring path, scrapeable components, Service readiness per installation or shared Service, the Service probe from each installation, running versions, configured features, checks whose alerts reach no one, the oldest job waiting in a running pass, executions attributed (each counted once), time since the last finished execution, delay from job end to result and beyond the evidence delay, output failures. |
 | Installation details and timeline | One installation: firing alerts, reporting and progress state, the running pass and its stage, a timeline of states and alerts, pending work, discovery lag and its trend, executions by outcome, work in each stage, evidence failures, deliveries, the last successful delivery per output, versions and recent pass outcomes. Markers on the time axis show version and configuration changes, failed passes, alert starts and the start of recovery. |
 | Processing and evidence | Pass outcomes and durations, executions by outcome, running passes and their stage, pending work, time per stage, discovery lag and estimated drain time, evidence by source and result, connector errors and truncated queries. |
 | Delivery | Deliveries by destination and result, time since each output last accepted a result, read-back results, close failures, write time per output, delay from job end to result. |
 | Versions and configuration | Running and target versions, configuration fingerprints. |
+| Kafka input | Whether each installation reads Kafka input (configured or not configured), lag, unacknowledged work, commits and errors. |
 
 Time per stage, write time per output, connector errors and truncated
 queries come from metrics without an installation label, so those panels show
 every installation that reports to the same Prometheus.
+
+Every dashboard links to the others, and to your results UI and deployment
+tool, such as Argo CD or Kargo, through the `results_url` and `deploy_url`
+dashboard variables. Set them once in each dashboard's settings, or open the
+dashboard with `?var-results_url=<url>&var-deploy_url=<url>`.
 
 `python -m attribution_blueprint.monitoring.dashboards <directory>`
 regenerates the dashboards; a test keeps the committed files equal to the
@@ -406,6 +472,7 @@ Records: `context_started`, `context_finished`, `heartbeat`.
 | --- | --- | --- | --- | --- | --- | --- |
 | `nvidia_attribution_service_attributors` | gauge | `{attributor}` | none | attribution_service | existing | Attributors the Service holds. |
 | `attribution.contexts.pending` | gauge | `{context}` | `installation`, `path`, `config` | blueprint | existing | Executions discovered by the running pass and not yet finished. |
+| `attribution.contexts.oldest_pending.end.timestamp` | gauge | `s` | `installation`, `path`, `config` | blueprint | existing | Unix end time of the oldest job that the running pass discovered and has not finished; 0 when none waits. |
 
 ### Evidence
 
