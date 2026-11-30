@@ -367,6 +367,15 @@ _EXISTING_KAFKA = (
         "blueprint",
         "Errors returned or raised by consumer polls.",
     ),
+    Metric(
+        "attribution.kafka.consumer.last_error.timestamp",
+        Instrument.GAUGE,
+        "s",
+        (TOPIC, CONSUMER_GROUP, INSTALLATION),
+        Area.KAFKA,
+        "blueprint",
+        "Unix time of the last poll or commit error on a topic; absent until the first error.",
+    ),
     _kafka(
         "rebalances",
         Instrument.COUNTER,

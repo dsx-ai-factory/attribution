@@ -222,6 +222,7 @@ class KafkaExecutionContextAdapter:
             self._read_batch()
             contexts = self._dedupe(self._commit_batch())
             self.last_discovery_stats["returned"] = len(contexts)
+            self._record_final_offsets()
             return contexts
         except BaseException:
             self.discovery_incomplete = True
@@ -305,13 +306,22 @@ class KafkaExecutionContextAdapter:
         self._refresh_offsets()
         return deliveries
 
-    def _refresh_offsets(self) -> None:
+    def _record_final_offsets(self) -> None:
+        """Publish each owned partition's offsets from the broker before discovery closes the consumer.
+
+        The consumer's metrics keep these last values after it closes, so a short run's final export carries the
+        lag that the batch left. A failure leaves the gauges without lag, as before.
+        """
+        self._next_offset_refresh = 0.0
+        self._refresh_offsets(cached=False)
+
+    def _refresh_offsets(self, cached: bool = True) -> None:
         """Publish fetch positions, cached high watermarks, and group offsets for the lag gauges.
 
         Positions and watermarks use client-side state, so they do not wait for
-        a broker. The group's committed offset is read from the broker once per
-        assignment. A refresh failure leaves the previous values, retries at
-        the next refresh, and does not stop polling.
+        a broker, unless ``cached`` is false. The group's committed offset is
+        read from the broker once per assignment. A refresh failure leaves the
+        previous values, retries at the next refresh, and does not stop polling.
         """
         now = time.monotonic()
         if now < self._next_offset_refresh:
@@ -322,7 +332,7 @@ class KafkaExecutionContextAdapter:
             if not assigned:
                 return
             for position in self._consumer.position(assigned):
-                _, high = self._consumer.get_watermark_offsets(position, cached=True)
+                _, high = self._watermarks(position, cached)
                 self._metrics.positions(
                     (position.topic, position.partition),
                     position=_known_offset(position.offset) if position.error is None else None,
@@ -338,6 +348,12 @@ class KafkaExecutionContextAdapter:
                         )
         except self._consumer_errors as exc:
             logger.warning(f"kafka ECA: consumer lag refresh failed: {exc}")
+
+    def _watermarks(self, position: Any, cached: bool) -> tuple[int, int]:
+        """The client's cached watermarks, or the broker's within the committed-offset lookup's bound."""
+        if cached:
+            return self._consumer.get_watermark_offsets(position, cached=True)
+        return self._consumer.get_watermark_offsets(position, timeout=_COMMITTED_LOOKUP_TIMEOUT_SECONDS, cached=False)
 
     def ack(self, delivery: object) -> None:
         """Commit only the acknowledged prefix, even across many polls.

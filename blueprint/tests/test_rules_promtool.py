@@ -911,3 +911,22 @@ def test_one_isolated_drop_alerts_and_resolves_an_hour_later(tmp_path, rules):
         {"eval_time": "63m", "alertname": "AttributionReportingDropped", "exp_alerts": []},
     ]
     _run(tmp_path, rules, [dropped, _fresh_events()], tests)
+
+
+def test_one_isolated_kafka_error_alerts_and_resolves_after_the_window(tmp_path, rules):
+    """A short run that fails once pushes one sample of the last error's time; that alone raises the ticket."""
+    labels = {"installation": "example-events", "consumer_group": "attribution-events", "topic": "jobs"}
+    error = _series("attribution_kafka_consumer_last_error_timestamp_seconds", labels, "_x4 300 _x100")
+    alert = {
+        "exp_labels": {"severity": "ticket", "owner": "example-team", **labels},
+        "exp_annotations": {
+            "summary": "Consumer group attribution-events saw a poll or commit error on jobs 20m 0s ago.",
+            "runbook_url": f"{RUNBOOKS}/kafka-errors.md",
+            "dedup_key": "attribution:example-events:attribution-events:jobs:kafka-errors",
+        },
+    }
+    tests = [
+        {"eval_time": "25m", "alertname": "AttributionKafkaErrors", "exp_alerts": [alert]},
+        {"eval_time": "40m", "alertname": "AttributionKafkaErrors", "exp_alerts": []},
+    ]
+    _run(tmp_path, rules, [error, _fresh_events()], tests)

@@ -25,7 +25,7 @@ What the alert does not mean:
 | Parameter | Value |
 | --- | --- |
 | Source | Prometheus |
-| Expression | `sum by (installation, consumer_group, topic) (increase({__name__=~"attribution_kafka_consumer_(errors\|commit_errors)_total", installation="<installation>", consumer_group="<group>"}[<window>])) > 0`: poll and commit errors together. |
+| Expression | `time() - max by (installation, consumer_group, topic) (last_over_time(attribution_kafka_consumer_last_error_timestamp_seconds{installation="<installation>", consumer_group="<group>"}[<window>])) < <window>`: the time of the last poll or commit error, so one error of a short run is enough. |
 | Window | The tier's window: with the default tiers, 30 minutes (`M5`, `M4`), 1 hour (`M3`), 3 hours (`M2`, `M1`), 3 days (`M0`). |
 | Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
 | Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
@@ -35,11 +35,12 @@ What the alert does not mean:
 
 ## Steps
 
-1. Read each error counter by its type. For a poll error, `error_type` is the
+1. Read when the last error happened, then each error counter by its type. For a poll error, `error_type` is the
    Kafka error name, such as `_TRANSPORT`; for a commit error, it is the
    exception class name:
 
    ```promql
+   time() - attribution_kafka_consumer_last_error_timestamp_seconds{installation="<installation>", consumer_group="<group>"}
    sum by (topic, error_type) (increase(attribution_kafka_consumer_errors_total{installation="<installation>", consumer_group="<group>"}[1h]))
    sum by (topic, partition, error_type) (increase(attribution_kafka_consumer_commit_errors_total{installation="<installation>", consumer_group="<group>"}[1h]))
    ```
@@ -66,8 +67,9 @@ What the alert does not mean:
 
 ## Confirm recovery
 
-Both counters stop increasing. The alert resolves when the last error leaves
-the tier's window.
+Both counters stop increasing and
+`attribution_kafka_consumer_last_error_timestamp_seconds` stops advancing. The
+alert resolves when the last error is older than the tier's window.
 
 ## Maintenance and retired installations
 

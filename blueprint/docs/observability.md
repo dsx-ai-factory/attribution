@@ -174,7 +174,10 @@ The Kafka alerts select an installation's series by its installation and its
 consumer group, so two installations may use the same consumer group name.
 The Kafka consumer metrics carry the `installation` label only when
 `[reporting] installation_id` is set, so an installation with a `kafka` entry
-must have reporting on.
+must have reporting on. A pass reads its Kafka batch, records each partition's
+offsets and closes the consumer; the lag it leaves stays reported until the
+process exits, so the pass's final export carries it. A single poll or commit
+error raises `AttributionKafkaErrors`, which reads the time of the last error.
 
 | Tier | Window | Interval | Failing checks before an alert |
 | --- | --- | --- | --- |
@@ -564,6 +567,7 @@ Records: `pass_finished`.
 | `attribution.kafka.consumer.commits` | counter | `{commit}` | `topic`, `partition`, `consumer_group`, `installation` | blueprint | existing | Partition offset commits the broker confirmed. |
 | `attribution.kafka.consumer.commit.errors` | counter | `{commit}` | `topic`, `partition`, `consumer_group`, `installation`, `error.type` | blueprint | existing | Partition offset commits that failed. |
 | `attribution.kafka.consumer.errors` | counter | `{error}` | `topic`, `consumer_group`, `installation`, `error.type` | blueprint | existing | Errors returned or raised by consumer polls. |
+| `attribution.kafka.consumer.last_error.timestamp` | gauge | `s` | `topic`, `consumer_group`, `installation` | blueprint | existing | Unix time of the last poll or commit error on a topic; absent until the first error. |
 | `attribution.kafka.consumer.rebalances` | counter | `{partition}` | `topic`, `partition`, `consumer_group`, `installation`, `change` | blueprint | existing | Partitions assigned, revoked, or lost in rebalance callbacks. |
 | `attribution.kafka.consumer.lag` | gauge | `{record}` | `topic`, `partition`, `consumer_group`, `installation` | blueprint | existing | High watermark minus the committed offset for each owned partition. |
 | `attribution.kafka.consumer.position.lag` | gauge | `{record}` | `topic`, `partition`, `consumer_group`, `installation` | blueprint | existing | High watermark minus the consumer's fetch position. |

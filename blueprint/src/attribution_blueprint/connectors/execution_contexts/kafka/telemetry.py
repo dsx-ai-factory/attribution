@@ -5,7 +5,9 @@
 
 The owner thread records counters and publishes offset snapshots. Observable
 gauges run on the metric reader's thread, so they read only those snapshots
-under a lock and never call the native consumer.
+under a lock and never call the native consumer. A closed consumer's last
+partition states stay reported until a consumer with the same labels replaces
+them, so a short run's final export still carries its lag.
 """
 
 import threading
@@ -72,6 +74,36 @@ _rebalances = _meter.create_counter(
     unit="{partition}",
     description="Partitions assigned, revoked, or lost in rebalance callbacks.",
 )
+
+
+class _LastErrors:
+    """When each consumer group last saw a poll or commit error on a topic, kept for the life of the process.
+
+    A counter needs two samples in a window before ``increase()`` sees an error, which a short run that fails once
+    never gives; one sample of this gauge is enough. It reports nothing for a topic until its first error.
+    """
+
+    def __init__(self) -> None:
+        self._at: dict[frozenset[tuple[str, str | int]], tuple[dict[str, str | int], float]] = {}
+        self._lock = threading.Lock()
+        _meter.create_observable_gauge(
+            "attribution.kafka.consumer.last_error.timestamp",
+            callbacks=[self._observe],
+            unit="s",
+            description="Unix time of the last poll or commit error on a topic.",
+        )
+
+    def mark(self, labels: dict[str, str | int]) -> None:
+        """Record an error now for one topic and consumer."""
+        with self._lock:
+            self._at[frozenset(labels.items())] = (labels, time.time())
+
+    def _observe(self, _options: CallbackOptions) -> list[Observation]:
+        with self._lock:
+            return [Observation(at, labels) for labels, at in self._at.values()]
+
+
+_last_error = _LastErrors()
 
 
 @dataclass
@@ -179,10 +211,12 @@ class ConsumerMetrics:
     def commit_failed(self, key: PartitionKey, error_type: str) -> None:
         """Count a failed or uncertain commit."""
         _commit_errors.add(1, {**self._labels(key), "error.type": error_type})
+        _last_error.mark({"topic": key[0], **self._owner})
 
     def consumer_error(self, error_type: str) -> None:
         """Count a poll error that is not a partition end-of-file event."""
         _errors.add(1, {"topic": self._topic, **self._owner, "error.type": error_type})
+        _last_error.mark({"topic": self._topic, **self._owner})
 
     def partitions_changed(self, change: PartitionChange, keys: Iterable[PartitionKey]) -> None:
         """Count ownership changes and start or stop reporting those partitions."""
@@ -204,9 +238,11 @@ class ConsumerMetrics:
                 offsets.high = high
 
     def close(self) -> None:
-        """Stop reporting gauges for this consumer."""
+        """Stop measuring this consumer; its owned partitions keep their last lag, with nothing unacknowledged."""
+        final = [state._replace(unacknowledged=0, oldest_unacknowledged_age=0.0) for state in self.partition_states()]
         with _registry_lock:
             _registry.discard(self)
+            _retained.update((_state_key(state), state) for state in final)
         with self._lock:
             self._offsets.clear()
 
@@ -244,13 +280,21 @@ def _lag(high: int | None, offset: int | None) -> int | None:
 
 _registry: weakref.WeakSet[ConsumerMetrics] = weakref.WeakSet()
 _registry_lock = threading.Lock()
+# The last states of closed consumers by their labels; a live consumer with the same labels takes precedence.
+_retained: dict[frozenset[tuple[str, str | int]], PartitionState] = {}
+
+
+def _state_key(state: PartitionState) -> frozenset[tuple[str, str | int]]:
+    return frozenset(state.labels.items())
 
 
 def _states() -> list[PartitionState]:
-    """Snapshot every live consumer's partitions."""
+    """Snapshot every live consumer's partitions, and the last states of closed ones that no live consumer reports."""
     with _registry_lock:
         consumers = list(_registry)
-    return [state for consumer in consumers for state in consumer.partition_states()]
+        states = dict(_retained)
+    states.update((_state_key(state), state) for consumer in consumers for state in consumer.partition_states())
+    return list(states.values())
 
 
 def _observe_lag(_options: CallbackOptions) -> list[Observation]:

@@ -280,8 +280,8 @@ def test_rebalance_counts_changes_and_reports_only_owned_partitions(reader, stre
     } == {(0, "assigned"): 1, (1, "assigned"): 1, (1, "revoked"): 1, (0, "lost"): 1}
 
 
-def test_commit_failure_counts_error_type_and_closed_adapter_stops_gauges(reader):
-    """Label a failed commit with its exception class, then drop gauges on close.
+def test_commit_failure_counts_error_type_and_closed_adapter_holds_nothing_unacknowledged(reader):
+    """Label a failed commit with its exception class; after close, nothing stays unacknowledged.
 
     Args:
         reader: Metric reader for this process.
@@ -298,7 +298,8 @@ def test_commit_failure_counts_error_type_and_closed_adapter_stops_gauges(reader
     assert failure.value == 1
     assert failure.attributes["error.type"] == "KafkaConsumerError"
     assert points(reader, "commits", group) == []
-    assert points(reader, "unacknowledged", group) == []
+    assert by_partition(reader, "unacknowledged", group) == {0: 0}
+    assert by_partition(reader, "oldest_unacknowledged.age", group) == {0: 0.0}
 
 
 def test_poll_error_counts_error_name_but_not_partition_eof(reader, stream):
@@ -318,6 +319,80 @@ def test_poll_error_counts_error_name_but_not_partition_eof(reader, stream):
     assert {point.attributes["error.type"]: point.value for point in points(reader, "errors", group)} == {
         "_TRANSPORT": 1
     }
+
+
+def test_discovery_reports_the_lag_it_leaves_after_the_consumer_closes(reader):
+    """A bounded discovery that reads part of a topic exports its final lag at the run's end.
+
+    Args:
+        reader: Metric reader for this process.
+    """
+    group = "discovery-lag"
+    events = [{**_events()[0], "id": f"event-{offset}"} for offset in range(3)]
+    adapter, consumer = _make_eca(_structured(events), group_id=group, max_messages=2)
+    adapter.discover()
+    assert consumer.commits == [{0: 2}]
+    assert consumer.closed
+
+    assert by_partition(reader, "lag", group) == {0: 1}
+    assert by_partition(reader, "position.lag", group) == {0: 1}
+    assert by_partition(reader, "unacknowledged", group) == {0: 0}
+
+
+def test_a_new_consumer_replaces_the_last_lag_of_a_closed_one(reader, stream):
+    """The retained lag of a closed consumer gives way to a live consumer with the same labels.
+
+    Args:
+        reader: Metric reader for this process.
+        stream: Adapter factory.
+    """
+    group = "replaced-lag"
+    events = [{**_events()[0], "id": f"event-{offset}"} for offset in range(3)]
+    first, _ = _make_eca(_structured(events), group_id=group, max_messages=2)
+    first.discover()
+    assert by_partition(reader, "lag", group) == {0: 1}
+
+    adapter, consumer = stream(_structured(events[2:], first_offset=2), group_id=group)
+    consumer.group_offsets[0] = 2
+    consumer._highs[0] = 3
+    (delivery,) = adapter.poll(1, 0)
+    adapter.ack(delivery)
+    assert by_partition(reader, "lag", group) == {0: 0}
+    adapter.close()
+    assert by_partition(reader, "lag", group) == {0: 0}
+
+
+def test_one_error_marks_the_time_of_the_last_error_after_close(reader):
+    """A single poll error is enough to read when the topic last failed, also after the consumer closed.
+
+    Args:
+        reader: Metric reader for this process.
+    """
+    group = "last-error"
+    before = time.time()
+    adapter, _ = _make_eca([FakeMessage(None, 0, error=FakeError("UNKNOWN_TOPIC_OR_PART"))], group_id=group)
+    with pytest.raises(KafkaConsumerError, match="UNKNOWN_TOPIC_OR_PART"):
+        adapter.discover()
+
+    (point,) = points(reader, "last_error.timestamp", group)
+    assert point.attributes == {"topic": TOPIC, "consumer_group": group}
+    assert before <= point.value <= time.time()
+
+
+def test_a_commit_error_marks_the_time_of_the_last_error(reader):
+    """Commit errors, like poll errors, mark the topic's last error.
+
+    Args:
+        reader: Metric reader for this process.
+    """
+    group = "last-commit-error"
+    adapter, _ = _make_eca(_structured(_events()[:1]), commit_raises=True, group_id=group, installation="site-a")
+    (delivery,) = adapter.poll(1, 0)
+    with pytest.raises(KafkaConsumerError):
+        adapter.ack(delivery)
+
+    (point,) = points(reader, "last_error.timestamp", group)
+    assert point.attributes == {"topic": TOPIC, "consumer_group": group, "installation": "site-a"}
 
 
 def test_offset_refresh_reads_cached_watermarks_at_most_once_per_interval(stream, clock, mocker):

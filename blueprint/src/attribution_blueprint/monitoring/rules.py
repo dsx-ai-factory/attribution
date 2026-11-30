@@ -81,13 +81,17 @@ class RuleRenderer:
             ("installation", "consumer_group", "topic"),
             static=static,
         )
+        # A short run that fails once pushes one sample, which increase() cannot see; the time of its last error can
+        # be read from that one sample.
+        window = tier.window_seconds
         yield self._alert(
             "AttributionKafkaErrors",
-            'sum by (installation, consumer_group, topic) (increase({__name__=~"attribution_kafka_consumer_(errors|commit_errors)_total",'
-            f" {group}}}[{tier.window_seconds}s])) > 0 {quiet}",
+            "time() - max by (installation, consumer_group, topic) (last_over_time("
+            f"attribution_kafka_consumer_last_error_timestamp_seconds{{{group}}}[{window}s])) < {window} {quiet}",
             tier,
             _TICKET,
-            "Consumer group {{ $labels.consumer_group }} saw poll or commit errors on {{ $labels.topic }}.",
+            "Consumer group {{ $labels.consumer_group }} saw a poll or commit error on {{ $labels.topic }}"
+            " {{ $value | humanizeDuration }} ago.",
             "kafka-errors",
             ("installation", "consumer_group", "topic"),
             static=static,
