@@ -138,6 +138,26 @@ NCCL_HOST_PID_TID_REGEX = re.compile(
 # Megatron rank errors name the emitting node: "RuntimeError: Rank N, node HOST, device D[, ...]:".
 # Match only through the device number so trailing fields such as ", iteration N" still match.
 MEGATRON_RANK_ERROR_REGEX = re.compile(r"RuntimeError: Rank \d+, node (?P<node>[A-Za-z0-9._-]+), device \d+")
+# Ray forwards a worker's output to the driver behind "(Name pid=N, ip=ADDR)", possibly colored.
+# Prefixes nest, as in "(A pid=1, ip=X) (B pid=2) (raylet, ip=Y)", and the last ip= wrote the line.
+# The lookahead and the possessive body keep rejecting an unclosed "(" linear in the line length.
+RAY_PREFIX_REGEX = re.compile(r"(?:\s*(?:\x1b\[[\d;]*m)*\((?=[^()]*\b(?:pid|ip)=)[^()]*+\)(?:\x1b\[[\d;]*m)*)+")
+RAY_PREFIX_IP_REGEX = re.compile(r"\bip=(?P<ip>[^,)\s]+)")
+
+
+def ray_prefix_ip(line: str) -> Optional[str]:
+    """Return the address of the process that wrote a Ray-forwarded line, or None.
+
+    Args:
+        line: One application-log line.
+
+    Returns:
+        The last ``ip=`` in the line's leading Ray prefixes, or None if it has none.
+    """
+    if (prefix := RAY_PREFIX_REGEX.match(line)) is None:
+        return None
+    ips = RAY_PREFIX_IP_REGEX.findall(prefix.group())
+    return ips[-1] if ips else None
 
 
 def _leading_explicit_applog_rank(line: str) -> Optional[int]:
