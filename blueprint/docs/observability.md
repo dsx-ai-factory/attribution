@@ -187,7 +187,11 @@ The Kafka consumer metrics carry the `installation` label only when
 `[reporting] installation_id` is set, so an installation with a `kafka` entry
 must have reporting on. A pass reads its Kafka batch, records each partition's
 offsets and closes the consumer; the lag it leaves stays reported until the
-process exits, so the pass's final export carries it. A single poll or commit
+process exits, so the pass's final export carries it. When the installation's
+checks are scheduled, `AttributionKafkaLagHigh` reads the latest lag of each
+partition within the longest deadline of those checks, so the lag that each
+pass leaves keeps counting between passes. When a check runs continuously, the
+alert reads only fresh samples. A single poll or commit
 error raises `AttributionKafkaErrors`, which reads the time of the last error.
 
 | Tier | Window | Interval | Failing checks before an alert |

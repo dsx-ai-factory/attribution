@@ -24,21 +24,25 @@ What the alert does not mean:
   the consumer reads them cannot be replayed.
 - A consumer that reads quickly can still have high lag if acknowledgements
   are slow; compare with [kafka-unacknowledged-old](kafka-unacknowledged-old.md).
-- Only long-lived consumers report lag. A `discover()` run reads to the end of
-  its partitions and closes, so it never raises this alert.
+- A scheduled pass reports the lag that its batch leaves once, when it exits.
+  When the installation's checks are scheduled, the rule keeps the latest lag
+  of each partition for the longest deadline of those checks, so a backlog
+  that each pass leaves raises the alert. A pass that stops reporting stops
+  holding the alert after that deadline, and
+  [not-reporting](not-reporting.md) takes over.
 
 ## Parameters
 
 | Parameter | Value |
 | --- | --- |
 | Source | Prometheus |
-| Expression | `sum by (installation, consumer_group, topic) (attribution_kafka_consumer_lag{installation="<installation>", consumer_group="<group>"}) > <max_lag>` |
-| Window | None. The rule reads the current gauges. |
+| Expression | `sum by (installation, consumer_group, topic) (attribution_kafka_consumer_lag{installation="<installation>", consumer_group="<group>"}) > <max_lag>`. With scheduled checks only, each partition's lag is `max by (installation, consumer_group, topic, partition) (last_over_time(attribution_kafka_consumer_lag{...}[<deadline>]))`. |
+| Window | None when a check runs continuously: the rule reads the current gauges. With scheduled checks only, the longest `deadline` of those checks. |
 | Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
 | Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
 | Labels | `severity="page"`, `installation`, `owner`, `consumer_group`, `topic`. |
 | Deduplication key | `attribution:<consumer_group>:<topic>:kafka-lag-high` |
-| Expectation fields | `kafka.consumer_group`, `kafka.max_lag` (default 10,000 records), `tier`, `maintenance`, `retired`. |
+| Expectation fields | `kafka.consumer_group`, `kafka.max_lag` (default 10,000 records), `checks[].schedule`, `checks[].deadline`, `tier`, `maintenance`, `retired`. |
 
 ## Steps
 
@@ -91,7 +95,8 @@ What the alert does not mean:
 ## Confirm recovery
 
 `sum by (installation, consumer_group, topic) (attribution_kafka_consumer_lag{installation="<installation>", consumer_group="<group>"})`
-falls below `max_lag`. The alert resolves at the next evaluation.
+falls below `max_lag`. The alert resolves at the next evaluation. With
+scheduled checks, it resolves after the next pass reports the lower lag.
 
 ## Maintenance and retired installations
 

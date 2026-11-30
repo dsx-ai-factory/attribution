@@ -242,6 +242,63 @@ def test_kafka_lag_of_another_installation_with_the_same_group_name_does_not_ale
     )
 
 
+def _kafka_installation(schedule: str) -> Expectations:
+    check = {"config": "c", "schedule": schedule, "deadline": "2h"}
+    kafka = {"consumer_group": "g", "max_lag": 50000}
+    return Expectations.parse(
+        {"installations": [{"installation": "k", "owner": "o", "tier": "M3", "checks": [check], "kafka": kafka}]}
+    )
+
+
+def _kafka_lag(values: str) -> dict[str, str]:
+    labels = {"installation": "k", "consumer_group": "g", "topic": "jobs", "partition": "0"}
+    return _series("attribution_kafka_consumer_lag", labels, values)
+
+
+def _passes_reporting(minutes: int) -> dict[str, str]:
+    """The check reports every ``minutes`` minutes, so only the lag alert can fire."""
+    return _series(
+        "attribution_pass_last_finished_timestamp_seconds",
+        {"installation": "k", "config": "c", "status": "succeeded"},
+        f"0+60x{minutes}",
+    )
+
+
+def test_an_hourly_pass_that_leaves_a_backlog_pages_although_each_lag_sample_is_its_last(tmp_path):
+    """Each hourly pass exports its final lag once, at exit; the latest sample within the deadline still counts."""
+    rules = _rules_file(tmp_path, _kafka_installation("scheduled"))
+    fired = {
+        "exp_labels": {"severity": "page", "installation": "k", "owner": "o", "consumer_group": "g", "topic": "jobs"},
+        "exp_annotations": {
+            "summary": "80000 records of jobs wait for consumer group g.",
+            "runbook_url": f"{RUNBOOKS}/kafka-lag-high.md",
+            "dedup_key": "attribution:k:g:jobs:kafka-lag-high",
+        },
+    }
+    # One sample an hour: each pass leaves 80,000 records against a limit of 50,000, then a pass clears it.
+    lag = _kafka_lag("80000 _x59 80000 _x59 80000 _x59 10 _x59")
+    tests = [
+        {"eval_time": "30m", "alertname": "AttributionKafkaLagHigh", "exp_alerts": [fired]},
+        {"eval_time": "150m", "alertname": "AttributionKafkaLagHigh", "exp_alerts": [fired]},
+        {"eval_time": "190m", "alertname": "AttributionKafkaLagHigh", "exp_alerts": []},
+    ]
+    _run(tmp_path, rules, [lag, _passes_reporting(400)], tests)
+
+
+def test_the_lag_of_a_scheduled_pass_that_stops_reporting_expires_after_the_deadline(tmp_path):
+    rules = _rules_file(tmp_path, _kafka_installation("scheduled"))
+    lag = _kafka_lag("80000 _x400")
+    tests = [{"eval_time": "125m", "alertname": "AttributionKafkaLagHigh", "exp_alerts": []}]
+    _run(tmp_path, rules, [lag, _passes_reporting(400)], tests)
+
+
+def test_the_lag_of_a_continuous_consumer_is_read_only_while_it_is_fresh(tmp_path):
+    rules = _rules_file(tmp_path, _kafka_installation("continuous"))
+    lag = _kafka_lag("80000 _x400")
+    tests = [{"eval_time": "30m", "alertname": "AttributionKafkaLagHigh", "exp_alerts": []}]
+    _run(tmp_path, rules, [lag, _passes_reporting(400)], tests)
+
+
 def test_promtool_accepts_every_rendered_rule(rules):
     result = subprocess.run([PROMTOOL, "check", "rules", str(rules)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr

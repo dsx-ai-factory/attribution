@@ -60,9 +60,16 @@ class RuleRenderer:
         group = f'installation="{inst.installation}", consumer_group="{kafka.consumer_group}"'
         static = {"installation": inst.installation, "owner": inst.owner}
         quiet = f'unless on() attribution:maintenance{{installation="{inst.installation}"}}'
+        lag = f"attribution_kafka_consumer_lag{{{group}}}"
+        fresh_for = _scheduled_freshness_seconds(inst)
+        if fresh_for is not None:
+            # A scheduled pass exports its final lag once, at exit, and that sample goes stale long before the next
+            # pass; the latest sample of each partition counts until the check's deadline, past which the check
+            # is not reporting and its last lag no longer holds the alert.
+            lag = f"max by (installation, consumer_group, topic, partition) (last_over_time({lag}[{fresh_for}s]))"
         yield self._alert(
             "AttributionKafkaLagHigh",
-            f"sum by (installation, consumer_group, topic) (attribution_kafka_consumer_lag{{{group}}}) > {kafka.max_lag} {quiet}",
+            f"sum by (installation, consumer_group, topic) ({lag}) > {kafka.max_lag} {quiet}",
             tier,
             _PAGE,
             "{{ $value }} records of {{ $labels.topic }} wait for consumer group {{ $labels.consumer_group }}.",
@@ -618,6 +625,18 @@ def _features(inst: Installation) -> Iterator[tuple[str, str]]:
         yield feature, NOT_APPLICABLE if inst.retired else ("configured" if on else NOT_CONFIGURED)
     for component in ("attribution_service", "kubernetes_daemon"):
         yield component, NOT_APPLICABLE if inst.retired or component not in inst.components else "configured"
+
+
+def _scheduled_freshness_seconds(inst: Installation) -> int | None:
+    """How long a scheduled pass's last Kafka lag still counts: the longest deadline of its scheduled checks.
+
+    None when a check runs continuously, whose consumer keeps reporting so only a fresh sample counts, or when no
+    scheduled check has a deadline that bounds it.
+    """
+    if any(check.schedule == "continuous" for check in inst.checks):
+        return None
+    deadlines = [c.deadline_seconds for c in inst.checks if c.schedule == "scheduled" and c.deadline_seconds]
+    return max(deadlines, default=None)
 
 
 def latency_beyond_delay(window: str, match: str = "") -> str:
