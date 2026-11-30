@@ -288,7 +288,8 @@ def build_decision_graph(
     edges: list[DecisionEdge] = []
     node_counter = 0
     extraction_ids: dict[str, list[str]] = {}
-    extraction_ids_by_host: dict[tuple[str, Optional[str]], list[str]] = {}
+    extraction_ids_by_host: dict[tuple[str, str | None], list[str]] = {}
+    node_scoped_sources: set[tuple[str, Source]] = set()
     _seen_extraction_sources: set[ExtractionKey] = set()
 
     def _add_extraction_node_from_evidence(
@@ -337,7 +338,7 @@ def build_decision_graph(
             return extraction_ids.get(symptom, [])
 
         exact_matches = extraction_ids_by_host.get((symptom, hostname), [])
-        if len(exact_matches) > 0:
+        if exact_matches:
             return exact_matches
 
         # A node-scoped decision may be backed only by genuinely job-level
@@ -370,6 +371,7 @@ def build_decision_graph(
             if source_set.is_void():
                 continue
             for source in source_set.all_sources():
+                node_scoped_sources.add((symptom, source))
                 _add_extraction_node(symptom, source, canonical_node)
 
     # Phase 1b: extractions from node_symptoms_base (BaseSymptom sources not
@@ -381,16 +383,18 @@ def build_decision_graph(
                 continue
             sid = base_symptom.symptom_id
             for source in base_source_set.all_sources():
+                node_scoped_sources.add((sid, source))
                 _add_extraction_node(sid, source, canonical_node)
 
-    # Phase 1c: job-level symptoms are not always represented in per-node
-    # provenance (for example raw keywords, SLURM metadata, or app-level
-    # symptoms). Preserve their source path so rule/outcome nodes do not
-    # become orphaned in the decision graph.
+    # Phase 1c: preserve sources that exist only at job level, such as raw
+    # keywords, SLURM metadata, or app-level symptoms. Per-node sources are
+    # already represented above and aggregation must not duplicate them here.
     for symptom, source_set in att_res.symptoms.all_items():
         if source_set.is_void():
             continue
         for source in source_set.all_sources():
+            if (symptom, source) in node_scoped_sources:
+                continue
             _add_extraction_node(symptom, source, None)
 
     # Phase 2: convert recorder events into decision/outcome nodes and
