@@ -147,3 +147,16 @@ def test_node_from_ip_matches_a_job_node_named_by_the_address(dummy_ctx, simple_
     ctx = RuleContext(job_info=simple_job_factory(nodes=["198.51.100.7", "198.51.100.8"]), hostname="198.51.100.7")
     (event,) = proc({"ip": "198.51.100.8"}, "198.51.100.7", _src(dummy_ctx), ctx)
     assert event.payload["node"] == "198.51.100.8"
+
+
+def test_node_from_ip_leaves_guards_on_the_logging_node_and_tolerates_a_missing_address(dummy_ctx, simple_job_factory):
+    proc = compile_leaf(
+        {"type": "bad_node", "symptom": "on {node}", "when": "node == 'gpu-n01'", "node_from_ip": "ip"},
+        rule_name="r",
+    )
+    ctx = RuleContext(job_info=simple_job_factory(nodes=["gpu-n01", "gpu-n02"]), hostname="gpu-n01")
+    with hostname_mapping({"192.0.2.24": "gpu-n02"}):
+        (mapped,) = proc({"ip": "192.0.2.24"}, "gpu-n01", _src(dummy_ctx), ctx)
+        (absent,) = proc({"ip": None}, "gpu-n01", _src(dummy_ctx), ctx)
+    assert mapped.payload == {"node": "gpu-n02", "symptom": "on gpu-n01"}
+    assert absent.payload == {"node": None, "symptom": "on gpu-n01"}
