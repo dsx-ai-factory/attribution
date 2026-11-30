@@ -1280,6 +1280,9 @@ class KaiExecutionContextAdapter:
         self.placement_records_enabled = placement_records_enabled
         self.placement_reader = placement_reader
         self.history_reader = history_reader
+        # Set when a discovery had to rely on retained history because the live API could not be read, so the
+        # pass reports incomplete discovery instead of looking complete.
+        self.discovery_incomplete = False
         self._kubernetes = KubernetesClient(
             kubeconfig=kubeconfig,
             context=context,
@@ -1314,6 +1317,7 @@ class KaiExecutionContextAdapter:
         """Look up PodGroups by `<namespace>/<name>` (or bare `<name>` when the
         adapter is namespace-scoped). Failed lookups use retained history when
         available; otherwise missing PodGroups are skipped and other errors raise."""
+        self.discovery_incomplete = False
         podgroups: list[dict] = []
         retained_evidence: list[_WorkloadEvidence] = []
         for ref in ids:
@@ -1343,7 +1347,10 @@ class KaiExecutionContextAdapter:
                 )
             except KubernetesClientError as error:
                 if histories:
-                    logger.warning(f"live PodGroup lookup failed for {ns}/{name}; using retained history")
+                    # A 404 means the PodGroup was deleted, so its retained history is the complete answer.
+                    if error.status != _HTTP_NOT_FOUND:
+                        logger.warning(f"live PodGroup lookup failed for {ns}/{name}; using retained history")
+                        self.discovery_incomplete = True
                     continue
                 if error.status == _HTTP_NOT_FOUND:
                     continue
@@ -1503,6 +1510,7 @@ class KaiExecutionContextAdapter:
         `nodelist` entries may be CSVs of plain node names; a PodGroup
         survives if any member Pod ran on one of them.
         """
+        self.discovery_incomplete = False
         assert_aware(start, "discover_by_time_range.start")
         assert_aware(end, "discover_by_time_range.end")
         if not self.namespace:
@@ -1530,6 +1538,7 @@ class KaiExecutionContextAdapter:
             if not histories:
                 raise
             logger.warning("live PodGroup list failed; using retained history")
+            self.discovery_incomplete = True
             listing = []
         contexts = self._finalize(
             listing,

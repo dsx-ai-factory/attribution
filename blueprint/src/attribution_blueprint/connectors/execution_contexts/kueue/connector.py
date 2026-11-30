@@ -909,6 +909,9 @@ class KueueExecutionContextAdapter:
             and callable(getattr(placement_reader, "find_histories", None))
             else None
         )
+        # Set when a discovery had to rely on retained history because the live API could not be read, so the
+        # pass reports incomplete discovery instead of looking complete.
+        self.discovery_incomplete = False
         self.event_max_age_seconds = event_max_age_seconds
         self.prometheus_placement_resolver = prometheus_placement_resolver
 
@@ -932,6 +935,7 @@ class KueueExecutionContextAdapter:
         workloads are silently skipped — the Kubernetes API returns 404 for
         unknown names.
         """
+        self.discovery_incomplete = False
         workloads: list[dict] = []
         retained_evidence: list[_AttemptEvidence] = []
         for ref in ids:
@@ -967,7 +971,10 @@ class KueueExecutionContextAdapter:
                 )
             except KubernetesClientError as error:
                 if histories:
-                    logger.warning(f"live Workload lookup failed for {ns}/{name}; using retained history")
+                    # A 404 means the Workload was deleted, so its retained history is the complete answer.
+                    if error.status != 404:
+                        logger.warning(f"live Workload lookup failed for {ns}/{name}; using retained history")
+                        self.discovery_incomplete = True
                     continue
                 if error.status == 404:
                     continue
@@ -1064,6 +1071,7 @@ class KueueExecutionContextAdapter:
         `start`/`end` must be tz-aware to compare against parsed condition
         times.
         """
+        self.discovery_incomplete = False
         assert_aware(start, "discover_by_time_range.start")
         assert_aware(end, "discover_by_time_range.end")
         histories = []
@@ -1091,6 +1099,7 @@ class KueueExecutionContextAdapter:
             if not histories:
                 raise
             logger.warning("live Workload list failed; using retained history")
+            self.discovery_incomplete = True
             listing = []
         # parse only the timestamps each workload object
         # already carries (conditions + creationTimestamp).

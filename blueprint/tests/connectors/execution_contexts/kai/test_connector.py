@@ -2613,3 +2613,78 @@ def test_scheduled_non_job_owner_podgroup_emits_live_context(mocker):
     assert ctx["owner_state"] == "Succeeded"
     assert ctx["nodes"] == ["node001"]
     assert ctx["end_time"] == datetime(2026, 5, 1, 13, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("by_ids", [False, True])
+def test_falling_back_to_retained_history_marks_discovery_incomplete(mocker, by_ids):
+    fake = _wire_kubectl(mocker, podgroups=[], pods=[])
+    fake.failures["PodGroup"] = KubernetesClientError("connection timed out")
+    history_reader = mocker.Mock()
+    history_reader.find_histories.return_value = [{"snapshots": [], "coverage": {}}]
+    adapter = KaiExecutionContextAdapter(namespace="team-alpha", history_reader=history_reader)
+
+    if by_ids:
+        adapter.discover_by_ids(["team-alpha/pg-a"])
+    else:
+        adapter.discover_by_time_range(START, END)
+
+    assert adapter.discovery_incomplete is True
+
+
+def test_a_complete_discovery_clears_the_incomplete_flag(mocker):
+    _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[])
+    adapter = KaiExecutionContextAdapter(namespace="team-alpha")
+    adapter.discovery_incomplete = True
+
+    adapter.discover_by_time_range(START, END)
+
+    assert adapter.discovery_incomplete is False
+
+
+def test_deleted_podgroup_found_in_retained_history_is_a_complete_discovery(mocker):
+    started = "2026-05-01T12:00:00Z"
+    podgroup = _podgroup()
+    podgroup["metadata"]["annotations"]["kai.scheduler/last-start-timestamp"] = started
+    owner = _job("pg-a-job", "uid-job-uid-pg-a", failed_at="2026-05-01T13:00:00Z")
+    pod = _pod("retained-pod", node="node-a", controller=("Job", "uid-job-uid-pg-a"))
+    pod["status"]["startTime"] = "2026-05-01T12:01:00Z"
+    # The PodGroup is gone from the live API, so its lookup returns 404.
+    _wire_kubectl(mocker, podgroups=[], pods=[])
+    history_reader = mocker.Mock()
+    history_reader.find_histories.return_value = [
+        {
+            "snapshots": snapshots_from_live_resources(
+                podgroup, [pod], [owner], owner, now=datetime(2026, 5, 1, 13, tzinfo=timezone.utc)
+            ),
+            "coverage": {},
+        }
+    ]
+    adapter = KaiExecutionContextAdapter(namespace="team-alpha", history_reader=history_reader)
+
+    contexts = adapter.discover_by_ids(["team-alpha/pg-a"])
+
+    assert [context["state"] for context in contexts] == ["FAILED"]
+    assert adapter.discovery_incomplete is False
+
+
+@pytest.mark.parametrize("status", [None, 410, 500, 503])
+def test_failed_podgroup_lookup_with_retained_history_stays_incomplete(mocker, status):
+    fake = _wire_kubectl(mocker, podgroups=[], pods=[])
+    fake.failures["PodGroup"] = KubernetesClientError("PodGroup lookup failed", status=status)
+    history_reader = mocker.Mock()
+    history_reader.find_histories.return_value = [{"snapshots": [], "coverage": {}}]
+    adapter = KaiExecutionContextAdapter(namespace="team-alpha", history_reader=history_reader)
+
+    adapter.discover_by_ids(["team-alpha/pg-a"])
+
+    assert adapter.discovery_incomplete is True
+
+
+def test_unknown_podgroup_without_retained_history_is_skipped(mocker):
+    _wire_kubectl(mocker, podgroups=[], pods=[])
+    history_reader = mocker.Mock()
+    history_reader.find_histories.return_value = []
+    adapter = KaiExecutionContextAdapter(namespace="team-alpha", history_reader=history_reader)
+
+    assert adapter.discover_by_ids(["team-alpha/no-such-podgroup"]) == []
+    assert adapter.discovery_incomplete is False
