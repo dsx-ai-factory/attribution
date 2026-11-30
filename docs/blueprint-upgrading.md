@@ -89,4 +89,7 @@ back to retained history from the Kubernetes daemon, the adapter now sets
 what it found, then ends as `failed` with reason `discovery_incomplete`, the
 command exits with code 1, and the discovery watermark does not advance.
 Retained history can miss workloads that were never recorded, so such a pass
-is not complete. A later pass that reads the live API clears the flag.
+is not complete. A later pass that reads the live API clears the flag. A
+lookup by ID that returns 404 because the Workload or PodGroup was deleted is
+not a failure: when retained history has that object, the pass uses it and
+stays complete.

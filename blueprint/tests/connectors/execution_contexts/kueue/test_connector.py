@@ -2472,3 +2472,50 @@ def test_a_complete_kueue_discovery_clears_the_incomplete_flag(mocker):
     adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
 
     assert adapter.discovery_incomplete is False
+
+
+def test_deleted_workload_found_in_retained_history_is_a_complete_discovery(mocker):
+    _wire_failing_kind(
+        mocker,
+        failing_kinds={"workload"},
+        error=KubernetesClientError("workloads 'job-train-mnist-abc12' not found", status=404),
+    )
+    reader = mocker.Mock()
+    reader.find_histories.return_value = [{"snapshots": [], "coverage": {}}]
+    adapter = KueueExecutionContextAdapter(
+        namespace="team-alpha", placement_records_enabled=True, placement_reader=reader
+    )
+
+    adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+
+    assert adapter.discovery_incomplete is False
+
+
+@pytest.mark.parametrize("status", [None, 410, 500, 503])
+def test_failed_workload_lookup_with_retained_history_stays_incomplete(mocker, status):
+    _wire_failing_kind(
+        mocker,
+        failing_kinds={"workload"},
+        error=KubernetesClientError("workload lookup failed", status=status),
+    )
+    reader = mocker.Mock()
+    reader.find_histories.return_value = [{"snapshots": [], "coverage": {}}]
+    adapter = KueueExecutionContextAdapter(
+        namespace="team-alpha", placement_records_enabled=True, placement_reader=reader
+    )
+
+    adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+
+    assert adapter.discovery_incomplete is True
+
+
+def test_unknown_workload_without_retained_history_is_skipped(mocker):
+    _wire_kubectl(mocker)
+    reader = mocker.Mock()
+    reader.find_histories.return_value = []
+    adapter = KueueExecutionContextAdapter(
+        namespace="team-alpha", placement_records_enabled=True, placement_reader=reader
+    )
+
+    assert adapter.discover_by_ids(["team-alpha/no-such-workload"]) == []
+    assert adapter.discovery_incomplete is False

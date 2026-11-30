@@ -1347,8 +1347,10 @@ class KaiExecutionContextAdapter:
                 )
             except KubernetesClientError as error:
                 if histories:
-                    logger.warning(f"live PodGroup lookup failed for {ns}/{name}; using retained history")
-                    self.discovery_incomplete = True
+                    # A 404 means the PodGroup was deleted, so its retained history is the complete answer.
+                    if error.status != _HTTP_NOT_FOUND:
+                        logger.warning(f"live PodGroup lookup failed for {ns}/{name}; using retained history")
+                        self.discovery_incomplete = True
                     continue
                 if error.status == _HTTP_NOT_FOUND:
                     continue

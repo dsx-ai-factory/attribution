@@ -971,8 +971,10 @@ class KueueExecutionContextAdapter:
                 )
             except KubernetesClientError as error:
                 if histories:
-                    logger.warning(f"live Workload lookup failed for {ns}/{name}; using retained history")
-                    self.discovery_incomplete = True
+                    # A 404 means the Workload was deleted, so its retained history is the complete answer.
+                    if error.status != 404:
+                        logger.warning(f"live Workload lookup failed for {ns}/{name}; using retained history")
+                        self.discovery_incomplete = True
                     continue
                 if error.status == 404:
                     continue
