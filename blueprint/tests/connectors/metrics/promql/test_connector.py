@@ -468,8 +468,19 @@ def test_a_template_missing_its_argument_makes_the_collection_partial(mocker):
     assert len(error.value.observations) == 1
 
 
-@pytest.mark.parametrize("body", [[], {"status": "success", "data": []}, {"data": {"result": []}}])
-def test_a_response_that_is_not_a_promql_envelope_keeps_the_other_samples(mocker, body):
+@pytest.mark.parametrize(
+    "body",
+    [
+        [1],
+        "not an envelope",
+        {"data": {"result": []}},
+        {"status": "success", "data": [1]},
+        {"status": "success", "data": {"resultType": "matrix"}},
+        {"status": "success", "data": {"resultType": "matrix", "result": {"x": 1}}},
+    ],
+    ids=["array", "string", "no-status", "data-array", "no-result", "result-object"],
+)
+def test_a_malformed_response_fails_its_query_and_keeps_the_other_samples(mocker, body):
     good = mocker.Mock(raise_for_status=mocker.Mock())
     good.json.return_value = {
         "status": "success",
@@ -485,8 +496,20 @@ def test_a_response_that_is_not_a_promql_envelope_keeps_the_other_samples(mocker
         source=Source.NODE_METRICS,
         templates={Source.NODE_METRICS: {"a": "{name}", "b": "{name}"}},
     )
-    try:
-        observations = conn.collect(_ctx(nodes=("n1",)))
-    except PartialCollectionError as error:
-        observations = error.observations
-    assert len(observations) == 1
+    with pytest.raises(PartialCollectionError, match="query 'b'") as error:
+        conn.collect(_ctx(nodes=("n1",)))
+    assert len(error.value.observations) == 1
+
+
+def test_a_success_with_an_empty_result_is_complete(mocker):
+    empty = mocker.Mock(raise_for_status=mocker.Mock())
+    empty.json.return_value = {"status": "success", "data": {"resultType": "matrix", "result": []}}
+    mocker.patch("requests.Session.post", side_effect=[empty])
+    conn = PromQLMetricsConnector(
+        endpoint="https://prom.example",
+        auth=TokenAuth("tok"),
+        cluster="c",
+        source=Source.NODE_METRICS,
+        templates={Source.NODE_METRICS: {"a": "{name}"}},
+    )
+    assert conn.collect(_ctx(nodes=("n1",))) == []

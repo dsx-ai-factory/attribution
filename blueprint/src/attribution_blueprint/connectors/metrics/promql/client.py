@@ -112,13 +112,13 @@ class PrometheusClient:
             )
             return []
         data = payload.get("data")
-        if not isinstance(data, dict):
-            data = {}
-        result = data.get("result")
-        if result is None:
-            return []
+        result = data.get("result") if isinstance(data, dict) else None
         if not isinstance(result, list):
-            logger.warning(f"promql query {name!r} returned a non-list result")
+            # A success without a result list is malformed: the query's evidence is missing, not empty.
+            if raise_on_status:
+                raise PromQLStatusError(f"promql query {name!r} returned success without a result list")
+            if result is not None or not isinstance(data, dict):
+                logger.warning(f"promql query {name!r} returned a non-list result")
             return []
         # Scalar and string results are a single [timestamp, value] pair, not series.
         if data.get("resultType") in ("vector", "matrix"):
