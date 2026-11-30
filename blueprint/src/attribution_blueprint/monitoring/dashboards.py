@@ -17,7 +17,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from attribution_blueprint.monitoring.rules import LOOKBACK, coverage, latency_beyond_delay
+from attribution_blueprint.monitoring.rules import LOOKBACK, coverage, latency_beyond_delay, unfinished_executions
 
 _RECORD_STREAM = '{service_name="attribution-records"} | json'
 RECORDS = f'{_RECORD_STREAM} | installation_id=~"$installation"'
@@ -714,6 +714,17 @@ def _installation() -> Dashboard:
                 width=24,
                 description="When each state held and each alert fired. The markers above the panels show"
                 " version and configuration changes, failed passes, alert starts and the start of recovery.",
+            ),
+            Panel(
+                "Unfinished executions started in the last day",
+                "table",
+                [(unfinished_executions(_ONE_RECORDS, "1d"), "")],
+                loki=True,
+                width=24,
+                instant=True,
+                description="Execution attempts with a context_started record and no context_finished record in the"
+                " last day: running now, or left unfinished by a pass that was killed or whose records were lost."
+                " A retry is its own attempt.",
             ),
             Panel(
                 "Pending executions and time since the last finished one",

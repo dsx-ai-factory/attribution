@@ -704,18 +704,31 @@ def coverage(records: str, window: str) -> str:
     not 100%.
     """
 
-    def attempts(selector: str) -> str:
-        return (
-            "count by (installation_id, config, execution_context_id, execution_attempt_id)"
-            f" (count_over_time({selector} [{window}]))"
-        )
-
     def per_config(executions: str) -> str:
         return f"count by (installation_id, config) ({executions})"
 
-    started = attempts(f'{records} | kind="context_started"')
-    attributed = attempts(f'{records} | kind="context_finished" | status="attributed"')
+    started = _attempts(f'{records} | kind="context_started"', window)
+    attributed = _attempts(f'{records} | kind="context_finished" | status="attributed"', window)
     return f"({per_config(f'{attributed} and {started}')} or {per_config(started)} * 0) / {per_config(started)}"
+
+
+def unfinished_executions(records: str, window: str) -> str:
+    """LogQL: each execution attempt started in ``window`` that has no ``context_finished`` record in it yet.
+
+    One series per attempt, by installation and config: an attempt still running, or one whose pass was killed or
+    lost its records. A retry is its own attempt, so it stays listed after the attempt before it finished.
+    """
+    started = _attempts(f'{records} | kind="context_started"', window)
+    finished = _attempts(f'{records} | kind="context_finished"', window)
+    return f"({started} unless {finished})"
+
+
+def _attempts(selector: str, window: str) -> str:
+    """LogQL: one series for each execution attempt with a record in ``window``, however many it has."""
+    return (
+        "count by (installation_id, config, execution_context_id, execution_attempt_id)"
+        f" (count_over_time({selector} [{window}]))"
+    )
 
 
 # The stall clock: the later of the last finished execution and the start of the running pass. Until a pass finishes

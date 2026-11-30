@@ -20,7 +20,7 @@ from collections.abc import Iterator, Mapping
 import pytest
 
 from attribution_blueprint.monitoring import Expectations, RuleRenderer
-from attribution_blueprint.monitoring.rules import DEFAULT_RECORDS_SELECTOR
+from attribution_blueprint.monitoring.rules import DEFAULT_RECORDS_SELECTOR, unfinished_executions
 
 LOKI = os.environ.get("LOKI") or shutil.which("loki")
 pytestmark = pytest.mark.skipif(LOKI is None, reason="Loki is not available")
@@ -202,3 +202,31 @@ def test_a_ticket_check_raises_its_record_alerts_as_tickets_and_a_paging_check_s
 
     assert routed_to("quiet", "test", 120) == ["ticket"]
     assert routed_to("loud", None, 60) == ["page", "ticket"]
+
+
+def test_unfinished_executions_are_those_started_without_a_finished_record(loki):
+    """Each attempt counts on its own, so a retry that has not finished stays listed after the earlier one finished."""
+    inst = "unfinished-list"
+    started = _record(inst, "context_started", "running", config="c")
+    retry = {"execution": {"context_id": "retried", "attempt_id": "2"}}
+    loki.push(
+        [
+            (1800, {**started, **_execution("done")}),
+            (1700, {**_record(inst, "context_finished", "attributed", config="c"), **_execution("done")}),
+            (1800, {**started, **_execution("retried")}),
+            (1700, {**_record(inst, "context_finished", "failed", config="c"), **_execution("retried")}),
+            (1600, {**started, **retry}),
+            (1500, {**started, **_execution("hung")}),
+        ]
+    )
+    records = f'{DEFAULT_RECORDS_SELECTOR} | json | installation_id="{inst}"'
+
+    def listed(window: str) -> list[tuple[str, str, str]]:
+        return sorted(
+            (labels["config"], labels["execution_context_id"], labels["execution_attempt_id"])
+            for labels, _value in loki.query(unfinished_executions(records, window))
+        )
+
+    assert listed("1d") == [("c", "hung", "1"), ("c", "retried", "2")]
+    # An execution started before the window is no longer listed.
+    assert listed("1550s") == [("c", "hung", "1")]

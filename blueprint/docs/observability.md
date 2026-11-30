@@ -42,6 +42,25 @@ A run stopped with `SIGTERM` ends its pass as `failed` with reason
 record without a `pass_finished` record shows it as unfinished, and its
 `attribution.pass.last_finished.timestamp` stops advancing.
 
+The executions it left unfinished show the same way: each execution attempt
+with a `context_started` record and no `context_finished` record. The
+Installation dashboard lists those started in the last day, by installation
+and configuration, with this query (here for one installation):
+
+```logql
+(count by (installation_id, config, execution_context_id, execution_attempt_id)
+  (count_over_time({service_name="attribution-records"} | json | installation_id="<installation>"
+    | kind="context_started" [1d]))
+ unless count by (installation_id, config, execution_context_id, execution_attempt_id)
+  (count_over_time({service_name="attribution-records"} | json | installation_id="<installation>"
+    | kind="context_finished" [1d])))
+```
+
+An attempt that still runs is listed too, until it finishes. A retry is its
+own attempt, so it stays listed after the attempt before it finished. An
+attempt that started before the window is not listed, even if it never
+finished.
+
 ## Traces
 
 Traces are optional. Set `ATTRIBUTION_TRACES_OTLP_ENDPOINT` to the base URL of
@@ -333,7 +352,7 @@ rendered expectation series.
 | Dashboard | Shows |
 | --- | --- |
 | Overview | Firing alerts, time since each check reported, reporting state, progress state, the monitoring path, scrapeable components, Service readiness per installation or shared Service, the Service probe from each installation, running versions, configured features, checks whose alerts reach no one, the oldest job waiting in a running pass, executions attributed (each counted once), time since the last finished execution, delay from job end to result and beyond the evidence delay, output failures. |
-| Installation details and timeline | One installation: firing alerts, reporting and progress state, the running pass and its stage, a timeline of states and alerts, pending work, discovery lag and its trend, executions by outcome, work in each stage, evidence failures, deliveries, the last successful delivery per output, versions and recent pass outcomes. Markers on the time axis show version and configuration changes, failed passes, alert starts and the start of recovery. |
+| Installation details and timeline | One installation: firing alerts, reporting and progress state, the running pass and its stage, unfinished executions started in the last day, a timeline of states and alerts, pending work, discovery lag and its trend, executions by outcome, work in each stage, evidence failures, deliveries, the last successful delivery per output, versions and recent pass outcomes. Markers on the time axis show version and configuration changes, failed passes, alert starts and the start of recovery. |
 | Processing and evidence | Pass outcomes and durations, executions by outcome, running passes and their stage, pending work, time per stage, discovery lag and estimated drain time, evidence by source and result, connector errors and truncated queries. |
 | Delivery | Deliveries by destination and result, time since each output last accepted a result, read-back results, close failures, write time per output, delay from job end to result. |
 | Versions and configuration | Running and target versions, Attribution Service restarts in the last hour, configuration fingerprints. |
