@@ -717,7 +717,11 @@ pass reports as when the same configuration runs in several places. The line
 also says when reporting is off.
 
 Records carry the configuration file name without `.toml`, the installed
-Blueprint version, and the window or job IDs that the pass was given. They
+Blueprint version, and the window or job IDs that the pass was given. The
+configuration name follows the same label rules as `path`. When it does not,
+such as for `nightly run.toml`, records and metrics leave `config` out, and
+Blueprint logs a warning that names the file at the start of the pass. Rename
+the file to keep the passes of each configuration apart. They
 carry the time zone that the launcher set in `TZ`, when it is an IANA time zone
 name such as `America/Los_Angeles`.
 

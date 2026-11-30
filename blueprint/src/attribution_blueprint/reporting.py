@@ -229,9 +229,22 @@ def log_identity(settings: ReportingSettings | None, scope: PassScope, sources: 
         _described(key, None if settings is None else getattr(settings, key), sources.get(key, SettingSource.DEFAULT))
         for key in IDENTITY_SETTINGS
     ]
-    parts.append(_described("config", scope.config, "file name" if scope.config else "no configuration file"))
+    parts.append(_config_described(scope.config))
     state = "on" if settings is not None else "off"
     logger.info(f"operational reporting {state}, identity: {', '.join(parts)}")
+    if scope.config is not None and not is_label(scope.config):
+        logger.warning(
+            f"configuration file '{scope.config}.toml': its name is not a label of letters, digits, '.', '_' and '-' "
+            "starting with a letter or digit and at most 64 characters, so records and metrics carry no config"
+        )
+
+
+def _config_described(config: str | None) -> str:
+    if config is None:
+        return _described("config", None, "no configuration file")
+    if not is_label(config):
+        return _described("config", None, "file name is not a label")
+    return _described("config", config, "file name")
 
 
 def _described(name: str, value: str | None, source: str) -> str:

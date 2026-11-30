@@ -696,3 +696,18 @@ def test_a_pass_without_reporting_logs_that_reporting_is_off(tmp_path, monkeypat
         "INFO operational reporting off, identity: installation_id unset (default), path unset (default), "
         "environment unset (default), cluster unset (default), config=plain (file name)\n"
     ]
+
+
+def test_a_configuration_name_that_is_not_a_label_is_warned_about_and_left_out(tmp_path, monkeypatch, mocker):
+    monkeypatch.chdir(tmp_path)
+    log_file = tmp_path / "records.jsonl"
+    config = _write_config(tmp_path / "nightly run.toml", log_file)
+    mocker.patch("attribution_blueprint.connectors.attribution.AttributionConnector.create_attributor")
+    messages = _cli_log(["--config", str(config)], monkeypatch)
+    assert [m for m in messages if m.startswith("WARNING configuration file")] == [
+        "WARNING configuration file 'nightly run.toml': its name is not a label of letters, digits, '.', '_' and '-' "
+        "starting with a letter or digit and at most 64 characters, so records and metrics carry no config\n"
+    ]
+    assert "config unset (file name is not a label)" in next(m for m in messages if "identity:" in m)
+    records = [json.loads(line) for line in log_file.read_text().splitlines()]
+    assert [("config" in r) for r in records] == [False, False]
