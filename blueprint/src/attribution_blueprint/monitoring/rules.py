@@ -486,11 +486,11 @@ class RuleRenderer:
                 records += f' | (config!="{check.config}" or path!="{check.path or ""}")'
         summary = 'execution_context_id=""'
         if inst.required_sources:
-            sources = "|".join(inst.required_sources)
             yield self._alert(
                 "AttributionRequiredEvidenceFailing",
                 f'sum by (installation_id, evidence_source) (count_over_time({records} | kind="evidence" | {summary}'
-                f' | evidence_source=~"{sources}" | status=~"collection_failed|unavailable|not_sent" [{window}])) > 0',
+                f" | {_any_of('evidence_source', inst.required_sources)}"
+                f' | status=~"collection_failed|unavailable|not_sent" [{window}])) > 0',
                 tier,
                 _PAGE,
                 "Required evidence {{ $labels.evidence_source }} of {{ $labels.installation_id }} could not be"
@@ -500,11 +500,11 @@ class RuleRenderer:
                 static={"installation": inst.installation, "owner": inst.owner},
             )
         if inst.required_outputs:
-            outputs = "|".join(inst.required_outputs)
             yield self._alert(
                 "AttributionRequiredOutputFailing",
                 f'sum by (installation_id, destination) (count_over_time({records} | kind="delivery" | source="report"'
-                f' | {summary} | destination=~"{outputs}" | status=~"failed|uncertain" [{window}])) > 0',
+                f" | {summary} | {_any_of('destination', inst.required_outputs)}"
+                f' | status=~"failed|uncertain" [{window}])) > 0',
                 tier,
                 _PAGE,
                 "Results did not reach required output {{ $labels.destination }} of {{ $labels.installation_id }}.",
@@ -965,6 +965,12 @@ def _series(record: str, value: int, labels: dict[str, str]) -> dict[str, Any]:
 
 def _opt(key: str, value: str | None) -> dict[str, str]:
     return {} if value is None else {key: value}
+
+
+def _any_of(label: str, names: Iterable[str]) -> str:
+    """A LogQL label filter that matches any of ``names`` literally; a regex would read a '.' in a name as any
+    character, so an optional output or source of a similar name would match."""
+    return "(" + " or ".join(f'{label}="{name}"' for name in names) + ")"
 
 
 def _check_labels(check: Check) -> dict[str, str]:

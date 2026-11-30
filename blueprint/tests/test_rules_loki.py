@@ -135,3 +135,33 @@ def test_an_execution_started_before_the_window_does_not_raise_coverage(loki):
         ]
     )
     assert loki.query(drop["expr"]) == [({"installation_id": inst, "config": "c"}, 0.5)]
+
+
+def test_required_names_with_a_dot_match_only_themselves(loki):
+    """An optional output or source whose name differs only where a required name has a dot never pages."""
+    inst = "dotted-names"
+    document = {
+        "installations": [
+            {"installation": inst, "owner": "o", "required_outputs": ["db.v1"], "required_sources": ["sys.log"]}
+        ]
+    }
+    (output,) = _loki_alerts(document, "AttributionRequiredOutputFailing")
+    (evidence,) = _loki_alerts(document, "AttributionRequiredEvidenceFailing")
+    delivery = {"config": "c", "source": "report"}
+    loki.push(
+        [
+            (60, _record(inst, "delivery", "succeeded", destination="db.v1", **delivery)),
+            (60, _record(inst, "delivery", "failed", destination="dbxv1", **delivery)),
+            (60, _record(inst, "evidence", "collected", evidence_source="sys.log", config="c")),
+            (60, _record(inst, "evidence", "collection_failed", evidence_source="sysxlog", config="c")),
+        ]
+    )
+    assert (loki.query(output["expr"]), loki.query(evidence["expr"])) == ([], [])
+    loki.push(
+        [
+            (30, _record(inst, "delivery", "failed", destination="db.v1", **delivery)),
+            (30, _record(inst, "evidence", "unavailable", evidence_source="sys.log", config="c")),
+        ]
+    )
+    assert loki.query(output["expr"]) == [({"installation_id": inst, "destination": "db.v1"}, 1)]
+    assert loki.query(evidence["expr"]) == [({"installation_id": inst, "evidence_source": "sys.log"}, 1)]

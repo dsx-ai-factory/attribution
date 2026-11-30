@@ -181,8 +181,8 @@ def test_record_alerts_cover_required_sources_and_outputs_and_skip_retired_insta
     _prometheus, loki = _rules()
     alerts = _all(loki)
     by_name = {(a["alert"], a["labels"]["installation"]): a for a in alerts}
-    assert 'evidence_source=~"syslog"' in by_name[("AttributionRequiredEvidenceFailing", "example-slurm")]["expr"]
-    assert 'destination=~"db"' in by_name[("AttributionRequiredOutputFailing", "example-slurm")]["expr"]
+    assert '| (evidence_source="syslog") |' in by_name[("AttributionRequiredEvidenceFailing", "example-slurm")]["expr"]
+    assert '| (destination="db") |' in by_name[("AttributionRequiredOutputFailing", "example-slurm")]["expr"]
     assert not any(a["labels"]["installation"] == "example-old" for a in alerts)
     assert all("owner" in a["labels"] for a in alerts)
 
