@@ -13,6 +13,7 @@ from requests.adapters import HTTPAdapter
 from requests.exceptions import RequestException
 from urllib3.util.retry import Retry
 
+from attribution_blueprint.connectors import request_failure_reason
 from attribution_blueprint.connectors.auth import Auth
 from attribution_blueprint.connectors.cluster import query_cluster
 from attribution_blueprint.connectors.logs import log_observation
@@ -191,7 +192,7 @@ class VictoriaLogsConnector:
             except RequestException as error:
                 if request_error is None:
                     request_error = error
-                issues.append(f"query {index}: {_request_failure_reason(error)}")
+                issues.append(f"query {index}: {request_failure_reason(error)}")
                 continue
             received_response = True
             issues.extend(f"query {index}: {issue}" for issue in query_issues)
@@ -277,7 +278,7 @@ class VictoriaLogsConnector:
             except RequestException as error:
                 if rows == []:
                     raise
-                issues.append(_request_failure_reason(error))
+                issues.append(request_failure_reason(error))
                 truncations.add(QueryTruncation.REQUEST_ERROR)
                 break
             if skipped:
@@ -360,20 +361,6 @@ def _format_timestamp_ns(timestamp_ns: int) -> str:
     seconds, nanoseconds = divmod(timestamp_ns, 1_000_000_000)
     timestamp = datetime.fromtimestamp(seconds, tz=UTC).strftime("%Y-%m-%dT%H:%M:%S")
     return f"{timestamp}.{nanoseconds:09d}Z"
-
-
-def _request_failure_reason(error: RequestException) -> str:
-    """Describe a request failure without copying URLs, headers or response bodies.
-
-    Args:
-        error: The failed transport operation.
-
-    Returns:
-        Exception type and HTTP status when the server supplied a response.
-    """
-    status = error.response.status_code if error.response is not None else None
-    detail = f" (HTTP {status})" if status is not None else ""
-    return f"request failed: {type(error).__name__}{detail}"
 
 
 def _rows_to_entries(rows: list[dict], node_field: str | None) -> tuple[list[TimeseriesEntry], int]:

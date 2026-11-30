@@ -6,11 +6,14 @@ import re
 from typing import NotRequired, TypedDict
 
 from loguru import logger
+from requests import RequestException
 
+from attribution_blueprint.connectors import request_failure_reason
 from attribution_blueprint.connectors.auth import Auth
 from attribution_blueprint.connectors.cluster import query_cluster
 from attribution_blueprint.connectors.metrics.promql.client import (
     PrometheusClient,
+    PromQLStatusError,
     re2_escape,
 )
 from attribution_blueprint.connectors.metrics.promql.templates import TEMPLATES
@@ -176,9 +179,10 @@ class PromQLMetricsConnector:
             # One failed query leaves the others' evidence usable; the collection is then partial, not ok.
             try:
                 samples.extend(self._query_range(name, query, start_s, end_s, cluster))
-            except Exception as e:
-                logger.warning(f"promql query {name!r} failed: {type(e).__name__}")
-                issues.append(f"query {name!r} failed: {type(e).__name__}")
+            except (RequestException, PromQLStatusError) as e:
+                reason = request_failure_reason(e) if isinstance(e, RequestException) else "API status not success"
+                logger.warning(f"promql query {name!r} failed: {reason}")
+                issues.append(f"query {name!r}: {reason}")
                 first_error = first_error or e
                 continue
             answered += 1
@@ -208,8 +212,8 @@ class PromQLMetricsConnector:
     ) -> list[PrometheusMetricEntry]:
         """Fetch and map range samples, skipping missing node labels and invalid timestamps.
 
-        API error statuses and non-list results are logged and skipped by the
-        client; transport, HTTP, JSON and other malformed-data exceptions propagate.
+        An API error status raises PromQLStatusError; non-list results are logged and skipped by the client;
+        transport, HTTP, JSON and other malformed-data exceptions propagate.
         """
         result = self._client.query_range(
             name=name,

@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from loguru import logger
+from requests import RequestException
 
+from attribution_blueprint.connectors import request_failure_reason
 from attribution_blueprint.connectors.auth import Auth
 from attribution_blueprint.connectors.logs import DEFAULT_TIME_INTERVAL, log_observation
 from attribution_blueprint.connectors.logs.envelope import extract_body_and_node as _extract_body_and_node
@@ -41,6 +43,7 @@ MAX_PAGES = 20
 _TRUNCATION_REASONS = {
     QueryTruncation.PAGE_LIMIT: "a query reached MAX_PAGES={max_pages}",
     QueryTruncation.WINDOW_START: "a full page reached the window start, so entries there may be unread",
+    QueryTruncation.REQUEST_ERROR: "a later page request failed, so older entries are unread",
 }
 
 
@@ -132,9 +135,10 @@ class LokiConnector:
             # One failed query leaves the others' evidence usable; the collection is then partial, not ok.
             try:
                 streams, query_truncations = self._query_paginated(query, start_ns, end_ns)
-            except Exception as e:
-                logger.warning(f"loki query {index} failed: {type(e).__name__}")
-                issues.append(f"query {index} failed: {type(e).__name__}")
+            except RequestException as e:
+                reason = request_failure_reason(e)
+                logger.warning(f"loki query {index} failed: {reason}")
+                issues.append(f"query {index}: {reason}")
                 first_error = first_error or e
                 continue
             answered += 1
@@ -219,21 +223,27 @@ class LokiConnector:
         POST keeps the LogQL out of the URL (Loki's GET path caps at ~8 KiB and
         a long `host_name=~"n1|n2|..."` regex for multi-node attempts blows past it).
 
-        Returns the streams, and each reason the walk may have left entries unread: MAX_PAGES stopped it, or a
-        full page reached the window start, where entries with the oldest timestamp can be cut.
+        Returns the streams, and each reason the walk may have left entries unread: MAX_PAGES stopped it, a
+        full page reached the window start, where entries with the oldest timestamp can be cut, or a request
+        after the first page failed.
+
+        Raises:
+            RequestException: The first page failed, leaving no entries from this query.
         """
         out: list[dict] = []
         cur_end = end_ns
         entries = 0
         truncations: set[QueryTruncation] = set()
         for pages in range(1, MAX_PAGES + 1):
-            response = self._session.post(
-                f"{self._endpoint}{QUERY_PATH}",
-                data={"query": query, "start": start_ns, "end": cur_end, "limit": self._limit},
-                timeout=self._timeout,
-            )
-            response.raise_for_status()
-            streams = response.json().get("data", {}).get("result", [])
+            try:
+                streams = self._read_page(query, start_ns, cur_end)
+            except RequestException as error:
+                # The pages already read stay usable; without one, the query failed.
+                if not out:
+                    raise
+                logger.warning(f"loki: a later page failed for query={query[:80]!r}: {request_failure_reason(error)}")
+                truncations.add(QueryTruncation.REQUEST_ERROR)
+                break
             entry_count = sum(len(s.get("values", []) or []) for s in streams)
             if entry_count == 0:
                 break
@@ -254,6 +264,20 @@ class LokiConnector:
             truncations.add(QueryTruncation.PAGE_LIMIT)
         record_paginated_query("loki", QUERY_PATH, entries=entries, pages=pages, truncations=truncations)
         return out, truncations
+
+    def _read_page(self, query: str, start_ns: int, end_ns: int) -> list[dict]:
+        """Read one page of a range query, newest entries first.
+
+        Raises:
+            RequestException: The request, its HTTP status or its JSON failed.
+        """
+        response = self._session.post(
+            f"{self._endpoint}{QUERY_PATH}",
+            data={"query": query, "start": start_ns, "end": end_ns, "limit": self._limit},
+            timeout=self._timeout,
+        )
+        response.raise_for_status()
+        return response.json().get("data", {}).get("result", [])
 
     def _inject_node_filter(self, query: str, nodes: list[str]) -> str:
         """Inject `<node_label>=~"<n1|n2|...>"` into every top-level stream

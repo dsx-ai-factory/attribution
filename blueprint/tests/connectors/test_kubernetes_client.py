@@ -132,6 +132,29 @@ class _FakeApiException(Exception):
         self.body = body
 
 
+def test_a_404_naming_the_object_marks_it_missing():
+    """The API's NotFound status for a named object means the object is gone."""
+    client = _client()
+    body = '{"kind":"Status","status":"Failure","reason":"NotFound","details":{"name":"p","kind":"pods"},"code":404}'
+    _stub_call(client, error=_FakeApiException(404, "Not Found", body))
+
+    with pytest.raises(KubernetesClientError) as excinfo:
+        client.get_one("Pod", "p", namespace="ns")
+    assert excinfo.value.object_missing is True
+
+
+@pytest.mark.parametrize("body", ["404 page not found", "", '{"kind":"Status","reason":"NotFound","code":404}'])
+def test_a_404_that_does_not_name_the_object_is_not_a_missing_object(body):
+    """A path the server does not serve, such as an API removed after discovery, is not a deleted object."""
+    client = _client()
+    _stub_call(client, error=_FakeApiException(404, "Not Found", body))
+
+    with pytest.raises(KubernetesClientError) as excinfo:
+        client.get_one("Pod", "p", namespace="ns")
+    assert excinfo.value.status == 404
+    assert excinfo.value.object_missing is False
+
+
 def test_get_one_raises_with_404_status():
     """404 surfaces as `KubernetesClientError` with `.status == 404` — the
     caller decides what "not found" means for its own call site, instead of

@@ -140,7 +140,7 @@ class _FakeKubernetesClient:
             raise AssertionError(f"_FakeKubernetesClient.get_one: unexpected kind {kind!r}")
         obj = self._by_name(items, name, namespace)
         if obj is None:
-            raise KubernetesClientError(f"{kind} {name!r} not found in {namespace!r}", status=404)
+            raise KubernetesClientError(f"{kind} {name!r} not found in {namespace!r}", status=404, object_missing=True)
         return obj
 
     def list(
@@ -2478,7 +2478,7 @@ def test_deleted_workload_found_in_retained_history_is_a_complete_discovery(mock
     _wire_failing_kind(
         mocker,
         failing_kinds={"workload"},
-        error=KubernetesClientError("workloads 'job-train-mnist-abc12' not found", status=404),
+        error=KubernetesClientError("workloads 'job-train-mnist-abc12' not found", status=404, object_missing=True),
     )
     reader = mocker.Mock()
     reader.find_histories.return_value = [{"snapshots": [], "coverage": {}}]
@@ -2491,7 +2491,7 @@ def test_deleted_workload_found_in_retained_history_is_a_complete_discovery(mock
     assert adapter.discovery_incomplete is False
 
 
-@pytest.mark.parametrize("status", [None, 410, 500, 503])
+@pytest.mark.parametrize("status", [None, 404, 410, 500, 503])
 def test_failed_workload_lookup_with_retained_history_stays_incomplete(mocker, status):
     _wire_failing_kind(
         mocker,

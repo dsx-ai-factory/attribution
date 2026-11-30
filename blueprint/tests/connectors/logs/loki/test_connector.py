@@ -493,7 +493,7 @@ def _page(mocker: MockerFixture, values):
 def test_one_failed_query_makes_the_collection_partial_and_keeps_the_rest(mocker):
     good = _page(mocker, [["1777636800000000000", "line"]])
     conn = _loki(mocker, [good, requests.ConnectionError("refused")], ['{{job="a"}}', '{{job="b"}}'])
-    with pytest.raises(PartialCollectionError, match="query 1 failed") as error:
+    with pytest.raises(PartialCollectionError, match="query 1: request failed: ConnectionError") as error:
         conn.collect(_ctx())
     assert not isinstance(error.value, TruncatedCollectionError)
     assert len(error.value.observations) == 1
@@ -526,5 +526,29 @@ def test_a_page_limit_keeps_the_collection_truncated_when_another_query_fails(mo
     conn._limit = 2
     with pytest.raises(TruncatedCollectionError) as error:
         conn.collect(_ctx())
-    assert str(error.value) == "a query reached MAX_PAGES=1; query 1 failed: ConnectionError"
+    assert str(error.value) == "a query reached MAX_PAGES=1; query 1: request failed: ConnectionError"
     assert len(error.value.observations) == 1
+
+
+def test_a_later_page_that_fails_keeps_the_pages_already_read(mocker):
+    full = _page(mocker, [["1777637000000000000", "a"], ["1777636900000000000", "b"]])
+    conn = _loki(mocker, [full, requests.ConnectionError("refused")], ['{{job="a"}}'])
+    conn._limit = 2
+    with pytest.raises(TruncatedCollectionError, match="a later page request failed") as error:
+        conn.collect(_ctx())
+    assert len(error.value.observations) == 1
+
+
+def test_a_template_missing_its_argument_makes_the_collection_partial(mocker):
+    good = _page(mocker, [["1777636800000000000", "line"]])
+    conn = _loki(mocker, [good], ['{{job="a"}}', '{{job="{missing}"}}'])
+    with pytest.raises(PartialCollectionError, match="query 1 is missing 'missing'") as error:
+        conn.collect(_ctx())
+    assert len(error.value.observations) == 1
+
+
+def test_an_unexpected_error_is_not_turned_into_partial_collection(mocker):
+    good = _page(mocker, [["1777636800000000000", "line"]])
+    conn = _loki(mocker, [good, RuntimeError("bug")], ['{{job="a"}}', '{{job="b"}}'])
+    with pytest.raises(RuntimeError, match="bug"):
+        conn.collect(_ctx())

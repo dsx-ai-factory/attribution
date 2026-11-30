@@ -63,7 +63,7 @@ def test_one_failed_query_makes_the_collection_partial_and_keeps_the_rest(mocker
         source=Source.NODE_METRICS,
         templates={Source.NODE_METRICS: {"a": "{name}", "b": "{name}"}},
     )
-    with pytest.raises(PartialCollectionError, match="'b' failed") as error:
+    with pytest.raises(PartialCollectionError, match="query 'b': API status not success") as error:
         conn.collect(_ctx(nodes=("n1",)))
     assert len(error.value.observations) == 1
 
@@ -447,3 +447,22 @@ def test_cluster_from_context_rejects_unsafe_context_cluster(mocker, context_clu
     with pytest.raises(ValueError, match="context cluster"):
         _cluster_connector(cluster_from_context=True).collect(_cluster_ctx(context_cluster))
     post.assert_not_called()
+
+
+def test_a_template_missing_its_argument_makes_the_collection_partial(mocker):
+    good = mocker.Mock(raise_for_status=mocker.Mock())
+    good.json.return_value = {
+        "status": "success",
+        "data": {"resultType": "matrix", "result": [{"metric": {"net_host_name": "n1"}, "values": [[1, "2"]]}]},
+    }
+    mocker.patch("requests.Session.post", side_effect=[good])
+    conn = PromQLMetricsConnector(
+        endpoint="https://prom.example",
+        auth=TokenAuth("tok"),
+        cluster="c",
+        source=Source.NODE_METRICS,
+        templates={Source.NODE_METRICS: {"a": "{name}", "b": "{missing}"}},
+    )
+    with pytest.raises(PartialCollectionError, match="template 'b' is missing 'missing'") as error:
+        conn.collect(_ctx(nodes=("n1",)))
+    assert len(error.value.observations) == 1

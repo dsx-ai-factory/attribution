@@ -904,6 +904,7 @@ def test_loki_query_records_truncation(reader, mocker, monkeypatch, offsets, exp
         "start_time": datetime(2026, 5, 1, 12, 0, tzinfo=UTC),
         "end_time": datetime(2026, 5, 1, 12, 30, tzinfo=UTC),
     }
+
     def collect():
         with suppress(TruncatedCollectionError):
             source.collect(context)

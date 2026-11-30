@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 
 from attribution_blueprint.telemetry import track
@@ -17,12 +18,16 @@ class KubernetesClientError(RuntimeError):
 
     `status` carries the HTTP status code when the failure was an API
     response (e.g. 404, 403); it is `None` for connection-level failures
-    (timeout, DNS, malformed response, ...).
+    (timeout, DNS, malformed response, ...). `object_missing` is True only
+    for a 404 whose body is the API's NotFound status for a named object,
+    not for a path the server does not serve, such as an API removed after
+    discovery.
     """
 
-    def __init__(self, message: str, *, status: int | None = None):
+    def __init__(self, message: str, *, status: int | None = None, object_missing: bool = False):
         super().__init__(message)
         self.status = status
+        self.object_missing = object_missing
 
 
 class KubernetesClient:
@@ -116,7 +121,11 @@ class KubernetesClient:
         reason = getattr(error, "reason", None)
         reason = reason if isinstance(reason, str) and reason else str(error)
         if status is not None:
-            return KubernetesClientError(f"Kubernetes API query failed with status {status}: {reason}", status=status)
+            return KubernetesClientError(
+                f"Kubernetes API query failed with status {status}: {reason}",
+                status=status,
+                object_missing=status == 404 and _names_missing_object(getattr(error, "body", None)),
+            )
         return KubernetesClientError(f"Kubernetes API query failed: {type(error).__name__}: {reason}")
 
     def _resource(self, kind: str, *, group: str | None, api_version: str | None, prefix: str | None):
@@ -185,3 +194,25 @@ def _set_default_request_timeout(api_client, timeout_seconds: float) -> None:
             return response
 
     api_client.call_api = call_api_with_timeout
+
+
+def _names_missing_object(body: object) -> bool:
+    """Whether a 404 body is the API's NotFound status for one named object.
+
+    Args:
+        body: The response body of the failed request, as the client library keeps it.
+
+    Returns:
+        True for a ``Status`` with reason ``NotFound`` that names the object; False for any other body, such as
+        the plain-text answer for a path the server does not serve.
+    """
+    if isinstance(body, bytes):
+        body = body.decode("utf-8", errors="replace")
+    if not isinstance(body, str):
+        return False
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return False
+    details = payload.get("details") if isinstance(payload, dict) else None
+    return payload.get("reason") == "NotFound" and isinstance(details, dict) and bool(details.get("name"))

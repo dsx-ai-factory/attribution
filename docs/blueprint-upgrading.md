@@ -64,12 +64,24 @@ its page limit.
 `LokiConnector.collect()` and `PromQLMetricsConnector.collect()` now raise
 `PartialCollectionError` when one configured query fails while another
 returns, or when a template argument is missing, and keep the observations of
-the queries that returned. A PromQL response whose API status is not `success`
-counts as a failed query. `LokiConnector.collect()` raises
-`TruncatedCollectionError`, a subclass of `PartialCollectionError`, when a
-query reaches the page limit before the start of its window. Handle both as
-the VictoriaLogs section above shows. If every attempted query fails, the
-first error propagates, as before.
+the queries that returned. Only request failures count: a transport, HTTP or
+JSON error (`RequestException`), and for PromQL an API status other than
+`success` (`PromQLStatusError`). Any other exception propagates.
+
+`LokiConnector.collect()` raises `TruncatedCollectionError`, a subclass of
+`PartialCollectionError`, when a query may have left entries unread:
+
+- it reached the page limit;
+- a full page reached the start of its window, even below the page limit,
+  because entries with the oldest timestamp can be cut there;
+- a request after the first page failed. The pages already read are kept.
+
+Handle both errors as the VictoriaLogs section above shows.
+
+If every attempted query fails, the first error propagates. For a transport,
+HTTP or JSON error that is as before. A PromQL API status other than
+`success` used to be logged and give no series; it now raises
+`PromQLStatusError` when every query fails that way.
 
 `PrometheusClient.query_range()` gains `raise_on_status`. It defaults to
 `False`, which keeps the previous behavior of logging an API error status and
@@ -88,6 +100,8 @@ back to retained history from the Kubernetes daemon, the adapter now sets
 attributes what it found, then logs that execution-context discovery did not
 complete cleanly and exits with code 1. Retained history can miss workloads
 that were never recorded, so such a pass is not complete. A later pass that reads the live API clears the flag. A
-lookup by ID that returns 404 because the Workload or PodGroup was deleted is
-not a failure: when retained history has that object, the pass uses it and
-stays complete.
+lookup by ID that the API answers with its NotFound status for the deleted
+Workload or PodGroup is not a failure: when retained history has that
+object, the pass uses it and stays complete. A 404 that does not name the
+object, such as for an API removed after discovery, still marks discovery
+incomplete.
