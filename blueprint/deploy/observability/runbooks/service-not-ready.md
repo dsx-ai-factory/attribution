@@ -36,7 +36,7 @@ What the alert does not mean:
 | Parameter | Value |
 | --- | --- |
 | Source | Prometheus |
-| Expression | `max by (installation) (nvidia_attribution_service_ready{installation!=""}) == 0`, or, for a shared Service, `max by (service) (nvidia_attribution_service_ready{service!=""}) == 0` for every installation whose `service` names it; scoped to the installation's tier. |
+| Expression | `max by (installation) (nvidia_attribution_service_ready{installation!="", service=""}) == 0`, or, for a shared Service, `max by (service) (nvidia_attribution_service_ready{service!=""}) == 0` for every installation whose `service` names it; scoped to the installation's tier. |
 | Window | Instant. |
 | Evaluation interval (tier) | The installation's tier interval. |
 | Pending (`for`) | The installation's tier wait. |

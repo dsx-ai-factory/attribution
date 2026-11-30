@@ -300,7 +300,8 @@ class RuleRenderer:
         )
         yield self._alert(
             "AttributionServiceNotReady",
-            f'max by (installation, service) ((max by (installation) ({_SERVICE_READY}installation!=""}}) == 0)'
+            f'max by (installation, service) ((max by (installation) ({_SERVICE_READY}installation!="", service=""}})'
+            " == 0)"
             f' or on(installation) ((max by (service) ({_SERVICE_READY}service!=""}}) == 0)'
             f" * on(service) group_right() attribution:installation_service)) * {scope} {quiet}",
             tier,

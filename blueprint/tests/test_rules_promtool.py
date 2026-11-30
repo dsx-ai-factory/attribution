@@ -766,7 +766,9 @@ def test_every_dashboard_query_is_valid_promql(tmp_path):
 
 
 def test_a_shared_service_that_is_not_ready_alerts_every_installation_that_uses_it(tmp_path, rules):
-    shared = {"job": "attribution-service", "service": "shared-service"}
+    # Scraped with the installation that hosts it as well: a named Service is judged as shared only, so no
+    # installation gets two alerts for one Service.
+    shared = {"job": "attribution-service", "installation": "example-slurm", "service": "shared-service"}
 
     def fired(installation: str, tier: str) -> dict:
         return {

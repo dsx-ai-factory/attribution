@@ -19,7 +19,8 @@ receivers:
           sample_limit: 10000
           static_configs:
             - targets: ["${env:ATTRIBUTION_SERVICE_TARGET}"]
-              labels: {installation: "${env:ATTRIBUTION_INSTALLATION}", component: attribution_service}
+              # service names a Service that several installations share; an empty value adds no label.
+              labels: {installation: "${env:ATTRIBUTION_INSTALLATION}", component: attribution_service, service: "${env:ATTRIBUTION_SERVICE_NAME}"}
         - job_name: attribution-daemon
           scrape_interval: 30s
           sample_limit: 10000

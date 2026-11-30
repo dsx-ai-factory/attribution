@@ -31,7 +31,9 @@ rendered rule files, the dashboards and the collector configuration.
 1. Run the stack. Set `ATTRIBUTION_SERVICE_TARGET` and
    `ATTRIBUTION_DAEMON_TARGET` to the `host:port` of the Attribution Service
    and of the Kubernetes daemon metrics endpoint, if you run them; the
-   collector reads them only when it starts. The script renders the rules
+   collector reads them only when it starts. If several installations share
+   the Attribution Service, also set `ATTRIBUTION_SERVICE_NAME` to the name
+   their expectations give in `service`. The script renders the rules
    from your expectations into `rules/`, creates a Grafana administrator
    password in `grafana-admin-password` if none exists, and starts every part
    on 127.0.0.1:
