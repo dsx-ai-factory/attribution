@@ -214,7 +214,8 @@ def test_a_locked_store_leaves_the_gap_gauge_out_without_holding_the_scrape(tmp_
         holder.rollback()
         holder.close()
     assert observations == []
-    assert elapsed < 5
+    # Well under the default one second, so a callback that ignored the scrape timeout would fail here.
+    assert elapsed < 0.8
 
 
 def test_the_gap_count_reads_only_unrecovered_gaps_of_its_cluster_and_namespace(tmp_path):
