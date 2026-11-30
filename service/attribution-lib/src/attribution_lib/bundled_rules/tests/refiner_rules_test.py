@@ -5336,7 +5336,7 @@ class TestCudaOomTeardownCascade:
 
     @pytest.mark.parametrize(
         "cascade_offset",
-        [timedelta(0), timedelta(seconds=38), timedelta(minutes=10)],
+        [timedelta(0), timedelta(seconds=38), timedelta(seconds=150)],
         ids=["at-oom", "38s-after", "window-end"],
     )
     def test_teardown_after_the_oom_is_discarded(self, stream, obs_ctx, job_info, cascade_offset):
@@ -5355,7 +5355,7 @@ class TestCudaOomTeardownCascade:
         "cascade_times",
         [
             [_OOM_TIME - timedelta(seconds=5)],
-            [_OOM_TIME + timedelta(minutes=10, seconds=1)],
+            [_OOM_TIME + timedelta(seconds=151)],
             [None],
             [_OOM_TIME + timedelta(seconds=38), None],
             [_OOM_TIME + timedelta(seconds=38), _OOM_TIME + timedelta(minutes=11)],

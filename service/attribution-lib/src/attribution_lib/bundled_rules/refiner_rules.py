@@ -2377,10 +2377,10 @@ def nvrx_failure_user_cause_cascade(context: RefinerContext):
 
 _CUDA_OOM_SYMPTOM = "cudaError out of memory"
 _CUDA_OOM_CASCADE_PREFIXES = ("XID-45-", "cudaErrorLaunchFailure", "NV_ERR_INVALID_STATE")
-# Peers tear down seconds to a minute after the OOM (38 s on the job that motivated
-# this rule). Ten minutes covers a slow launcher teardown without linking a later,
-# unrelated failure to the OOM.
-_CUDA_OOM_CASCADE_WINDOW = timedelta(minutes=10)
+# Peers tear down seconds after the OOM (4 to 38 s in the jobs checked). 150 s, as in
+# _EXTERNAL_TERMINATION_WINDOW, covers a slower teardown and log delivery, while a
+# peer's own failure after an OOM the job survived stays bad.
+_CUDA_OOM_CASCADE_WINDOW = timedelta(seconds=150)
 
 
 def _oom_times(sources: SourceSet[str]) -> list[datetime]:
