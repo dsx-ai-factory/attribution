@@ -85,26 +85,28 @@ def scrape_is_down(url: str, expression: str, *, target: str) -> None:
 
 
 def assert_cached_timestamp(url: str, expression: str, *, previous_scrape: float, expected: float) -> None:
-    """Observe a later Prometheus scrape without allowing a cached Service sample to be restamped."""
+    """Allow stale-series removal, but never allow cached Service samples to be restamped."""
     if smoke.stored_timestamp(url, smoke.COLLECTOR_QUERY) <= previous_scrape:
         raise ValueError("Waiting for another Prometheus scrape of the Collector")
-    if smoke.stored_timestamp(url, expression) != expected:
+    stamps = smoke.query(url, f"timestamp({expression})")
+    if stamps and (len(stamps) != 1 or stamps[0].value != expected):
         raise AssertionError("a cached Service sample was given a new timestamp")
 
 
 def check_service_recovery(compose: Callable[..., str], url: str, *, target: str) -> None:
     """Stop and restore only the explicitly opted-in Service owned by the dedicated test project."""
-    compose("stop", "attribution-service")
     source = smoke.service_query(smoke.SOURCE_QUERY, target)
     version = smoke.service_query(smoke.VERSION_QUERY, target)
+    stamp = smoke.stored_timestamp(url, version)
+    compose("stop", "attribution-service")
     wait_for(lambda: scrape_is_down(url, source, target=target))
     # The stopped Service cannot produce a fresh version sample. Wait for another
-    # downstream scrape to prove the cached value keeps its original source time.
-    stamp = smoke.stored_timestamp(url, version)
+    # downstream scrape to prove any cached value keeps its original source time.
+    # A stale marker may instead remove the series from current queries.
     previous_scrape = smoke.stored_timestamp(url, smoke.COLLECTOR_QUERY)
     wait_for(lambda: assert_cached_timestamp(url, version, previous_scrape=previous_scrape, expected=stamp))
     print("PASS: disposable Service outage visible and smoke check fails", flush=True)
-    print("PASS: cached Service sample retains its source timestamp across downstream scrapes", flush=True)
+    print("PASS: absent or cached Service sample cannot acquire a fresh source timestamp", flush=True)
     recovery_time = time.time()
     compose("start", "attribution-service")
     wait_for(lambda: smoke.check(url, target=target, since=recovery_time))
@@ -139,15 +141,33 @@ def check_recovery(compose: Callable[..., str], url: str, *, target: str) -> Non
 
 def check_retargeting(compose: Callable[..., str], args: argparse.Namespace, url: str) -> None:
     """Retarget only the disposable fixture; retain and distinguish both instance histories."""
+    history_time = time.time()
+    old_source = smoke.service_query(smoke.SOURCE_QUERY, args.target)
+    history = smoke.query(url, old_source, at=history_time)
+    smoke.assert_current(history)
+    history_timestamp = smoke.stored_timestamp(url, old_source, at=history_time)
     compose("down")
+    compose("up", "-d", "attribution-service")
+    # Resolve only the disposable Service on its private network. Derived
+    # container names can exceed DNS's label-length limit for long project names.
+    address = compose(
+        "exec",
+        "-T",
+        "attribution-service",
+        "/app/.venv/bin/python",
+        "-c",
+        "import socket; print(socket.gethostbyname('attribution-service'))",
+    ).strip()
     changed = argparse.Namespace(**vars(args))
-    changed.target = f"{args.project}-attribution-service-1:8000"
+    changed.target = smoke.validate_target(f"{address}:8000")
     retargeted = compose_command(changed)
     retargeted("up", "-d")
     wait_for(lambda: smoke.check(url, target=changed.target))
-    instances = {row.labels.get("instance") for row in smoke.query(url, smoke.SOURCE_QUERY)}
-    if not {args.target, changed.target} <= instances:
-        raise AssertionError("retargeting test did not retain both old and new target series")
+    if (
+        smoke.query(url, old_source, at=history_time) != history
+        or smoke.stored_timestamp(url, old_source, at=history_time) != history_timestamp
+    ):
+        raise AssertionError("retargeting test did not retain old-target history")
     print("PASS: retargeted checks succeed while old-target history remains", flush=True)
 
 

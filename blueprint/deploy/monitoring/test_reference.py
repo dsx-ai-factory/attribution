@@ -193,14 +193,17 @@ def test_cli_prints_safe_reason_without_backend_details(error, capsys):
     ("counter", "count", "total", "bucket", "passes"),
     [
         ("2", "2", "0.25", "2", True),
-        ("2", "1", "0.25", "1", False),
-        ("2", "2", "0.25", "1", False),
-        ("0", "0", "0", "0", False),
+        ("11", "12", "0.25", "12", True),
+        ("2", "2", "0.25", "1", True),
+        ("0", "0", "0", "0", True),
+        ("-1", "2", "0.25", "2", False),
         ("2", "2", "NaN", "2", False),
         ("2", "2", "-1", "2", False),
     ],
 )
-def test_http_counter_and_histogram_must_have_valid_consistent_values(counter, count, total, bucket, passes):
+def test_http_metrics_are_checked_independently_not_against_successful_request_count(
+    counter, count, total, bucket, passes
+):
     responses = [
         point(counter),
         point("999"),
@@ -254,10 +257,33 @@ def test_malformed_samples_are_rejected_without_printing_contents(row):
     assert "invalid-metric-sample" not in str(error.value)
 
 
-@pytest.mark.parametrize("target", [None, "", "http://localhost:8000", "localhost:0", "localhost:65536"])
+@pytest.mark.parametrize(
+    "target",
+    [
+        None,
+        "",
+        "http://localhost:8000",
+        "localhost:0",
+        "localhost:65536",
+        "[::1]:0",
+        "[::1]:65536",
+        "::1:8000",
+        "[gg::1]:8000",
+        "[:::]:8000",
+        "localhost:8000/path",
+        "user@localhost:8000",
+        "[::1]:8000?query",
+    ],
+)
 def test_service_target_must_be_explicit_valid_host_and_port(target):
     with pytest.raises(smoke.SmokeFailure):
         smoke.validate_target(target)
+
+
+@pytest.mark.parametrize("target", ["localhost:8000", "127.0.0.1:8000", "[::1]:8000", "[2001:db8::1]:65535"])
+def test_hostname_ipv4_and_bracketed_ipv6_targets_keep_the_exact_instance_label(target):
+    assert smoke.validate_target(target) == target
+    assert smoke.service_query(smoke.SOURCE_QUERY, target) == f'up{{instance="{target}",job="attribution-service"}}'
 
 
 def test_every_service_query_is_scoped_to_current_target_not_retained_instances():
@@ -292,8 +318,10 @@ def test_history_check_compares_stored_timestamp_even_when_version_results_match
 
 @pytest.mark.parametrize("restamped", [False, True])
 def test_cached_source_timestamp_must_not_advance_with_downstream_scrapes(restamped):
-    samples = [1001, 1001 if restamped else 999]
-    with patch.object(smoke, "stored_timestamp", side_effect=samples):
+    with (
+        patch.object(smoke, "stored_timestamp", return_value=1001),
+        patch.object(smoke, "query", return_value=point("1001" if restamped else "999")),
+    ):
         if restamped:
             with pytest.raises(AssertionError, match="new timestamp"):
                 integration.assert_cached_timestamp(
@@ -303,6 +331,11 @@ def test_cached_source_timestamp_must_not_advance_with_downstream_scrapes(restam
             integration.assert_cached_timestamp(
                 "http://localhost", smoke.VERSION_QUERY, previous_scrape=1000, expected=999
             )
+
+
+def test_stale_marker_may_remove_a_cached_sample_after_the_source_goes_down():
+    with patch.object(smoke, "stored_timestamp", return_value=1001), patch.object(smoke, "query", return_value=[]):
+        integration.assert_cached_timestamp("http://localhost", smoke.VERSION_QUERY, previous_scrape=1000, expected=999)
 
 
 @pytest.mark.parametrize(
@@ -336,22 +369,26 @@ def test_integration_retries_safe_transport_failure_and_then_succeeds():
 def test_retargeting_keeps_both_histories_but_checks_only_new_instance():
     with patch("sys.argv", ["integration.py", "--demo"]):
         args = integration.parse_arguments()
-    new_target = "attribution-monitoring-test-existing-attribution-service-1:8000"
-    rows = [
-        smoke.Sample({"instance": "attribution-service:8000"}, 1000, 1),
-        smoke.Sample({"instance": new_target}, 1000, 1),
-    ]
-    compose, retargeted = Mock(), Mock()
+    new_target = "172.20.0.2:8000"
+    rows = point()
+    compose, retargeted = Mock(side_effect=["", "", "172.20.0.2\n"]), Mock()
     with (
         patch.object(integration, "compose_command", return_value=retargeted) as factory,
         patch.object(integration, "wait_for"),
-        patch.object(smoke, "query", return_value=rows),
+        patch.object(smoke, "query", return_value=rows) as query,
+        patch.object(smoke, "stored_timestamp", return_value=999),
+        patch.object(integration.time, "time", return_value=1000),
     ):
         integration.check_retargeting(compose, args, "http://localhost")
-    compose.assert_called_once_with("down")
+    assert compose.call_args_list[0].args == ("down",)
+    assert compose.call_args_list[1].args == ("up", "-d", "attribution-service")
+    assert compose.call_args_list[2].args[:3] == ("exec", "-T", "attribution-service")
     retargeted.assert_called_once_with("up", "-d")
     assert factory.call_args.args[0].target == new_target
     assert args.target == "attribution-service:8000"
+    assert query.call_count == 2
+    assert all(call.kwargs == {"at": 1000} for call in query.call_args_list)
+    assert all('instance="attribution-service:8000"' in call.args[1] for call in query.call_args_list)
 
 
 @pytest.mark.parametrize(
@@ -390,6 +427,7 @@ def test_configurations_are_connected_and_keep_exposure_local():
     assert collector["exporters"]["prometheus"]["send_timestamps"] is True
     prometheus = yaml.safe_load((ROOT / "prometheus.yaml").read_text())
     assert prometheus["scrape_configs"][0]["static_configs"][0]["targets"] == ["collector:8889"]
+    assert prometheus["scrape_configs"][0]["track_timestamps_staleness"] is True
     datasource = yaml.safe_load((ROOT / "grafana/datasources.yaml").read_text())["datasources"][0]
     assert datasource["uid"] == smoke.DATASOURCE
     assert datasource["url"] == "http://prometheus:9090"

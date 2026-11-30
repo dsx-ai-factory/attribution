@@ -10,5 +10,7 @@ scrape_configs:
     # Retain the source job/instance exported by the Collector. Prometheus's
     # own up metric still identifies whether it could scrape the Collector.
     honor_labels: true
+    # Explicit source timestamps still need stale markers when labels disappear.
+    track_timestamps_staleness: true
     static_configs:
       - targets: [collector:8889]

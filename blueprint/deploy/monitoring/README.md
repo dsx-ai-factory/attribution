@@ -35,6 +35,12 @@ Do not run the Compose commands below when you want to keep your current stack.
 The Service already exposes `/metrics`; no Service configuration or code change
 is needed for this example.
 
+Prefer **Service → Prometheus-compatible scraper → Grafana** when your existing
+stack supports direct scraping. Use a Collector when you need its processing,
+routing or integration with an existing OpenTelemetry deployment. The optional
+Compose stack below demonstrates that Collector path; it is not a requirement
+or a replacement for your monitoring architecture.
+
 1. Merge the job in [`scrape-service.yaml`](scrape-service.yaml) into your existing
    Prometheus-compatible scraper configuration. Replace `127.0.0.1:8000` with
    the Service address reachable **from the scraper**, and use a distinct job
@@ -128,13 +134,17 @@ The smoke check requires the configured Service instance, taken from
 `MONITORING_SERVICE_TARGET` or an explicit `--target host:port`. Service queries
 are scoped to that instance, so retained history from a previous target does not
 create ambiguous results after retargeting. There is no need to delete history.
+Bracketed IPv6 targets such as `[::1]:8000` are accepted; the address must still
+be reachable from the scraper, not just from the host running the smoke check.
 
 The smoke check queries the actual Service version through Grafana's provisioned
 Prometheus datasource and checks both scrape hops. It also checks the existing
 `http_requests_total` counter and `http_request_duration_seconds` histogram for
-`GET /metrics`, including the handler/method/status/bucket labels, finite values,
-and agreement between the successful-request counter, histogram count and `+Inf`
-bucket. These use one query evaluation time to avoid mixing scrapes.
+`GET /metrics`, including the handler/method/status/bucket labels and fresh,
+finite, nonnegative values. Each metric is checked independently: the successful
+request counter excludes errors, while the histogram includes all statuses.
+Past HTTP errors must not keep a recovered Service failing verification.
+Exact cross-metric conversion checks belong to the controlled integration test.
 It exits nonzero on missing, stale or failed samples. It makes read-only requests
 and creates no workloads. It verifies the monitoring path, not successful attribution.
 
@@ -165,8 +175,10 @@ port can read these metrics. This is not a remotely exposed production setup.
 A value of zero means the corresponding scrape failed. An absent series means
 unknown, not healthy. The Collector preserves source sample timestamps and
 expires retained metrics after 30 seconds; downstream scrapes must not make
-cached Service samples look fresh. Prometheus keeps historical data. Sample
-freshness establishes collection freshness, not application progress or evidence
+cached Service samples look fresh. Once the Collector expires an old series,
+Prometheus staleness tracking removes it from current queries, including old
+version labels after an upgrade. Historical queries retain those samples.
+Sample freshness establishes collection freshness, not application progress or evidence
 completeness. Do not infer current Service health from a
 version metric alone. No alert rules or external outage detector are included.
 
@@ -285,3 +297,19 @@ It removes its dedicated containers afterward and retains monitoring volumes.
 It never stops an external Service. Use `--service-port`, `--grafana-port` and
 `--prometheus-port` if these localhost ports are already in use. The script rejects
 `--demo` combined with `--target`, and refuses a project that already has containers.
+
+To reproduce recovered HTTP-error and same-address version-upgrade regressions:
+
+```bash
+MONITORING_PIPELINE_TEST=1 uv run --project blueprint --frozen --extra dev pytest blueprint/deploy/monitoring/test_pipeline.py -q
+```
+
+This opt-in test uses a synthetic metrics endpoint in a disposable container,
+not a real Attribution Service. It builds the demo image for its Python runtime
+and uses the same pinned monitoring images. It requires free localhost ports
+18003, 13003 and 19093. It injects one failed scrape, checks recovery without
+resetting counters, compares all-status counts after conversion, then changes
+the version label at the same address. It requires only the new version in
+current queries and preserves the old sample at its historical evaluation time.
+Its containers are removed and monitoring volumes retained; existing Services
+are untouched. Normal offline tests skip this Docker-only case.
