@@ -127,6 +127,8 @@ class VictoriaLogsConnector:
     def collect(self, context: ExecutionContext) -> list[Observation]:
         """Collect deduplicated entries within the workload window.
 
+        With an ``ip_field``, also merge each address's node into ``context["address_nodes"]``.
+
         Args:
             context: Workload identity, nodes, cluster and collection interval.
 
