@@ -210,9 +210,11 @@ with Blueprint's own metrics and alerts. Readiness also does not drain the
 Service: when it stops, its server closes its listener before the application
 shuts down. Kubernetes removes a terminating pod from its endpoints at the same
 time as it starts the shutdown, so a load balancer can still send a request
-after the listener closed. To let endpoint removal finish first, delay the stop
-with a `preStop` hook, such as `sleep 10`, within the pod's
-`terminationGracePeriodSeconds`.
+after the listener closed. A `preStop` delay, such as `sleep 10`, gives the
+endpoint removal time to reach your load balancers, but it cannot guarantee
+that they have stopped routing, and it counts against the pod's
+`terminationGracePeriodSeconds`: keep the delay short enough to leave time for
+requests in flight.
 
 Example Kubernetes probes, with the Service on its default container port 8000:
 
