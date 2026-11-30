@@ -391,6 +391,32 @@ def test_attribute_applog_prefilter_keywords(request, event_manager, job_info):
     assert "Python Exception" in result.symptoms
 
 
+def test_pytorch_cpp_extension_cuda_warning_is_prefiltered(request, event_manager, job_info):
+    """PyTorch's import-time warning on a host without a CUDA runtime is not a failure."""
+    attributor = Attributor.new(event_manager.create_stream(request.node.name), job_info)
+    obs_id = attributor.ingest(
+        make_inbound_observation(
+            ObservationSource.APPLOG,
+            lines=[
+                "/usr/local/lib/python3.12/site-packages/torch/utils/cpp_extension.py:118: UserWarning: "
+                "No CUDA runtime is found, using CUDA_HOME='/usr/local/cuda'"
+            ],
+        )
+    )
+
+    assert attributor.ingested_observations[obs_id].summary == IngestSummary(
+        accepted=0, dropped=Counter({DropReason.PRE_FILTERED: 1})
+    )
+    assert "No CUDA runtime is found" not in attributor.attribute().symptoms
+
+
+def test_bare_no_cuda_runtime_message_is_still_attributed(request, event_manager, job_info):
+    attributor = Attributor.new(event_manager.create_stream(request.node.name), job_info)
+    attributor.ingest(make_inbound_observation(ObservationSource.APPLOG, lines=["No CUDA runtime is found"]))
+
+    assert "No CUDA runtime is found" in attributor.attribute().symptoms
+
+
 def test_attribute_preingested_interleave(request, event_manager, job_info):
     event_stream = event_manager.create_stream(request.node.name)
     attributor = Attributor.new(event_stream, job_info)
