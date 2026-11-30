@@ -77,6 +77,23 @@ def test_selected_nccl_root_keeps_its_source_beside_a_file_error(attribute_logs,
     assert result.outcome_attr.one_source() == source
 
 
+@pytest.mark.parametrize("state", ["FAILED", "PREEMPTED"])
+def test_competing_nccl_errors_keep_only_the_selected_root(attribute_logs, state):
+    """Keep the winning NCCL source while suppressing the competing error."""
+    result = attribute_logs([_NCCL_ERROR, "1: ncclRemoteError", _FILE_ERROR], state=state)
+
+    outcome = result.outcome_attr.value()
+    assert outcome.outcome == "Fail MultiCategory"
+    assert outcome.root_cause_symptom == "ncclRemoteError"
+    assert outcome.doc == "ncclremoteerror"
+    assert set(result.symptoms.symptoms()) == {"ncclRemoteError", "No such file or directory"}
+    source = result.symptoms["ncclRemoteError"].one_source()
+    assert source.datum == "1: ncclRemoteError"
+    assert source.line_num == 2
+    assert {resource.hostname for resource in source.resources} == {"node02"}
+    assert result.outcome_attr.one_source() == source
+
+
 def test_hardware_winner_still_suppresses_secondary_nccl_error(attribute_logs):
     result = attribute_logs(
         [_NCCL_ERROR],
