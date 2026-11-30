@@ -430,12 +430,14 @@ def compile_leaf(
             node_from_ip = emit.get("node_from_ip")
 
             def _proc(groups: dict[str, Any], node: str | None, source: Source, ctx: RuleContext) -> list[EventTriple]:
-                if node_from_ip:
-                    node = _job_node_at(groups[node_from_ip], ctx)
+                # Guards and templates see the logging node; only the event moves.
                 names = _env(groups, source, node, const=consts)
                 functions = bind_functions(base_functions, injecting, source, ctx)
                 if when and not eval_bool(when, names, functions):
                     return []
+                if node_from_ip:
+                    address = groups.get(node_from_ip)
+                    node = _job_node_at(address, ctx) if address else None
                 src = source.derived(rule=derived_rule) if derived_rule else source
                 return [make(node, render_template(symptom_tmpl, names, functions), src, demotion=demotion)]
 
