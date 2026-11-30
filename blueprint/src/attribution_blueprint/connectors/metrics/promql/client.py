@@ -28,7 +28,14 @@ def promql_string(value: str) -> str:
 
 
 class PromQLStatusError(RuntimeError):
-    """The API answered a query with a status other than ``success``."""
+    """The API answered a query without a usable success response.
+
+    ``reason`` says how, without the query name: a status other than ``success``, or a success without a result list.
+    """
+
+    def __init__(self, name: str, reason: str) -> None:
+        super().__init__(f"promql query {name!r} {reason}")
+        self.reason = reason
 
 
 class PrometheusClient:
@@ -82,7 +89,7 @@ class PrometheusClient:
         step: int,
         raise_on_status: bool = False,
     ) -> list[dict[str, Any]]:
-        """Run a range query; with ``raise_on_status``, an API error status raises PromQLStatusError."""
+        """Run a range query; with ``raise_on_status``, a response without usable success raises PromQLStatusError."""
         return self._post_result(
             name=name,
             path="/api/v1/query_range",
@@ -105,7 +112,7 @@ class PrometheusClient:
             payload = {"status": None, "error": "response is not a JSON object"}
         if payload.get("status") != "success":
             if raise_on_status:
-                raise PromQLStatusError(f"promql query {name!r} returned status={payload.get('status')!r}")
+                raise PromQLStatusError(name, f"returned status={payload.get('status')!r}")
             logger.warning(
                 f"promql query {name!r} returned status={payload.get('status')!r}: "
                 f"{payload.get('error') or payload.get('errorType') or '<no detail>'}"
@@ -116,7 +123,7 @@ class PrometheusClient:
         if not isinstance(result, list):
             # A success without a result list is malformed: the query's evidence is missing, not empty.
             if raise_on_status:
-                raise PromQLStatusError(f"promql query {name!r} returned success without a result list")
+                raise PromQLStatusError(name, "returned success without a result list")
             if result is not None or not isinstance(data, dict):
                 logger.warning(f"promql query {name!r} returned a non-list result")
             return []

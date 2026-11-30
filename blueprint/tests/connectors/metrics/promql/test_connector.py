@@ -63,7 +63,7 @@ def test_one_failed_query_makes_the_collection_partial_and_keeps_the_rest(mocker
         source=Source.NODE_METRICS,
         templates={Source.NODE_METRICS: {"a": "{name}", "b": "{name}"}},
     )
-    with pytest.raises(PartialCollectionError, match="query 'b': API status not success") as error:
+    with pytest.raises(PartialCollectionError, match="query 'b': returned status='error'") as error:
         conn.collect(_ctx(nodes=("n1",)))
     assert len(error.value.observations) == 1
 
@@ -468,19 +468,22 @@ def test_a_template_missing_its_argument_makes_the_collection_partial(mocker):
     assert len(error.value.observations) == 1
 
 
+_NO_RESULT = "returned success without a result list"
+
+
 @pytest.mark.parametrize(
-    "body",
+    "body, reason",
     [
-        [1],
-        "not an envelope",
-        {"data": {"result": []}},
-        {"status": "success", "data": [1]},
-        {"status": "success", "data": {"resultType": "matrix"}},
-        {"status": "success", "data": {"resultType": "matrix", "result": {"x": 1}}},
+        ([1], "returned status=None"),
+        ("not an envelope", "returned status=None"),
+        ({"data": {"result": []}}, "returned status=None"),
+        ({"status": "success", "data": [1]}, _NO_RESULT),
+        ({"status": "success", "data": {"resultType": "matrix"}}, _NO_RESULT),
+        ({"status": "success", "data": {"resultType": "matrix", "result": {"x": 1}}}, _NO_RESULT),
     ],
     ids=["array", "string", "no-status", "data-array", "no-result", "result-object"],
 )
-def test_a_malformed_response_fails_its_query_and_keeps_the_other_samples(mocker, body):
+def test_a_malformed_response_fails_its_query_and_keeps_the_other_samples(mocker, body, reason):
     good = mocker.Mock(raise_for_status=mocker.Mock())
     good.json.return_value = {
         "status": "success",
@@ -496,8 +499,9 @@ def test_a_malformed_response_fails_its_query_and_keeps_the_other_samples(mocker
         source=Source.NODE_METRICS,
         templates={Source.NODE_METRICS: {"a": "{name}", "b": "{name}"}},
     )
-    with pytest.raises(PartialCollectionError, match="query 'b'") as error:
+    with pytest.raises(PartialCollectionError) as error:
         conn.collect(_ctx(nodes=("n1",)))
+    assert str(error.value) == f"query 'b': {reason}"
     assert len(error.value.observations) == 1
 
 

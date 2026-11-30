@@ -180,7 +180,7 @@ class PromQLMetricsConnector:
             try:
                 samples.extend(self._query_range(name, query, start_s, end_s, cluster))
             except (RequestException, PromQLStatusError) as e:
-                reason = request_failure_reason(e) if isinstance(e, RequestException) else "API status not success"
+                reason = request_failure_reason(e) if isinstance(e, RequestException) else e.reason
                 logger.warning(f"promql query {name!r} failed: {reason}")
                 issues.append(f"query {name!r}: {reason}")
                 first_error = first_error or e
@@ -212,7 +212,7 @@ class PromQLMetricsConnector:
     ) -> list[PrometheusMetricEntry]:
         """Fetch and map range samples, skipping missing node labels and invalid timestamps.
 
-        An API error status raises PromQLStatusError; non-list results are logged and skipped by the client;
+        A response without usable success raises PromQLStatusError; non-list results are logged and skipped by the client;
         transport, HTTP, JSON and other malformed-data exceptions propagate.
         """
         result = self._client.query_range(
