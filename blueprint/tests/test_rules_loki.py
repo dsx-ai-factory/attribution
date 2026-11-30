@@ -165,3 +165,40 @@ def test_required_names_with_a_dot_match_only_themselves(loki):
     )
     assert loki.query(output["expr"]) == [({"installation_id": inst, "destination": "db.v1"}, 1)]
     assert loki.query(evidence["expr"]) == [({"installation_id": inst, "evidence_source": "sys.log"}, 1)]
+
+
+@pytest.mark.parametrize(
+    ("name", "failure"),
+    [
+        ("AttributionRequiredOutputFailing", {"kind": "delivery", "status": "failed", "destination": "db"}),
+        ("AttributionRequiredEvidenceFailing", {"kind": "evidence", "status": "unavailable", "evidence_source": "s"}),
+        ("AttributionCompletenessDrop", {"kind": "context_started", "status": "running", **_execution("e")}),
+    ],
+)
+def test_a_ticket_check_raises_its_record_alerts_as_tickets_and_a_paging_check_still_pages(loki, name, failure):
+    inst = f"routing-{name}"
+    checks = [
+        {"config": "quiet", "path": "test", "deadline": "1h", "alerts": "ticket"},
+        {"config": "loud", "deadline": "1h"},
+    ]
+    document = {
+        "installations": [
+            {
+                "installation": inst,
+                "owner": "o",
+                "checks": checks,
+                "required_outputs": ["db"],
+                "required_sources": ["s"],
+                "min_completeness": 0.9,
+            }
+        ]
+    }
+    rules = _loki_alerts(document, name)
+    failure = {"installation_id": inst, "source": "report", **failure}
+
+    def routed_to(config: str, path: str | None, ago: int) -> list[str | None]:
+        loki.push([(ago, {**failure, "config": config, **({} if path is None else {"path": path})})])
+        return sorted((rule["labels"].get("alerts") or "page" for rule in rules if loki.query(rule["expr"])))
+
+    assert routed_to("quiet", "test", 120) == ["ticket"]
+    assert routed_to("loud", None, 60) == ["page", "ticket"]

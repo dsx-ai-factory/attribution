@@ -280,7 +280,10 @@ the Service and the evidence backends.
 
 A check's `alerts` field sets how its own alerts reach people: `page` (the
 default), `ticket` or `none`, such as for a test configuration whose jobs
-inject errors on purpose. `AttributionAlertNoise` raises a ticket when an
+inject errors on purpose. The Loki rules that page render a second rule over
+the records of `ticket` checks, labelled `alerts="ticket"`, so those checks'
+failed outputs, evidence and completeness raise tickets as well.
+`AttributionAlertNoise` raises a ticket when an
 installation pages for more than three different problems in 24 hours. With
 `log_flood` set, the Loki ruler raises `AttributionEvidenceLogFlood` for a
 host that writes more log lines a minute than the limit, counting in Loki so

@@ -482,8 +482,53 @@ class RuleRenderer:
         records = f'{self._records} | json | installation_id="{inst.installation}"'
         for check in inst.checks:
             if check.alerts == "none":
-                # Records omit an unset path, and an absent label equals "".
-                records += f' | (config!="{check.config}" or path!="{check.path or ""}")'
+                records += f" | {_not_check(check)}"
+        static = {"installation": inst.installation, "owner": inst.owner}
+        for routed, routing in _routes(records, inst.checks):
+            yield from self._paged_record_alerts(inst, tier, routed, {**static, **routing})
+        if inst.log_flood is not None:
+            flood = inst.log_flood
+            yield self._alert(
+                "AttributionEvidenceLogFlood",
+                f"topk(10, sum by ({flood.host_label}) (rate({flood.selector} [5m]))) * 60"
+                f" > {flood.max_lines_per_minute}",
+                tier,
+                _TICKET,
+                f"Host {{{{ $labels.{flood.host_label} }}}} writes {{{{ $value | humanize }}}} log lines a minute;"
+                " evidence queries for its jobs can slow down or be cut off.",
+                "evidence-log-flood",
+                (flood.host_label,),
+                static=static,
+            )
+        yield self._alert(
+            "AttributionServiceProbeFailing",
+            f'sum by (installation_id) (count_over_time({records} | kind="probe" | component="attribution_service"'
+            f' | status=~"failed|unreachable" [{window}])) > 0',
+            tier,
+            _TICKET,
+            "Passes of {{ $labels.installation_id }} could not reach a ready Attribution Service; this installation's"
+            " own probe, not the Service's shared readiness, says so.",
+            "service-probe-failing",
+            ("installation_id",),
+            static=static,
+        )
+        yield self._alert(
+            "AttributionReadBackFailing",
+            f'sum by (installation_id, destination) (count_over_time({records} | kind="delivery" | source="probe"'
+            f' | status="failed" [{window}])) > 0',
+            tier,
+            _TICKET,
+            "Acknowledged results could not be found in {{ $labels.destination }} of {{ $labels.installation_id }}.",
+            "read-back-failing",
+            ("installation_id", "destination"),
+            static=static,
+        )
+
+    def _paged_record_alerts(
+        self, inst: Installation, tier: Tier, records: str, labels: dict[str, str]
+    ) -> Iterator[dict[str, Any]]:
+        """The record alerts that page, over ``records`` of the checks that ``labels`` route."""
+        window = f"{tier.window_seconds}s"
         summary = 'execution_context_id=""'
         if inst.required_sources:
             yield self._alert(
@@ -497,7 +542,7 @@ class RuleRenderer:
                 " collected or sent.",
                 "required-evidence-failing",
                 ("installation_id", "evidence_source"),
-                static={"installation": inst.installation, "owner": inst.owner},
+                static=labels,
             )
         if inst.required_outputs:
             yield self._alert(
@@ -510,7 +555,7 @@ class RuleRenderer:
                 "Results did not reach required output {{ $labels.destination }} of {{ $labels.installation_id }}.",
                 "required-output-failing",
                 ("installation_id", "destination"),
-                static={"installation": inst.installation, "owner": inst.owner},
+                static=labels,
             )
         if inst.min_completeness is not None:
             yield self._alert(
@@ -523,45 +568,8 @@ class RuleRenderer:
                 " often it was retried.",
                 "completeness-drop",
                 ("installation_id", "config"),
-                static={"installation": inst.installation, "owner": inst.owner},
+                static=labels,
             )
-        if inst.log_flood is not None:
-            flood = inst.log_flood
-            yield self._alert(
-                "AttributionEvidenceLogFlood",
-                f"topk(10, sum by ({flood.host_label}) (rate({flood.selector} [5m]))) * 60"
-                f" > {flood.max_lines_per_minute}",
-                tier,
-                _TICKET,
-                f"Host {{{{ $labels.{flood.host_label} }}}} writes {{{{ $value | humanize }}}} log lines a minute;"
-                " evidence queries for its jobs can slow down or be cut off.",
-                "evidence-log-flood",
-                (flood.host_label,),
-                static={"installation": inst.installation, "owner": inst.owner},
-            )
-        yield self._alert(
-            "AttributionServiceProbeFailing",
-            f'sum by (installation_id) (count_over_time({records} | kind="probe" | component="attribution_service"'
-            f' | status=~"failed|unreachable" [{window}])) > 0',
-            tier,
-            _TICKET,
-            "Passes of {{ $labels.installation_id }} could not reach a ready Attribution Service; this installation's"
-            " own probe, not the Service's shared readiness, says so.",
-            "service-probe-failing",
-            ("installation_id",),
-            static={"installation": inst.installation, "owner": inst.owner},
-        )
-        yield self._alert(
-            "AttributionReadBackFailing",
-            f'sum by (installation_id, destination) (count_over_time({records} | kind="delivery" | source="probe"'
-            f' | status="failed" [{window}])) > 0',
-            tier,
-            _TICKET,
-            "Acknowledged results could not be found in {{ $labels.destination }} of {{ $labels.installation_id }}.",
-            "read-back-failing",
-            ("installation_id", "destination"),
-            static={"installation": inst.installation, "owner": inst.owner},
-        )
 
     # --- helpers -----------------------------------------------------------
 
@@ -965,6 +973,24 @@ def _series(record: str, value: int, labels: dict[str, str]) -> dict[str, Any]:
 
 def _opt(key: str, value: str | None) -> dict[str, str]:
     return {} if value is None else {key: value}
+
+
+def _not_check(check: Check) -> str:
+    """A LogQL label filter that drops the records of one check. Records omit an unset path, which equals ""."""
+    return f'(config!="{check.config}" or path!="{check.path or ""}")'
+
+
+def _routes(records: str, checks: Iterable[Check]) -> Iterator[tuple[str, dict[str, str]]]:
+    """Split records by how their paged alerts reach people: checks that page, then checks set to ``alerts: ticket``.
+
+    Alerts on the ticket checks' records carry ``alerts="ticket"``, which Alertmanager routes to tickets, as it does
+    for the metric alerts of those checks.
+    """
+    ticket = [check for check in checks if check.alerts == _TICKET]
+    yield records + "".join(f" | {_not_check(check)}" for check in ticket), {}
+    if ticket:
+        matches = " or ".join(f'(config="{check.config}" and path="{check.path or ""}")' for check in ticket)
+        yield f"{records} | ({matches})", {"alerts": _TICKET}
 
 
 def _any_of(label: str, names: Iterable[str]) -> str:

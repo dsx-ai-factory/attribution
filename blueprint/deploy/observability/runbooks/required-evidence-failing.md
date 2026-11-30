@@ -37,9 +37,9 @@ What the alert does not mean:
 | Window | The tier's window: with the default tiers, 30 minutes (`M5`, `M4`), 1 hour (`M3`), 3 hours (`M2`, `M1`), 3 days (`M0`), over the record timestamps that the log platform stores. |
 | Evaluation interval (tier) | The tier's `interval`. With the default tiers, 1 minute for `M5` and 5 minutes otherwise. |
 | Pending (`for`) | `(consecutive_checks - 1) × interval` of the tier. With the default tiers, 2 minutes (`M5`), 10 minutes (`M4`), 15 minutes (`M3`), 20 minutes (`M2`, `M1`, `M0`). A `tiers` entry in the expectations can change these values. |
-| Labels | `severity="page"`, `installation`, `owner`, `installation_id`, `evidence_source`. |
+| Labels | `severity="page"`, `installation`, `owner`, `installation_id`, `evidence_source`; `alerts="ticket"` on the rule over the records of checks set to `alerts: ticket`, which Alertmanager routes to tickets. |
 | Deduplication key | `attribution:<installation_id>:<evidence_source>:required-evidence-failing` |
-| Expectation fields | `required_sources`, `tier`, `retired`. Maintenance applies only through alert manager inhibition. |
+| Expectation fields | `required_sources`, `checks[].alerts`, `tier`, `retired`. Maintenance applies only through alert manager inhibition. |
 
 ## Steps
 
