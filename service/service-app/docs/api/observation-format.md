@@ -67,8 +67,8 @@ Omitted or null means no resources are declared. Otherwise either the exact stri
   * An array with replicas and no node counts as declaring no node
 * A replica's `address` is the address of the process that wrote the entry, such as a pod IP.
   The service maps it to the entry's declared node, and rules that find that address in a log
-  line resolve it to the node. An address declared on more than one node names neither. An address is known once
-  the observation that declares it is ingested; it does not change lines ingested earlier.
+  line of the same observation resolve it to the node. Only entries inside the observation's
+  `time_interval` count, and an address declared on more than one node names neither.
 * The hostname is compared in lowercase against the workload's node list, and a
   fully qualified name matches its short form. **IP addresses are not resolved.**
 * `"AllJobResources"` counts the entry against every node of the workload and

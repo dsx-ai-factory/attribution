@@ -331,7 +331,6 @@ def test_ip_field_puts_each_rows_address_on_its_replica(mocker):
         [{"kind": "node", "hostname": "node-12"}, {"kind": "replica", "name": "worker-1"}],
         [{"kind": "node", "hostname": "node-12"}],
     ]
-    assert "address_nodes" not in context
 
 
 def test_without_ip_field_replicas_carry_no_address(mocker):

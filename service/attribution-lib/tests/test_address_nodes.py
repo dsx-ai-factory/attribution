@@ -8,11 +8,12 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from attribution_lib.address_nodes import AddressNodes
+from attribution_lib.address_nodes import replica_address_nodes
 from attribution_lib.attributor import Attributor
 from attribution_lib.checkpoint_backends import MemoryCheckpointBackend
 from attribution_lib.hostlist import parse_hostlist
 from attribution_lib.job_info import JobInfoBuilder
+from attribution_lib.observation import Observation
 from attribution_lib.observation.inbound import (
     Context as ObservationContext,
     Format as ObservationFormat,
@@ -43,11 +44,15 @@ def _entry(body, node=None, replica=None, address=None, minute=1):
     return entry
 
 
-def _observation(entries, source=ObservationSource.APPLOG, fmt=ObservationFormat.ENTRY_TIMESERIES):
+def _inbound(entries, source=ObservationSource.APPLOG, fmt=ObservationFormat.ENTRY_TIMESERIES):
     context = ObservationContext(
         time_interval=TimeInterval(START, START + timedelta(hours=1)), source=source, format=fmt, timezone=TZ
     )
     return InboundObservation(context, entries)
+
+
+def _nodes(entries, **kwargs):
+    return replica_address_nodes(Observation.from_inbound_observation(_inbound(entries, **kwargs)))
 
 
 @pytest.fixture
@@ -69,28 +74,24 @@ def job_info():
     )
 
 
-class TestAddressNodes:
+class TestReplicaAddressNodes:
     def test_maps_each_address_to_its_entries_node(self):
-        addresses = AddressNodes()
-        addresses.add_observation(
-            _observation(
-                [
-                    _entry("a", "Node1", "head-0", HEAD_IP),
-                    _entry("b", "node3", "worker-0", WORKER_IP),
-                    _entry("c", "node3", "worker-0", WORKER_IP),
-                    _entry("d", "node2", "worker-1"),
-                ]
-            )
-        )
-        assert addresses.mapping() == {HEAD_IP: "node1", WORKER_IP: "node3"}
+        entries = [
+            _entry("a", "Node1", "head-0", HEAD_IP),
+            _entry("b", "node3", "worker-0", WORKER_IP),
+            _entry("c", "node3", "worker-0", WORKER_IP),
+            _entry("d", "node2", "worker-1"),
+            {"body": "untimed", "resources": [{"kind": "node", "hostname": "node2"}]},
+        ]
+        assert _nodes(entries) == {HEAD_IP: "node1", WORKER_IP: "node3"}
 
-    def test_an_address_on_two_nodes_names_neither_for_good(self):
-        addresses = AddressNodes()
-        addresses.add_observation(
-            _observation([_entry("a", "node2", "worker-0", WORKER_IP), _entry("b", "node3", "worker-1", WORKER_IP)])
-        )
-        addresses.add_observation(_observation([_entry("c", "node3", "worker-1", WORKER_IP)]))
-        assert addresses.mapping() == {}
+    def test_an_address_on_two_nodes_names_neither(self):
+        entries = [_entry("a", "node2", "worker-0", WORKER_IP), _entry("b", "node3", "worker-1", WORKER_IP)]
+        assert _nodes(entries) == {}
+
+    def test_entries_outside_the_window_add_nothing(self):
+        entries = [_entry("a", "node2", "worker-0", WORKER_IP, minute=-5), _entry("b", "node3", "worker-1", HEAD_IP)]
+        assert _nodes(entries) == {HEAD_IP: "node3"}
 
     @pytest.mark.parametrize(
         "resources",
@@ -108,16 +109,10 @@ class TestAddressNodes:
         ],
     )
     def test_entries_without_exactly_one_node_add_nothing(self, resources):
-        addresses = AddressNodes()
-        addresses.add_observation(_observation([{"body": "a", "resources": resources}]))
-        assert addresses.mapping() == {}
+        assert _nodes([{"body": "a", "resources": resources}]) == {}
 
     def test_other_formats_add_nothing(self):
-        addresses = AddressNodes()
-        addresses.add_observation(
-            _observation(["a"], source=ObservationSource.JOB_KEYWORDS, fmt=ObservationFormat.STRING_LIST)
-        )
-        assert addresses.mapping() == {}
+        assert _nodes(["a"], source=ObservationSource.JOB_KEYWORDS, fmt=ObservationFormat.STRING_LIST) == {}
 
 
 def test_replica_address_is_optional_and_not_part_of_the_key():
@@ -139,11 +134,12 @@ def test_extended_hostname_mapping_keeps_the_callers_mapping():
 def _ray_line_resources(event_stream):
     rows = event_stream.query_raw("SELECT resources FROM events WHERE source_datum = ?", [RAY_LINE])
     assert rows
-    return {row[0] for row in rows}
+    (resources,) = {row[0] for row in rows}
+    return resources
 
 
+# Ray forwards the worker's line into the driver's log on the head node.
 APPLOG = [
-    # Ray forwards the worker's line into the driver's log on the head node.
     _entry(RAY_LINE, "node1", "head-0", HEAD_IP, minute=2),
     _entry("worker started", "node3", "worker-0", WORKER_IP, minute=1),
 ]
@@ -151,10 +147,9 @@ APPLOG = [
 
 def test_ingest_resolves_a_ray_prefix_through_replica_addresses(request, event_manager, job_info):
     attributor = Attributor.new(event_manager.create_stream(request.node.name), job_info)
-    attributor.ingest(_observation(APPLOG))
-    result = attributor.attribute()
+    attributor.ingest(_inbound(APPLOG))
 
-    (resources,) = _ray_line_resources(result.event_stream)
+    resources = _ray_line_resources(attributor.attribute().event_stream)
     assert "node3" in resources
     assert "node1" not in resources
 
@@ -162,35 +157,23 @@ def test_ingest_resolves_a_ray_prefix_through_replica_addresses(request, event_m
 def test_ingest_batch_resolves_a_ray_prefix_through_replica_addresses(request, event_manager, job_info):
     attributor = Attributor.new(event_manager.create_stream(request.node.name), job_info)
     backend = MemoryCheckpointBackend()
-    attributor.ingest_batch([_observation(APPLOG)], backend)
-    result = attributor.attribute(backend)
+    attributor.ingest_batch([_inbound(APPLOG)], backend)
 
-    (resources,) = _ray_line_resources(result.event_stream)
+    resources = _ray_line_resources(attributor.attribute(backend).event_stream)
     assert "node3" in resources
     assert "node1" not in resources
 
 
 def test_without_addresses_a_ray_line_keeps_the_collected_node(request, event_manager, job_info):
     attributor = Attributor.new(event_manager.create_stream(request.node.name), job_info)
-    attributor.ingest(_observation([_entry(RAY_LINE, "node1", "head-0", minute=2)]))
-    result = attributor.attribute()
+    attributor.ingest(_inbound([_entry(RAY_LINE, "node1", "head-0", minute=2)]))
 
-    (resources,) = _ray_line_resources(result.event_stream)
-    assert "node1" in resources
+    assert "node1" in _ray_line_resources(attributor.attribute().event_stream)
 
 
-def test_replica_addresses_merge_with_the_callers_mapping(request, event_manager, job_info):
+def test_the_callers_mapping_resolves_addresses_the_observation_does_not_declare(request, event_manager, job_info):
     attributor = Attributor.new(event_manager.create_stream(request.node.name), job_info)
-    seen = {}
+    with hostname_mapping({WORKER_IP: "node2"}):
+        attributor.ingest(_inbound([_entry(RAY_LINE, "node1", "head-0", HEAD_IP, minute=2)]))
 
-    def record(*_args, **_kwargs):
-        seen["head"] = get_hostname(HEAD_IP)
-        seen["worker"] = get_hostname(WORKER_IP)
-        seen["peer"] = get_hostname("198.51.100.9")
-
-    with hostname_mapping({"198.51.100.9": "node2", WORKER_IP: "stale"}):
-        attributor.ingest(_observation(APPLOG))
-        attributor._run_attribution = record
-        attributor.attribute()
-
-    assert seen == {"head": "node1", "worker": "node3", "peer": "node2"}
+    assert "node2" in _ray_line_resources(attributor.attribute().event_stream)
