@@ -490,4 +490,3 @@ def test_a_response_that_is_not_a_promql_envelope_keeps_the_other_samples(mocker
     except PartialCollectionError as error:
         observations = error.observations
     assert len(observations) == 1
-
