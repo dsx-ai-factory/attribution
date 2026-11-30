@@ -382,10 +382,12 @@ class RuleRenderer:
         }
         yield self._alert(
             "AttributionReportingDropped",
-            "sum(increase(attribution_reporting_dropped_total[1h])) > 0",
+            # A short run that drops records pushes one sample, which increase() cannot see; the time of the last
+            # drop can be read from that one sample.
+            "time() - max(last_over_time(attribution_reporting_last_dropped_timestamp_seconds[1h])) < 3600",
             tier,
             _TICKET,
-            "Operational records were dropped in the last hour; their history is incomplete.",
+            "Operational records were dropped {{ $value | humanizeDuration }} ago; their history is incomplete.",
             "reporting-dropped",
             (),
         )

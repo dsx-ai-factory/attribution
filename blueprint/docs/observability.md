@@ -468,6 +468,7 @@ are exported today; `planned` metrics are being added.
 | `nvidia_attribution_service_readiness_check` | gauge | `1` | `check` | attribution_service | existing | 1 while one readiness check passes, otherwise 0. |
 | `nvidia_attribution_service_pending_cleanups` | gauge | `{attributor}` | none | attribution_service | existing | Attributors whose resources wait to be released after a failed cleanup. |
 | `attribution.reporting.dropped` | counter | `{record}` | none | blueprint | existing | Operational records that could not be written. |
+| `attribution.reporting.last_dropped.timestamp` | gauge | `s` | none | blueprint | existing | Unix time an operational record was last dropped; absent until the first drop. |
 | `attribution.daemon.ready` | gauge | `1` | `cluster`, `namespace` | blueprint | existing | 1 while the Kubernetes daemon is ready. |
 | `attribution.daemon.watches.disabled` | gauge | `{watch}` | `cluster`, `namespace` | blueprint | existing | Watches the Kubernetes daemon has disabled. |
 

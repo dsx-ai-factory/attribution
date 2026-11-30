@@ -354,3 +354,13 @@ def test_the_oldest_waiting_job_advances_as_the_pass_finishes_jobs(reader):
     assert _value(reader, "attribution.contexts.oldest_pending.end.timestamp", **labels) == ended[0].timestamp()
     pass_metrics.finish()
     assert _value(reader, "attribution.contexts.oldest_pending.end.timestamp", **labels) == 0
+
+
+def test_a_dropped_record_marks_the_time_of_the_last_drop(reader, tmp_path):
+    from attribution_blueprint.reporting import RecordLog
+
+    log = RecordLog(str(tmp_path / "missing" / "records.jsonl"))
+    before = time.time()
+    log.write({"kind": "pass_started"})
+    assert log.dropped == 1
+    assert _value(reader, "attribution.reporting.last_dropped.timestamp") >= before

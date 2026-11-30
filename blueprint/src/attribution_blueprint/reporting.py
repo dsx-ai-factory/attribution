@@ -24,7 +24,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from time import monotonic_ns
+from time import monotonic_ns, time
 from typing import Any, TextIO
 
 import requests
@@ -83,6 +83,32 @@ _EXECUTION_KEYS = (
 _dropped = metrics.get_meter("attribution_blueprint").create_counter(
     "attribution.reporting.dropped", unit="{record}", description="Operational records that could not be written."
 )
+
+
+class _LastDrop:
+    """When a record was last dropped, as a gauge that one pushed sample is enough to alert on.
+
+    A counter needs two samples in a window before ``increase()`` sees a drop, which a short run that drops records
+    once never gives. The gauge reports nothing until the first drop.
+    """
+
+    def __init__(self) -> None:
+        self._at: float | None = None
+        metrics.get_meter("attribution_blueprint").create_observable_gauge(
+            "attribution.reporting.last_dropped.timestamp",
+            callbacks=[self._observe],
+            unit="s",
+            description="Unix time an operational record was last dropped.",
+        )
+
+    def mark(self) -> None:
+        self._at = time()
+
+    def _observe(self, _options: metrics.CallbackOptions) -> list[metrics.Observation]:
+        return [] if self._at is None else [metrics.Observation(self._at)]
+
+
+_last_drop = _LastDrop()
 DEFAULT_HEARTBEAT_SECONDS = 60
 MAX_HEARTBEAT_SECONDS = 3600
 _MAX_SELECTOR_IDS = 100
@@ -222,6 +248,7 @@ class RecordLog:
     def _drop(self, error: BaseException) -> None:
         self.dropped += 1
         _dropped.add(1)
+        _last_drop.mark()
         if self.dropped == 1:
             logger.warning(f"operational reporting failed, records are dropped: {redact_text(str(error))}")
 

@@ -30,8 +30,8 @@ What the alert does not mean:
 | Parameter | Value |
 | --- | --- |
 | Source | Prometheus |
-| Expression | `sum(increase(attribution_reporting_dropped_total[1h])) > 0` |
-| Window | 1 hour. |
+| Expression | `time() - max(last_over_time(attribution_reporting_last_dropped_timestamp_seconds[1h])) < 3600` |
+| Window | 1 hour: the alert fires for a drop as soon as one sample of the gauge arrives, such as a short run's push at exit, and resolves an hour after the last drop. |
 | Evaluation interval (tier) | 1 minute, in the global alert group. |
 | Pending (`for`) | 4 minutes. |
 | Labels | `severity="ticket"`. The sum removes every other label. |
@@ -40,12 +40,20 @@ What the alert does not mean:
 
 ## Steps
 
-1. Find the processes that dropped records. The counter has no labels of its
-   own, so group it by the labels that your scrape or collector adds:
+1. Find the processes that dropped records, and when. The metrics have no
+   labels of their own, so group them by the labels that your scrape or
+   collector adds, such as `job`, `instance` or `service_instance_id`:
 
    ```promql
-   sum by (job, instance, installation) (increase(attribution_reporting_dropped_total[1h]))
+   time() - last_over_time(attribution_reporting_last_dropped_timestamp_seconds[1h])
    ```
+
+   ```promql
+   last_over_time(attribution_reporting_dropped_total[1h])
+   ```
+
+   The installation shows in the records that were written: a gap in `seq`
+   within one `pass_id` marks the dropped ones.
 
 2. Read the Blueprint log, on standard error, of the passes at that time. Look
    for `operational reporting failed, records are dropped:` and
@@ -73,9 +81,9 @@ What the alert does not mean:
 
 ## Confirm recovery
 
-`sum(increase(attribution_reporting_dropped_total[1h]))` returns `0`. The
-alert resolves up to one hour after the last drop, when the drop leaves the
-window.
+No new drop: `attribution_reporting_last_dropped_timestamp_seconds` stops
+changing, and the next pass writes every `seq` without a gap. The alert
+resolves one hour after the last drop.
 
 ## Maintenance and retired installations
 

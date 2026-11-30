@@ -891,3 +891,23 @@ def test_a_check_in_maintenance_reaches_no_one_until_the_window_ends(tmp_path):
 def _labels_of(name: str, labels: dict[str, str]) -> str:
     inner = ", ".join(f'{key}="{value}"' for key, value in sorted(labels.items()))
     return f"{name}{{{inner}}}"
+
+
+def test_one_isolated_drop_alerts_and_resolves_an_hour_later(tmp_path, rules):
+    """A short run that drops records pushes one sample at exit; that alone fires the alert."""
+    dropped = _series(
+        "attribution_reporting_last_dropped_timestamp_seconds", {"job": "attribution-blueprint"}, "_x2 120 _x120"
+    )
+    alert = {
+        "exp_labels": {"severity": "ticket"},
+        "exp_annotations": {
+            "summary": "Operational records were dropped 8m 0s ago; their history is incomplete.",
+            "runbook_url": f"{RUNBOOKS}/reporting-dropped.md",
+            "dedup_key": "attribution:reporting-dropped",
+        },
+    }
+    tests = [
+        {"eval_time": "10m", "alertname": "AttributionReportingDropped", "exp_alerts": [alert]},
+        {"eval_time": "63m", "alertname": "AttributionReportingDropped", "exp_alerts": []},
+    ]
+    _run(tmp_path, rules, [dropped, _fresh_events()], tests)

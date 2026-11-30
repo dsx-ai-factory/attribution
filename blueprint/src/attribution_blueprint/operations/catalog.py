@@ -690,6 +690,14 @@ _ADDED_BLUEPRINT = (
         "Operational records that could not be written.",
     ),
     _added(
+        "attribution.reporting.last_dropped.timestamp",
+        Instrument.GAUGE,
+        "s",
+        (),
+        Area.AVAILABILITY,
+        "Unix time an operational record was last dropped; absent until the first drop.",
+    ),
+    _added(
         "attribution.daemon.ready",
         Instrument.GAUGE,
         "1",
