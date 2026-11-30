@@ -22,9 +22,11 @@ from attribution_lib.declarative.expressions import (
     render_template,
 )
 from attribution_lib.events import DemotionTypes
+from attribution_lib.exceptions import UnknownNodeError
 from attribution_lib.rule_helpers import _bad, _interesting
 from attribution_lib.rule_types.definitions import EventTriple, ExtractorProcessor, RuleContext
 from attribution_lib.sources import Source
+from attribution_lib.utils import get_hostname
 
 # Re-exported for callers that import ``LoadError`` from this module (loader, tests).
 __all__ = [
@@ -360,6 +362,20 @@ def compile_processor(func: Callable[..., Any], *, rule_name: str) -> ExtractorP
     return _proc
 
 
+def _job_node_at(address: str, ctx: RuleContext) -> str | None:
+    """Return the job node at *address*, or None when the address names no job node.
+
+    The hostname mapping resolves the address; an unmapped address matches only a
+    job node named by that address.
+    """
+    if ctx.job_info is None:
+        return None
+    try:
+        return ctx.job_info.verify_node(get_hostname(address))  # type: ignore[no-any-return]
+    except UnknownNodeError:
+        return None
+
+
 def _resolve_demotion(
     demotion: dict[str, Any] | str | None, *, rule_name: str
 ) -> dict[DemotionTypes, Any] | str | None:
@@ -409,8 +425,13 @@ def compile_leaf(
             symptom_tmpl = emit["symptom"]
             demotion = _resolve_demotion(emit.get("demotion"), rule_name=rule_name)
             make = _bad if etype == "bad_node" else _interesting
+            # A capture holding the address of the node the line is about, which can differ from the logging node.
+            # An address that names no job node gives a job-level event.
+            node_from_ip = emit.get("node_from_ip")
 
             def _proc(groups: dict[str, Any], node: str | None, source: Source, ctx: RuleContext) -> list[EventTriple]:
+                if node_from_ip:
+                    node = _job_node_at(groups[node_from_ip], ctx)
                 names = _env(groups, source, node, const=consts)
                 functions = bind_functions(base_functions, injecting, source, ctx)
                 if when and not eval_bool(when, names, functions):

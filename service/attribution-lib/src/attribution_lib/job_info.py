@@ -160,6 +160,10 @@ class JobInfo(NamedTuple):
     num_gpus: int
     # Derived from node_to_ranks at build() time. Stored here so clients can read ranks-per-node in constant time .
     RANKS_PER_NODE: float
+    # Derived from node_from_rank at build() time, so code that runs per log line doesn't scan the rank map.
+    # max_rank is -1 and num_ranked_nodes is 0 when no node runs ranks.
+    max_rank: int
+    num_ranked_nodes: int
     framework: str
     timezone: ZoneInfo
 
@@ -294,14 +298,36 @@ class JobInfo(NamedTuple):
             return self.verify_node(actual_node)
         raise UnidentifiableNodeError(line)
 
+    def ray_emitter_node(self, line: str) -> Optional[str]:
+        """Return the job node of the Ray process that wrote this line, or None.
+
+        Ray's prefix names the process by address. An address that the hostname
+        mapping or the job's own node names identify as a job node is that node.
+
+        Args:
+            line: One application-log line.
+
+        Returns:
+            The job node, or None if the line has no Ray prefix or the address is
+            not a job node.
+        """
+        if (ip := utils.ray_prefix_ip(line)) is None:
+            return None
+        try:
+            return self.verify_node(utils.get_hostname(ip))
+        except UnknownNodeError:
+            return None
+
     def applog_extract_node(self, line: str) -> str:
         """Try to get a valid node out of this applog line, or raise an error.
 
-        NCCL lines often carry both a hostname and an srun rank. Prefer the
-        hostname when it belongs to this job. If it does not (shared cycle
-        logs, fixtures with synthetic hostnames), fall back to the rank so
-        in-job rank prefixes still map.
+        A Ray prefix naming a job node wins. NCCL lines often carry both a
+        hostname and an srun rank. Prefer the hostname when it belongs to this
+        job. If it does not (shared cycle logs, fixtures with synthetic
+        hostnames), fall back to the rank so in-job rank prefixes still map.
         """
+        if (ray_node := self.ray_emitter_node(line)) is not None:
+            return ray_node
         node, rank = utils.applog_extract_node_rank(line)
         if node is not None:
             try:
@@ -657,6 +683,8 @@ class JobInfoBuilder:
         )
 
         node_from_rank: dict[int, str] = {r: n for n, ranks in self._node_to_ranks.items() for r in ranks}
+        derived_max_rank = max(node_from_rank, default=-1)
+        derived_num_ranked_nodes = len(set(node_from_rank.values()))
 
         scheduler = normalize_scheduler_identity(self._scheduler)
 
@@ -686,6 +714,8 @@ class JobInfoBuilder:
             last_tflops_time=self._last_tflops_time,
             num_gpus=derived_num_gpus,
             RANKS_PER_NODE=derived_rpn,
+            max_rank=derived_max_rank,
+            num_ranked_nodes=derived_num_ranked_nodes,
             framework=self._framework,
             l_context=context,
             job_script_content=self._job_script_content,

@@ -35,6 +35,7 @@ from attribution_lib.observation.processing import (
 from attribution_lib.resources import Node, Replica
 from attribution_lib.resources.resource_set import ResourceSetClass
 from attribution_lib.rules_engine import process_observation_source
+from attribution_lib.utils import hostname_mapping
 from test_support.helpers import observation_base
 
 JOB_NODE = "fake-node-a"
@@ -422,6 +423,80 @@ class TestTimeseriesEntry:
         assert [link_down.node(syslog_job_info), node_down.node(syslog_job_info)] == [JOB_NODE, OTHER_JOB_NODE]
         with pytest.raises(UnknownResourceError):
             unparsed.node(syslog_job_info)
+
+
+class TestRayPrefix:
+    """A Ray-forwarded applog line belongs to the job node at its prefix's last ip=."""
+
+    WORKER_IP = "192.0.2.24"
+
+    @pytest.mark.parametrize(
+        ("nodes", "mapping", "body", "resources", "expected"),
+        [
+            pytest.param(
+                [JOB_NODE, OTHER_JOB_NODE],
+                {WORKER_IP: OTHER_JOB_NODE},
+                f"(TrainWorker pid=4321, ip={WORKER_IP}) RuntimeError: boom",
+                NODE_RESOURCE,
+                OTHER_JOB_NODE,
+                id="mapped_address",
+            ),
+            pytest.param(
+                [JOB_NODE, OTHER_JOB_NODE],
+                {WORKER_IP: OTHER_JOB_NODE},
+                f"\x1b[36m(TrainWorker pid=4321, ip=198.51.100.9)\x1b[0m (EngineCore pid=7) "
+                f"\x1b[33m(raylet, ip={WORKER_IP})\x1b[0m RuntimeError: boom",
+                NODE_RESOURCE,
+                OTHER_JOB_NODE,
+                id="colored_nested_prefixes_use_the_last_address",
+            ),
+            pytest.param(
+                [JOB_NODE, OTHER_JOB_NODE],
+                {WORKER_IP: OTHER_JOB_NODE},
+                f"(TrainWorker pid=4321, ip={WORKER_IP}) RuntimeError: boom",
+                None,
+                OTHER_JOB_NODE,
+                id="undeclared_node",
+            ),
+            pytest.param(
+                ["198.51.100.7", "198.51.100.8"],
+                {},
+                "(TrainWorker pid=4321, ip=198.51.100.8) RuntimeError: boom",
+                [{"kind": "node", "hostname": "198.51.100.7"}],
+                "198.51.100.8",
+                id="address_is_a_job_node_name",
+            ),
+            pytest.param(
+                [JOB_NODE, OTHER_JOB_NODE],
+                {},
+                f"(TrainWorker pid=4321, ip={WORKER_IP}) RuntimeError: boom",
+                NODE_RESOURCE,
+                JOB_NODE,
+                id="unmapped_address_keeps_the_collected_node",
+            ),
+            pytest.param(
+                [JOB_NODE, OTHER_JOB_NODE],
+                {WORKER_IP: OUT_OF_JOB_NODE},
+                f"(TrainWorker pid=4321, ip={WORKER_IP}) RuntimeError: boom",
+                NODE_RESOURCE,
+                JOB_NODE,
+                id="address_of_a_node_outside_the_job_keeps_the_collected_node",
+            ),
+            pytest.param(
+                [JOB_NODE, OTHER_JOB_NODE],
+                {WORKER_IP: OTHER_JOB_NODE},
+                f"RuntimeError: boom (TrainWorker pid=4321, ip={WORKER_IP})",
+                NODE_RESOURCE,
+                JOB_NODE,
+                id="address_not_in_a_leading_prefix",
+            ),
+        ],
+    )
+    def test_node(self, simple_job_factory, timezone, nodes, mapping, body, resources, expected):
+        job_info = simple_job_factory(nodes=nodes)
+        with hostname_mapping(mapping):
+            (made,) = observation_base(job_info, timezone, ObservationSource.APPLOG, [entry(body, resources=resources)])
+            assert made.node(job_info) == expected
 
 
 METRIC_BODY = "time: 1718452800, metric_name: up, metric_value: 0, threshold: None, cluster: c1, node: x, component: "
