@@ -5267,6 +5267,36 @@ class TestCudaOomTeardownCascade:
 
         assert self._XID45 in symptoms
 
+    _ECC = "cudaErrorECCUncorrectable"
+
+    def _add_ecc(self, obs_ctx, bad_nodes):
+        """An independent uncorrectable ECC error on node04, ten seconds before the OOM."""
+        ecc = SourceSet(self._ECC)
+        ecc.add(_make_source(obs_ctx, line_num=1)._replace(time=self._OOM_TIME - timedelta(seconds=10)))
+        bad_nodes.add(["node04"], ecc)
+
+    def test_teardown_xid_does_not_hide_an_ecc_error(self, stream, obs_ctx, job_info):
+        bad_nodes = self._bad_nodes(obs_ctx, [self._OOM_TIME + timedelta(seconds=38)])
+        self._add_ecc(obs_ctx, bad_nodes)
+
+        symptoms = calculate_symptoms(
+            event_stream=stream, job_info=job_info._replace(nodes=[*self._NODES, "node04"]), my_bad_nodes=bad_nodes
+        )
+
+        assert self._XID45 not in symptoms
+        assert self._ECC in symptoms
+
+    def test_an_independent_xid_still_hides_an_ecc_error(self, stream, obs_ctx, job_info):
+        bad_nodes = self._bad_nodes(obs_ctx, [self._OOM_TIME + timedelta(seconds=151)])
+        self._add_ecc(obs_ctx, bad_nodes)
+
+        symptoms = calculate_symptoms(
+            event_stream=stream, job_info=job_info._replace(nodes=[*self._NODES, "node04"]), my_bad_nodes=bad_nodes
+        )
+
+        assert self._XID45 in symptoms
+        assert self._ECC not in symptoms
+
     def test_without_an_oom_nothing_is_discarded(self, stream, obs_ctx, job_info):
         bad_nodes = _make_bad_nodes(obs_ctx, {"node01": list(self._CASCADE)})
 

@@ -2187,7 +2187,7 @@ def _follows_oom(sources: SourceSet[str], oom_times: list[datetime]) -> bool:
     ``_CUDA_OOM_CASCADE_WINDOW`` of it. A symptom with any untimed source is kept,
     because the OOM cannot be shown to explain that source.
     """
-    if len(sources) == 0:
+    if not sources:
         return False
     for source in sources:
         if source.time is None:
@@ -2199,6 +2199,20 @@ def _follows_oom(sources: SourceSet[str], oom_times: list[datetime]) -> bool:
         if index == 0 or source.time - oom_times[index - 1] > _CUDA_OOM_CASCADE_WINDOW:
             return False
     return True
+
+
+def _oom_teardown_symptoms(symptoms: SymptomSet[str]) -> list[str]:
+    """Return the teardown symptoms that every source places after a timed CUDA OOM."""
+    if _CUDA_OOM_SYMPTOM not in symptoms:
+        return []
+    oom_times = _oom_times(symptoms[_CUDA_OOM_SYMPTOM])
+    if not oom_times:
+        return []
+    return [
+        symptom
+        for symptom in symptoms.symptoms()
+        if symptom.startswith(_CUDA_OOM_CASCADE_PREFIXES) and _follows_oom(symptoms[symptom], oom_times)
+    ]
 
 
 @refiner_def(
@@ -2217,19 +2231,12 @@ def cuda_oom_teardown_cascade(context: RefinerContext):
     after every OOM, or without a timestamp is kept.
     """
     symptoms = context.symptoms
-    if symptoms is None or _CUDA_OOM_SYMPTOM not in symptoms:
+    if symptoms is None:
         return
-    oom_times = _oom_times(symptoms[_CUDA_OOM_SYMPTOM])
-    if oom_times == []:
-        return
-    cascade = [
-        symptom
-        for symptom in list(symptoms.symptoms())
-        if symptom.startswith(_CUDA_OOM_CASCADE_PREFIXES) and _follows_oom(symptoms[symptom], oom_times)
-    ]
+    cascade = _oom_teardown_symptoms(symptoms)
     for symptom in cascade:
         symptoms.discard(symptom)
-    if cascade == [] or context.my_bad_nodes is None:
+    if not cascade or context.my_bad_nodes is None:
         return
     for _node, errors in context.my_bad_nodes.symptom_groups():
         for symptom in cascade:
@@ -2238,12 +2245,19 @@ def cuda_oom_teardown_cascade(context: RefinerContext):
 
 @refiner_def(name="XidGenericCleanup", author="NVIDIA Attribution team", priority=_priority("XidGenericCleanup"))
 def xid_generic_cleanup(context: RefinerContext):
-    """When specific XID/ECC/Row Remap is present, discard generic symptoms."""
+    """When specific XID/ECC/Row Remap is present, discard generic symptoms.
+
+    An XID that CudaOomTeardownCascade will discard as OOM teardown does not count,
+    so it cannot hide an independent ECC error.
+    """
     symptoms = context.symptoms
     if symptoms is None:
         return
 
+    oom_teardown = set(_oom_teardown_symptoms(symptoms))
     for sym in symptoms.symptoms():
+        if sym in oom_teardown:
+            continue
         if sym.startswith("XID-") or "Row Remap" in sym or "Page Retirement" in sym:
             # discard more general symptom
             symptoms.discard("error running nvidia-smi")
