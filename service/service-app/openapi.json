@@ -1613,6 +1613,20 @@
           "framework": {
             "type": "string",
             "title": "Framework"
+          },
+          "address_nodes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address Nodes"
           }
         },
         "type": "object",

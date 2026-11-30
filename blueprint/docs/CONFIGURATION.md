@@ -985,6 +985,7 @@ Fields:
 | `limit` | No | Maximum records per query response. Defaults to `5000`; must be positive. |
 | `max_pages` | No | Maximum responses per query. Defaults to `20`; must be a positive integer. Increase for larger collection windows, at the cost of more requests and memory. |
 | `node_field` | No | Row field used as the node name and to scope each query to context nodes. Defaults to `host_name`; set to `""` to disable node filtering and row-based node lookup. |
+| `ip_field` | No | Row field holding the address of the process that wrote the row, such as a pod IP. When set, each address is mapped to the node of its rows and sent with the workload, so rules can name the node behind an address in a log line, such as the `ip=` in a Ray worker prefix. An address seen on more than one node is left out. Off by default. |
 | `auth.type` | No | Optional `token` or `mtls` authentication. Omit the entire `auth` block for an unauthenticated endpoint. |
 | `auth.token_env` | For token | Environment variable containing the bearer token. |
 | `auth.cert_path` | For mTLS | Client certificate path. |
