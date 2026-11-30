@@ -1,59 +1,58 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Map process addresses to the nodes their entries were collected on.
+"""Resolve process addresses through the replica addresses an observation declares.
 
 A producer can name the address of the process that wrote an entry, such as a
 pod IP, on the entry's replica resource. Rules that find that address in a log
-line, such as the ``ip=`` of a Ray worker prefix, then resolve it to the node.
+line of the same observation, such as the ``ip=`` of a Ray worker prefix, then
+resolve it to the node of the entries that declare it.
 """
 
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
 from typing import Any
 
-from attribution_lib.observation.inbound import Format, Observation
+from attribution_lib.observation import Observation
+from attribution_lib.observation.inbound import Format
+from attribution_lib.utils import extended_hostname_mapping
 
 
-class AddressNodes:
-    """Address-to-node pairs accumulated from ingested observations.
+def replica_address_mapping(observation: Observation) -> AbstractContextManager[None]:
+    """Resolve the observation's replica addresses, over any mapping the caller set, while it is extracted."""
+    return extended_hostname_mapping(replica_address_nodes(observation))
 
-    An address declared on more than one node names neither, and stays out of
-    the mapping even if later entries name only one of them.
+
+def replica_address_nodes(observation: Observation) -> dict[str, str]:
+    """Map each replica address of the observation's in-window entries to the entry's node.
+
+    An address declared on more than one node names neither.
     """
+    if observation.context.format != Format.ENTRY_TIMESERIES:
+        return {}
+    interval = observation.context.time_interval
+    start = interval.start.timestamp() * 1e9 if interval.start is not None else None
+    end = interval.end.timestamp() * 1e9 if interval.end is not None else None
+    nodes: dict[str, set[str]] = {}
+    for entry in observation.lines:
+        if not isinstance(entry, Mapping):
+            continue
+        ts = entry.get("ts")
+        if isinstance(ts, int) and ((start is not None and ts < start) or (end is not None and ts > end)):
+            continue
+        for address, node in _declared_addresses(entry.get("resources")):
+            nodes.setdefault(address, set()).add(node)
+    return {address: found.pop() for address, found in nodes.items() if len(found) == 1}
 
-    def __init__(self) -> None:
-        self._nodes: dict[str, str] = {}
-        self._ambiguous: set[str] = set()
 
-    def add_observation(self, observation: Observation) -> None:
-        """Record the replica addresses of an `entry_timeseries` observation's entries."""
-        if observation.context.format != Format.ENTRY_TIMESERIES:
-            return
-        for entry in observation.lines:
-            if isinstance(entry, Mapping):
-                self._add_resources(entry.get("resources"))
-
-    def mapping(self) -> dict[str, str]:
-        """Return each unambiguous address and its node."""
-        return dict(self._nodes)
-
-    def _add_resources(self, resources: Any) -> None:
-        if not isinstance(resources, list):
-            return
-        nodes = [r.get("hostname") for r in resources if isinstance(r, Mapping) and r.get("kind") == "node"]
-        if len(nodes) != 1 or not isinstance(nodes[0], str) or not nodes[0]:
-            return
-        node = nodes[0].lower()
-        for resource in resources:
-            if isinstance(resource, Mapping) and resource.get("kind") == "replica":
-                address = resource.get("address")
-                if isinstance(address, str) and address:
-                    self._add(address, node)
-
-    def _add(self, address: str, node: str) -> None:
-        if address in self._ambiguous:
-            return
-        known = self._nodes.setdefault(address, node)
-        if known != node:
-            del self._nodes[address]
-            self._ambiguous.add(address)
+def _declared_addresses(resources: Any) -> list[tuple[str, str]]:
+    """Return (address, node) for each replica address of an entry that declares exactly one node."""
+    if not isinstance(resources, list):
+        return []
+    declared = [r for r in resources if isinstance(r, Mapping)]
+    hostnames = [r.get("hostname") for r in declared if r.get("kind") == "node"]
+    if len(hostnames) != 1 or not isinstance(hostnames[0], str) or not hostnames[0]:
+        return []
+    node = hostnames[0].lower()
+    addresses = (r.get("address") for r in declared if r.get("kind") == "replica")
+    return [(address, node) for address in addresses if isinstance(address, str) and address]

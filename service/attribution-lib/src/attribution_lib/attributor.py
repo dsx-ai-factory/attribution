@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from collections.abc import Mapping
-from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -10,7 +9,7 @@ from zoneinfo import ZoneInfo
 from loguru import logger
 
 import attribution_lib as _attribution_lib
-from attribution_lib.address_nodes import AddressNodes
+from attribution_lib.address_nodes import replica_address_mapping
 from attribution_lib.checkpoint_backends import NullCheckpointBackend
 from attribution_lib.core import AttributionResult, CalcBadNodesAttributionResult, attribute, calculate_bad_nodes
 from attribution_lib.decision_trace_recorder import DecisionRecorder
@@ -46,7 +45,6 @@ from attribution_lib.observation.inbound import (
 from attribution_lib.observation.processing import EntrySourceBase
 from attribution_lib.rule_types.definitions import RuleId, RuleParameters
 from attribution_lib.rules_engine import SOURCE_CONFIGS, body_fallbacks_for, process_observation_source
-from attribution_lib.utils import extended_hostname_mapping
 
 
 class ConsumedObservation:
@@ -94,14 +92,15 @@ class ConsumedObservation:
                 )
                 summary.dropped[DropReason.SOURCE_SKIPPED_NO_JOB_NODES] += sum(1 for _ in entry_source.lines)
             else:
-                source_raw_keywords = process_observation_source(
-                    event_stream=event_stream,
-                    observation_source=entry_source,
-                    job_info=job_info,
-                    rules_engine=_attribution_lib.get_rules_engine(),
-                    pre_filtered=pre_filtered,
-                    summary=summary,
-                )
+                with replica_address_mapping(observation):
+                    source_raw_keywords = process_observation_source(
+                        event_stream=event_stream,
+                        observation_source=entry_source,
+                        job_info=job_info,
+                        rules_engine=_attribution_lib.get_rules_engine(),
+                        pre_filtered=pre_filtered,
+                        summary=summary,
+                    )
                 for keyword in source_raw_keywords:
                     result.raw_keywords.add(job_info.source_value(keyword, datum=None, rule="pre-filter include"))
 
@@ -153,7 +152,6 @@ class Attributor:
     _raw_keywords_observation: Optional[Observation]
     _batch_raw_keywords: set[str]
     _source_fingerprints: dict[str, DataFingerprint]
-    _address_nodes: AddressNodes
 
     def __init__(
         self,
@@ -167,7 +165,6 @@ class Attributor:
         self._raw_keywords_observation = None
         self._batch_raw_keywords = set()
         self._source_fingerprints = {}
-        self._address_nodes = AddressNodes()
 
     @classmethod
     def new(
@@ -196,8 +193,6 @@ class Attributor:
 
         # Register observation context in the database immediately upon ingestion
         self.event_stream.register_observation_context(new_observation.context)
-        # Before extraction, so this observation's own lines can resolve the addresses it declares.
-        self._address_nodes.add_observation(observation)
 
         if new_observation.context.source == ObservationSource.JOB_KEYWORDS:
             self._raw_keywords_observation = new_observation
@@ -213,25 +208,16 @@ class Attributor:
         # For now, eagerly process the observation
         # In future, we can do this asynchronously
         ingested = IngestedObservation(new_observation)
-        with self._address_mapping():
-            ingested.consumed = ConsumedObservation.new(
-                self.event_stream,
-                self.job_info,
-                new_observation,
-                pre_filtered=new_observation.context.pre_filtered,
-            )
+        ingested.consumed = ConsumedObservation.new(
+            self.event_stream,
+            self.job_info,
+            new_observation,
+            pre_filtered=new_observation.context.pre_filtered,
+        )
         ingested.summary = ingested.consumed.summary
         ingested.unconsumed = None
         self.ingested_observations[new_observation.context.id] = ingested
         return new_observation.context.id
-
-    def _address_mapping(self) -> AbstractContextManager[None]:
-        """Resolve the replica addresses ingested so far, over any mapping the caller set.
-
-        An address is resolved only once its entries are ingested: a line ingested before the
-        observation that declares its address keeps the node it was collected on.
-        """
-        return extended_hostname_mapping(self._address_nodes.mapping())
 
     def processed_ids(self) -> set[ObservationId]:
         return {
@@ -303,10 +289,8 @@ class Attributor:
         job_id_str = str(self.job_info.id)
         rules_engine = _attribution_lib.get_rules_engine()
 
-        self._address_nodes = AddressNodes()
         extraction_observations = []
         for observation in observations:
-            self._address_nodes.add_observation(observation)
             if observation.context.source == ObservationSource.JOB_KEYWORDS:
                 self._raw_keywords_observation = Observation.from_inbound_observation(observation)
             else:
@@ -339,10 +323,9 @@ class Attributor:
             )
             event_manager = EventManager(rules_engine=rules_engine)
             event_stream = event_manager.create_stream(job_id_str)
-            with self._address_mapping():
-                self._batch_raw_keywords = _extract_observations(
-                    event_stream, extraction_observations, self.job_info, rules_engine
-                )
+            self._batch_raw_keywords = _extract_observations(
+                event_stream, extraction_observations, self.job_info, rules_engine
+            )
             event_stream.flush()
             checkpoint_backend.cleanup()
             save_extraction_cache(
@@ -392,10 +375,9 @@ class Attributor:
                     len(incremental_observations),
                 )
                 event_stream = event_manager.create_stream(job_id_str)
-                with self._address_mapping():
-                    self._batch_raw_keywords.update(
-                        _extract_observations(event_stream, incremental_observations, self.job_info, rules_engine)
-                    )
+                self._batch_raw_keywords.update(
+                    _extract_observations(event_stream, incremental_observations, self.job_info, rules_engine)
+                )
                 event_stream.flush()
                 save_extraction_cache(
                     checkpoint_backend,
@@ -458,12 +440,11 @@ class Attributor:
         ckpt_name = f"_attr_{cache_key}"
         event_manager.checkpoint(ckpt_name)
         try:
-            with self._address_mapping():
-                return self._run_attribution(
-                    recorder=recorder,
-                    rule_params=rule_params,
-                    run_collectors=run_collectors,
-                )
+            return self._run_attribution(
+                recorder=recorder,
+                rule_params=rule_params,
+                run_collectors=run_collectors,
+            )
         finally:
             event_manager.restore(ckpt_name)
             event_manager.drop_checkpoint(ckpt_name)
@@ -489,15 +470,16 @@ def _extract_observations(
         if config is not None and config.requires_job_nodes and not job_info.nodes:
             continue
 
-        raw_keywords.update(
-            process_observation_source(
-                event_stream=event_stream,
-                observation_source=entry_source,
-                job_info=job_info,
-                rules_engine=rules_engine,
-                pre_filtered=inbound_observation.context.pre_filtered,
+        with replica_address_mapping(observation):
+            raw_keywords.update(
+                process_observation_source(
+                    event_stream=event_stream,
+                    observation_source=entry_source,
+                    job_info=job_info,
+                    rules_engine=rules_engine,
+                    pre_filtered=inbound_observation.context.pre_filtered,
+                )
             )
-        )
     return raw_keywords
 
 
