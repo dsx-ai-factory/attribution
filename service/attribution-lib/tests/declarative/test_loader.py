@@ -332,6 +332,18 @@ emit = { type = "bad_node", symptom = "bad {valeu}" }
         load_toml_rules(RuleLoader(), _write(tmp_path, toml))
 
 
+def test_node_from_ip_typo_is_load_error(tmp_path):
+    toml = """
+sources = ["APPLOG"]
+[[extractor]]
+name = "R"
+match_re = "node (?P<ip>[^ ]+) failed"
+emit = { type = "bad_node", symptom = "failed", node_from_ip = "addr" }
+"""
+    with pytest.raises(FinalizeError, match="node_from_ip 'addr' is not a match capture"):
+        load_toml_rules(RuleLoader(), _write(tmp_path, toml))
+
+
 def test_payload_value_typo_is_load_error(tmp_path):
     toml = """
 sources = ["SYSLOG"]
