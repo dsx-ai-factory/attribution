@@ -14,6 +14,8 @@ record with `source` `probe`, either `verified` or `failed`:
 
 - `not_found`: no result for the attempt.
 - `mismatch`: only results older than the acknowledgement.
+- `missing_file` or `permission_denied`: the output's file, such as the
+  SQLite database, is missing or cannot be read.
 
 What the alert does not mean:
 
@@ -58,6 +60,10 @@ What the alert does not mean:
    `[output.<name>]` path, such as a copy of the database, or a different
    Kafka `bootstrap_servers` or `topic`, reports every result as
    `not_found`.
+   Each configuration checks only the deliveries labelled with its own
+   `config`, the configuration file name without `.toml`, so give the
+   read-back the same configuration files, with the same names, as the
+   passes.
 
 3. Act on the reason:
    - `not_found` for many results: the database was replaced, restored from
@@ -65,6 +71,11 @@ What the alert does not mean:
    - `not_found` for a few results: those writes were acknowledged but not
      kept, such as after a crash before the data reached storage.
    - `mismatch`: the output holds only an older result for the attempt.
+   - `missing_file`: the SQLite database was deleted or moved, or the
+     read-back's `[output.<name>]` path names another file. The read-back
+     never creates it.
+   - `permission_denied`: the user that runs the read-back may not read the
+     database file.
    - Kafka `not_found` for results older than the topic's `retention.ms`:
      retention deleted them before the read-back ran. Run the read-back
      sooner after the passes, or keep the topic longer.

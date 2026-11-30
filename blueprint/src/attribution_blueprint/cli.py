@@ -266,7 +266,9 @@ def _read_back(
         if config.reporting is None:
             parser.error(f"--read-back needs [reporting] installation_id in {toml_path or 'the configuration'}")
         outputs = dict(zip(config.output_names, config.outputs, strict=False))
-        results += ReadBack(config.reporting, outputs, logs.get(config.reporting.log_file)).run(records)
+        log = logs.get(config.reporting.log_file)
+        # The name labels the records of this configuration's passes, as PassScope sets it for a pass.
+        results += ReadBack(config.reporting, outputs, log, toml_path.stem if toml_path else None).run(records)
     logger.info(f"read-back: {dict(results) or 'no acknowledged results to check'}")
     return 1 if set(results) - {"verified"} else 0
 

@@ -208,7 +208,14 @@ class SQLiteOutput:
         Returns:
             ``verified`` when a result for the attempt completed at or after ``written_at``, less a minute for clock
             differences; ``mismatch`` when only older results are stored; ``not_found`` when none is.
+
+        Raises:
+            OSError: The database file is missing or cannot be read, such as ``FileNotFoundError`` after it was
+                deleted. It is opened for reading only, so the check never creates it.
         """
+        # SQLite reports a missing or unreadable file only as "unable to open database file"; opening it first
+        # raises the operating-system error, which tells the two apart.
+        open(self._path, "rb").close()  # noqa: SIM115 - opened only to check it can be read
         ec_id = _short_hash(job_id, attempt_id, scheduler or self._scheduler_type_fallback or "")
         # A percent-encoded file URI keeps characters such as '#' and '?' in the file name, as write() opens it.
         read_only = f"{Path(self._path).resolve().as_uri()}?mode=ro"

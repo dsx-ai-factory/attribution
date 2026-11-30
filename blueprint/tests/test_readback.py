@@ -4,6 +4,7 @@
 """Check that acknowledged results are read back from their outputs without writing to them."""
 
 import json
+import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -113,7 +114,7 @@ def test_a_database_whose_name_has_uri_characters_is_read(tmp_path):
 def test_a_lookup_that_fails_is_counted_as_an_error_without_a_record(tmp_path):
     class Broken:
         def read_back(self, *args):
-            raise OSError("unreadable")
+            raise RuntimeError("scan bound reached")
 
     results, probes = _run(tmp_path, [_delivery()], {"db": Broken()})
     assert results == {"error": 1} and probes == []
@@ -146,7 +147,7 @@ def test_the_cli_reads_back_and_exits_1_unless_every_result_is_verified(tmp_path
     monkeypatch.chdir(tmp_path)
     _stored(tmp_path)
     records = tmp_path / "records.jsonl"
-    records.write_text(json.dumps(_delivery(job_id)) + "\n")
+    records.write_text(json.dumps(_delivery(job_id, config="readback")) + "\n")
     assert cli.main(["--config", str(_config(tmp_path)), "--read-back", str(records)]) == code
     (probe,) = [json.loads(line) for line in (tmp_path / "probes.jsonl").read_text().splitlines()]
     assert probe["status"] == ("verified" if code == 0 else "failed")
@@ -166,3 +167,60 @@ def test_the_cli_read_back_reports_an_unreadable_records_file(tmp_path, monkeypa
     with pytest.raises(SystemExit) as exit_info:
         cli.main(["--config", str(_config(tmp_path)), "--read-back", str(tmp_path / "missing.jsonl")])
     assert exit_info.value.code == 2
+
+
+def _named_config(tmp_path, name):
+    config = tmp_path / f"{name}.toml"
+    config.write_text(
+        f'[output.db]\ncomponent = "sqlite"\n[output.db.sqlite]\npath = "{tmp_path / f"{name}.db"}"\n'
+        f'[reporting]\ninstallation_id = "site-a"\nlog_file = "{tmp_path / "probes.jsonl"}"\n'
+    )
+    return config
+
+
+def test_the_cli_checks_each_delivery_only_in_the_output_of_the_configuration_that_made_it(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for name in ("training", "inference"):
+        output = SQLiteOutput(str(tmp_path / f"{name}.db"))
+        output.write({**CTX, "job_id": name}, {"verdict": {"attribution_outcome": "Fail User"}})
+        output.close()
+    records = tmp_path / "records.jsonl"
+    records.write_text("".join(json.dumps(_delivery(name, config=name)) + "\n" for name in ("training", "inference")))
+    configs = [str(_named_config(tmp_path, name)) for name in ("training", "inference")]
+    assert cli.main(["--config", configs[0], "--config", configs[1], "--read-back", str(records)]) == 0
+    probes = [json.loads(line) for line in (tmp_path / "probes.jsonl").read_text().splitlines()]
+    assert sorted((p.get("config"), p["execution"]["job_id"], p["status"]) for p in probes) == [
+        ("inference", "inference", "verified"),
+        ("training", "training", "verified"),
+    ]
+
+
+def test_deliveries_of_another_configuration_or_without_one_are_skipped(tmp_path):
+    records = [_delivery(config="inference"), _delivery(), _delivery(config="training")]
+    log = RecordLog(str(tmp_path / "probes.jsonl"))
+    reader = ReadBack(ReportingSettings("site-a"), {"db": _stored(tmp_path)}, log, config="training")
+    assert reader.run(records) == {"verified": 1}
+    log.close()
+
+
+def test_a_deleted_database_fails_with_missing_file_without_being_created(tmp_path):
+    output = _stored(tmp_path)
+    (tmp_path / "results.db").unlink()
+    results, (probe,) = _run(tmp_path, [_delivery()], {"db": output})
+    assert results == {"error": 1}
+    assert (probe["status"], probe["reason"]["code"]) == ("failed", "missing_file")
+    assert probe["reason"]["details"]["operation"] == "read_back"
+    assert validate_record(probe) == []
+    assert not (tmp_path / "results.db").exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file without read permission")
+def test_an_unreadable_database_fails_with_permission_denied(tmp_path):
+    output = _stored(tmp_path)
+    (tmp_path / "results.db").chmod(0)
+    try:
+        results, (probe,) = _run(tmp_path, [_delivery()], {"db": output})
+    finally:
+        (tmp_path / "results.db").chmod(0o600)
+    assert results == {"error": 1}
+    assert (probe["status"], probe["reason"]["code"]) == ("failed", "permission_denied")

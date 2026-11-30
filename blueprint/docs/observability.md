@@ -113,9 +113,20 @@ For each `acknowledged` delivery of this installation to an output that
 supports read-back, Blueprint looks the result up without writing to the
 output. It writes a `delivery` record with `source` `probe`: `verified`, or
 `failed` with reason `not_found` (no result for the attempt) or `mismatch`
-(only results older than the acknowledgement). It counts each lookup in
-`attribution.output.read_backs` and exits with code 1 when any result is not
-verified. Run it from a schedule after the passes, such as every hour.
+(only results older than the acknowledgement). When the output's file is
+missing or cannot be read, such as a deleted SQLite database, the record is
+`failed` with reason `missing_file` or `permission_denied`, and the file is
+not created. It counts each lookup in `attribution.output.read_backs` and
+exits with code 1 when any result is not verified. Run it from a schedule
+after the passes, such as every hour.
+
+Each configuration checks only the deliveries whose `config` label is its
+own name, the configuration file name without `.toml`, as its passes label
+them. Several configurations that share an installation, records file and
+output name, but write to different databases, are therefore each checked
+against their own output. A delivery without a `config` label is checked
+only by a configuration whose passes leave the label out, such as one
+without a configuration file.
 
 The SQLite and Kafka outputs support read-back; it needs no setting. The
 stdout output is a stream that cannot be read again, so it is skipped.
