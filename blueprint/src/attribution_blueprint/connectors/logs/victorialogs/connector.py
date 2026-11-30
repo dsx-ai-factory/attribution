@@ -79,6 +79,7 @@ class VictoriaLogsConnector:
         limit: int = DEFAULT_LIMIT,
         max_pages: int = MAX_PAGES,
         node_field: str | None = DEFAULT_NODE_FIELD,
+        ip_field: str | None = None,
         cluster_from_context: bool = False,
     ):
         """Configure queries, connection security, row limits and the maximum pages per query."""
@@ -96,6 +97,7 @@ class VictoriaLogsConnector:
         self._timeout = timeout_seconds
         self._limit = limit
         self._node_field = node_field or None
+        self._ip_field = ip_field or None
         self._cluster_from_context = cluster_from_context
         self._auth = auth
 
@@ -144,7 +146,7 @@ class VictoriaLogsConnector:
         start_ns = _datetime_ns(start)
         end_ns = _datetime_ns(end) + 1
         rows, issues = self._collect_queries(context, start_ns, end_ns)
-        entries, skipped = _rows_to_entries(rows, self._node_field)
+        entries, skipped = _rows_to_entries(rows, self._node_field, self._ip_field)
         if skipped:
             issues.append(f"skipped {skipped} row(s) with invalid _time or non-string _msg")
         observations = [log_observation(source=self._source, entries=entries, context=context)] if entries else []
@@ -376,12 +378,16 @@ def _request_failure_reason(error: RequestException) -> str:
     return f"request failed: {type(error).__name__}{detail}"
 
 
-def _rows_to_entries(rows: list[dict], node_field: str | None) -> tuple[list[TimeseriesEntry], int]:
+def _rows_to_entries(
+    rows: list[dict], node_field: str | None, ip_field: str | None = None
+) -> tuple[list[TimeseriesEntry], int]:
     """Normalize valid rows and order entries by timestamp.
 
     Args:
         rows: Rows already deduplicated across queries and page boundaries.
         node_field: Row field containing the node hostname, or None.
+        ip_field: Row field containing the address of the process that wrote the row, or None.
+            The address goes on the row's replica, so a row without a pod sends none.
 
     Returns:
         Timestamp-ordered entries and the count of rows dropped during normalization.
@@ -405,7 +411,11 @@ def _rows_to_entries(rows: list[dict], node_field: str | None) -> tuple[list[Tim
             resources.append({"kind": "node", "hostname": node})
         replica = row.get("pod")
         if isinstance(replica, str) and replica:
-            resources.append({"kind": "replica", "name": replica})
+            replica_resource: ReplicaResource = {"kind": "replica", "name": replica}
+            address = row.get(ip_field) if ip_field else None
+            if isinstance(address, str) and address:
+                replica_resource["address"] = address
+            resources.append(replica_resource)
         if resources:
             entry["resources"] = resources
         entries_with_timestamps.append((timestamp, entry))

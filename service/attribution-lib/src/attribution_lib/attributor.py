@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from loguru import logger
 
 import attribution_lib as _attribution_lib
+from attribution_lib.address_nodes import replica_address_mapping
 from attribution_lib.checkpoint_backends import NullCheckpointBackend
 from attribution_lib.core import AttributionResult, CalcBadNodesAttributionResult, attribute, calculate_bad_nodes
 from attribution_lib.decision_trace_recorder import DecisionRecorder
@@ -91,14 +92,15 @@ class ConsumedObservation:
                 )
                 summary.dropped[DropReason.SOURCE_SKIPPED_NO_JOB_NODES] += sum(1 for _ in entry_source.lines)
             else:
-                source_raw_keywords = process_observation_source(
-                    event_stream=event_stream,
-                    observation_source=entry_source,
-                    job_info=job_info,
-                    rules_engine=_attribution_lib.get_rules_engine(),
-                    pre_filtered=pre_filtered,
-                    summary=summary,
-                )
+                with replica_address_mapping(observation):
+                    source_raw_keywords = process_observation_source(
+                        event_stream=event_stream,
+                        observation_source=entry_source,
+                        job_info=job_info,
+                        rules_engine=_attribution_lib.get_rules_engine(),
+                        pre_filtered=pre_filtered,
+                        summary=summary,
+                    )
                 for keyword in source_raw_keywords:
                     result.raw_keywords.add(job_info.source_value(keyword, datum=None, rule="pre-filter include"))
 
@@ -468,15 +470,16 @@ def _extract_observations(
         if config is not None and config.requires_job_nodes and not job_info.nodes:
             continue
 
-        raw_keywords.update(
-            process_observation_source(
-                event_stream=event_stream,
-                observation_source=entry_source,
-                job_info=job_info,
-                rules_engine=rules_engine,
-                pre_filtered=inbound_observation.context.pre_filtered,
+        with replica_address_mapping(observation):
+            raw_keywords.update(
+                process_observation_source(
+                    event_stream=event_stream,
+                    observation_source=entry_source,
+                    job_info=job_info,
+                    rules_engine=rules_engine,
+                    pre_filtered=inbound_observation.context.pre_filtered,
+                )
             )
-        )
     return raw_keywords
 
 

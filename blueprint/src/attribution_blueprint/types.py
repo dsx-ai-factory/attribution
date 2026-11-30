@@ -95,6 +95,9 @@ class NodeResource(TypedDict):
 class ReplicaResource(TypedDict):
     kind: Literal["replica"]
     name: str
+    # Address of the process that wrote the entry, such as a pod IP. The service maps it
+    # to the entry's node so rules can resolve the address when a log line names it.
+    address: NotRequired[str]
 
 
 ResourceSet = Literal["AllJobResources"] | list[NodeResource | ReplicaResource]

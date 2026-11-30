@@ -312,6 +312,39 @@ def test_custom_node_field_and_replica_resource(mocker):
     ]
 
 
+def test_ip_field_puts_each_rows_address_on_its_replica(mocker):
+    text = _ndjson(
+        [
+            _row("2026-01-15T05:00:00Z", "a", host_name="node-11", pod="worker-0", pod_ip="192.0.2.1"),
+            _row("2026-01-15T05:00:01Z", "b", host_name="node-12", pod="worker-1"),
+            # Without a pod there is no replica to carry the address.
+            _row("2026-01-15T05:00:02Z", "c", host_name="node-12", pod_ip="192.0.2.2"),
+        ]
+    )
+    mocker.patch("requests.Session.post", return_value=_response(text, mocker))
+    context = _context()
+
+    observations = _connector(ip_field="pod_ip").collect(context)
+
+    assert [entry["resources"] for entry in json.loads(observations[0]["body"])] == [
+        [{"kind": "node", "hostname": "node-11"}, {"kind": "replica", "name": "worker-0", "address": "192.0.2.1"}],
+        [{"kind": "node", "hostname": "node-12"}, {"kind": "replica", "name": "worker-1"}],
+        [{"kind": "node", "hostname": "node-12"}],
+    ]
+
+
+def test_without_ip_field_replicas_carry_no_address(mocker):
+    text = _ndjson([_row("2026-01-15T05:00:00Z", "a", host_name="node-11", pod="worker-0", pod_ip="192.0.2.1")])
+    mocker.patch("requests.Session.post", return_value=_response(text, mocker))
+
+    observations = _connector().collect(_context())
+
+    assert json.loads(observations[0]["body"])[0]["resources"] == [
+        {"kind": "node", "hostname": "node-11"},
+        {"kind": "replica", "name": "worker-0"},
+    ]
+
+
 def test_message_and_cloud_event_envelopes(mocker):
     text = _ndjson(
         [
