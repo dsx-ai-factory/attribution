@@ -568,6 +568,8 @@ def test_the_api_binds_to_an_ipv6_host(tmp_path):
     try:
         assert server.server_address[0] == "::1"
         port = server.server_address[1]
-        assert requests.get(f"http://[::1]:{port}/livez", timeout=5).json() == {"status": "live"}
+        with requests.Session() as session:
+            session.trust_env = False  # NO_PROXY does not cover ::1, so a configured proxy would take this request
+            assert session.get(f"http://[::1]:{port}/livez", timeout=5).json() == {"status": "live"}
     finally:
         server.shutdown()

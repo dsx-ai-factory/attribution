@@ -162,7 +162,11 @@ def test_a_started_daemon_serves_its_gauges_on_the_scrape_endpoint(tmp_path):
 
 def _render(*settings: str) -> str:
     chart = Path(__file__).parents[3] / "deploy" / "kubernetes-daemon"
-    command = ["helm", "template", "release", str(chart), *[arg for setting in settings for arg in ("--set", setting)]]
+    # --set-string: Kubernetes annotation values are strings, and the chart schema requires them.
+    command = ["helm", "template", "release", str(chart)]
+    command += [
+        arg for setting in settings for arg in ("--set-string" if "podAnnotations" in setting else "--set", setting)
+    ]
     return subprocess.run(command, check=True, capture_output=True, text=True).stdout
 
 
@@ -177,6 +181,7 @@ def test_the_chart_renders_without_metrics(settings):
     rendered = _render(*settings)
     assert "kind: StatefulSet" in rendered
     assert "ATTRIBUTION_METRICS_ADDR" not in rendered
+    assert "name: metrics" not in rendered
     assert "prometheus.io/scrape" not in rendered
 
 
@@ -184,5 +189,5 @@ def test_the_chart_renders_without_metrics(settings):
 def test_the_chart_renders_metrics_when_enabled():
     rendered = _render("metrics.enabled=true", "metrics.podAnnotations.prometheus\\.io/scrape=true")
     assert 'value: "0.0.0.0:9464"' in rendered
-    assert "prometheus.io/scrape" in rendered
-
+    assert re.search(r"- name: metrics\s+containerPort: 9464", rendered)
+    assert 'prometheus.io/scrape: "true"' in rendered
