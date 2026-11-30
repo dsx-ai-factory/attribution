@@ -609,15 +609,17 @@ list with one object per node:
 ```
 
 `node`, `cluster`, and each replica `name` are required non-empty strings, and
-`gpus` is a required non-negative integer. `replicas` and `ip` are optional. A
-valid `ip` (IPv4 or IPv6) is stored in canonical form; an invalid one is dropped
-from its replica with a warning, and the event is still accepted. A non-null
-`allocations` selects this shape whatever the CloudEvent type, so `event_types`
-can list an old and a new type during a producer migration. The adapter derives
-`nodes`, `gpu_count` (the sum of `gpus`, set even when 0), `pod_names`,
-`pod_nodes`, and `cluster` (only when every allocation names the same cluster)
-from the list, replacing any of those fields sent alongside it, and keeps the
-list on the context as `allocations`.
+`gpus` is a required non-negative integer. `replicas` (a list) and `ip` are
+optional. Each `node` and each replica `name` may appear only once in the
+event; a repeat skips the event as malformed. A valid `ip` (IPv4 or IPv6) is
+stored in canonical form; an invalid one is dropped from its replica with a
+warning, and the event is still accepted. A non-null `allocations` selects this
+shape whatever the CloudEvent type, so `event_types` can list an old and a new
+type during a producer migration. The adapter derives `nodes`, `gpu_count` (the
+sum of `gpus`, set even when 0), `pod_names`, `pod_nodes`, and `cluster` (only
+when every allocation names the same cluster) from the list, replacing any of
+those fields sent alongside it, and keeps the list on the context as
+`allocations`.
 
 Deduplication runs after offset commits, on the successfully committed contexts.
 Within a partition, latest means highest offset. Across partitions, the last

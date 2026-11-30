@@ -187,22 +187,35 @@ def _context_from_data(
 def _allocations(raw: object, event_id: str) -> tuple[list[NodeAllocation], int]:
     """Validate per-node allocations and count the invalid replica IPs dropped.
 
-    Missing or null replicas mean none.
+    Missing or null replicas mean none. A node or replica name may appear only
+    once per event: a repeat would double-count GPUs or remap a replica.
     """
     if not isinstance(raw, list) or not raw or not all(isinstance(item, dict) for item in raw):
         raise EventError(f"CloudEvent {event_id} allocations must be a non-empty list of objects")
     allocations: list[NodeAllocation] = []
     dropped_ips = 0
+    seen_nodes: set[str] = set()
+    seen_replicas: set[str] = set()
     for index, item in enumerate(raw):
         field = f"allocations[{index}]"
-        replicas = item.get("replicas") or []
+        node = _non_empty_str(item.get("node"), f"{field}.node", event_id)
+        if node in seen_nodes:
+            raise EventError(f"CloudEvent {event_id} {field}.node {node!r} is repeated")
+        seen_nodes.add(node)
+        replicas = item.get("replicas")
+        if replicas is None:
+            replicas = []
         if not isinstance(replicas, list) or not all(isinstance(replica, dict) for replica in replicas):
             raise EventError(f"CloudEvent {event_id} {field}.replicas must be a list of objects")
         placed = [_replica(r, f"{field}.replicas[{i}]", event_id) for i, r in enumerate(replicas)]
+        for i, (replica, _) in enumerate(placed):
+            if replica["name"] in seen_replicas:
+                raise EventError(f"CloudEvent {event_id} {field}.replicas[{i}].name {replica['name']!r} is repeated")
+            seen_replicas.add(replica["name"])
         dropped_ips += sum(dropped for _, dropped in placed)
         allocations.append(
             {
-                "node": _non_empty_str(item.get("node"), f"{field}.node", event_id),
+                "node": node,
                 "cluster": _non_empty_str(item.get("cluster"), f"{field}.cluster", event_id),
                 "gpus": _non_negative_int(item.get("gpus"), f"{field}.gpus", event_id),
                 "replicas": [replica for replica, _ in placed],
