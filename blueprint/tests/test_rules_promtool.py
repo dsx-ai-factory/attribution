@@ -1085,3 +1085,49 @@ def test_one_isolated_kafka_error_alerts_and_resolves_after_the_window(tmp_path,
         {"eval_time": "40m", "alertname": "AttributionKafkaErrors", "exp_alerts": []},
     ]
     _run(tmp_path, rules, [error, _fresh_events()], tests)
+
+
+def test_passes_of_a_check_the_expectations_do_not_list_raise_a_ticket_until_they_are_a_day_old(tmp_path, rules):
+    """An unlisted installation, or an unlisted configuration of a listed one, is watched by no check."""
+    stranger = {"installation": "example-unlisted", "config": "nightly"}
+    renamed = {"installation": "example-slurm", "path": "production", "config": "renamed"}
+    series = [
+        _series("attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "succeeded"}, "0+60x1500"),
+        _series("attribution_pass_last_finished_timestamp_seconds", {**stranger, "status": "failed"}, "0+60x30"),
+        _series("attribution_pass_last_finished_timestamp_seconds", {**renamed, "status": "skipped"}, "0+60x1500"),
+        _series("attribution_pass_last_finished_timestamp_seconds", {**SLURM, "status": "skipped"}, "0+60x1500"),
+        _series(
+            "attribution_pass_last_finished_timestamp_seconds",
+            {"installation": "example-events", "config": "events", "status": "succeeded"},
+            "0+60x1500",
+        ),
+    ]
+
+    def alert(labels: dict[str, str], dedup: str) -> dict:
+        return {
+            "exp_labels": {"severity": "ticket", **labels},
+            "exp_annotations": {
+                "summary": f"{labels['installation']} reports passes of {labels['config']}, which the expectations"
+                " file does not list; no check watches them.",
+                "runbook_url": f"{RUNBOOKS}/unexpected-reporter.md",
+                "dedup_key": f"attribution:{dedup}:unexpected-reporter",
+            },
+        }
+
+    tests = [
+        {
+            "eval_time": "1h",
+            "alertname": "AttributionUnexpectedReporter",
+            "exp_alerts": [
+                alert(stranger, "example-unlisted::nightly"),
+                alert(renamed, "example-slurm:production:renamed"),
+            ],
+        },
+        # A pass more than a day old no longer counts, so a check removed from the expectations stops alerting.
+        {
+            "eval_time": "1d1h",
+            "alertname": "AttributionUnexpectedReporter",
+            "exp_alerts": [alert(renamed, "example-slurm:production:renamed")],
+        },
+    ]
+    _run(tmp_path, rules, series, tests)

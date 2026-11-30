@@ -291,7 +291,9 @@ inject errors on purpose. The Loki rules that page render a second rule over
 the records of `ticket` checks, labelled `alerts="ticket"`, so those checks'
 failed outputs, evidence and completeness raise tickets as well.
 `AttributionAlertNoise` raises a ticket when an
-installation pages for more than three different problems in 24 hours. With
+installation pages for more than three different problems in 24 hours. `AttributionUnexpectedReporter` raises a ticket for passes in the last 24
+hours of an installation, path and configuration that no check lists, which
+no other alert watches. With
 `log_flood` set, the Loki ruler raises `AttributionEvidenceLogFlood` for a
 host that writes more log lines a minute than the limit, counting in Loki so
 that Blueprint adds no series per host. Its `host_label` cannot be

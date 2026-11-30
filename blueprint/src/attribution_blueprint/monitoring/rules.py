@@ -402,6 +402,20 @@ class RuleRenderer:
             "reporting-dropped",
             (),
         )
+        # No check watches a pass whose installation, path and config the expectations do not list, so its failures
+        # and silence would go unseen; a day of passes covers a daily schedule without firing for a week after a
+        # check is removed from the expectations.
+        yield self._alert(
+            "AttributionUnexpectedReporter",
+            "max by (installation, path, config) (time() - attribution:pass_last_finished:timestamp < 86400)"
+            f" unless {_ON_CHECK} attribution:check_alerting",
+            tier,
+            _TICKET,
+            "{{ $labels.installation }} reports passes of {{ $labels.config }}, which the expectations file does not"
+            " list; no check watches them.",
+            "unexpected-reporter",
+            ("installation", "path", "config"),
+        )
         yield _with_unknown_checks(
             self._alert(
                 "AttributionCollectorDown",

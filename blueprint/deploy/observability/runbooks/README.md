@@ -26,6 +26,7 @@ recovery, and how maintenance and retirement affect it.
 | `AttributionMaintenance` | info | Prometheus | [maintenance](maintenance.md) |
 | `AttributionReportingDropped` | ticket | Prometheus | [reporting-dropped](reporting-dropped.md) |
 | `AttributionAlertNoise` | ticket | Prometheus | [alert-noise](alert-noise.md) |
+| `AttributionUnexpectedReporter` | ticket | Prometheus | [unexpected-reporter](unexpected-reporter.md) |
 | `AttributionServiceNotReady` | page | Prometheus | [service-not-ready](service-not-ready.md) |
 | `AttributionServiceProbeFailing` | ticket | Loki | [service-probe-failing](service-probe-failing.md) |
 | `AttributionEvidenceLogFlood` | ticket | Loki | [evidence-log-flood](evidence-log-flood.md) |
