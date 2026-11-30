@@ -247,6 +247,15 @@ passes reach a ready Service comes from the `probe` record at the start of
 each pass, which
 `AttributionServiceProbeFailing` reads per installation.
 
+The Prometheus client of the Service exports the standard process metric
+`process_start_time_seconds` on Linux, which is not in the catalog below
+because the client library adds it. The rules record
+`attribution:service_restarts_last_hour`, the number of new start times of each
+Service scrape (`component="attribution_service"`) in the last hour, by
+`installation` and `service`. `AttributionServiceRestarting` raises a ticket
+at three or more, a crash loop that readiness can miss between scrapes. A pod
+rescheduled under a new address is a new series, so it counts no restart.
+
 ### Configured, not configured and not applicable
 
 The renderer records `attribution:feature_state` for each installation and
@@ -327,7 +336,7 @@ rendered expectation series.
 | Installation details and timeline | One installation: firing alerts, reporting and progress state, the running pass and its stage, a timeline of states and alerts, pending work, discovery lag and its trend, executions by outcome, work in each stage, evidence failures, deliveries, the last successful delivery per output, versions and recent pass outcomes. Markers on the time axis show version and configuration changes, failed passes, alert starts and the start of recovery. |
 | Processing and evidence | Pass outcomes and durations, executions by outcome, running passes and their stage, pending work, time per stage, discovery lag and estimated drain time, evidence by source and result, connector errors and truncated queries. |
 | Delivery | Deliveries by destination and result, time since each output last accepted a result, read-back results, close failures, write time per output, delay from job end to result. |
-| Versions and configuration | Running and target versions, configuration fingerprints. |
+| Versions and configuration | Running and target versions, Attribution Service restarts in the last hour, configuration fingerprints. |
 | Kafka input | Whether each installation reads Kafka input (configured or not configured), lag, unacknowledged work, commits and errors. |
 
 Time per stage, write time per output, connector errors and truncated

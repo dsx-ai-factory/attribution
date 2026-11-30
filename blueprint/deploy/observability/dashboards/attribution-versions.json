@@ -148,6 +148,39 @@
     },
     {
       "id": 3,
+      "type": "timeseries",
+      "title": "Attribution Service restarts in the last hour",
+      "description": "New process start times of each Service in the last hour. One is a rollout or a node move; three or more raise AttributionServiceRestarting. A pod rescheduled under a new address counts no restart.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "attribution:service_restarts_last_hour{installation=~\"$installation\", service=\"\"}",
+          "legendFormat": "{{installation}}"
+        },
+        {
+          "refId": "B",
+          "expr": "attribution:service_restarts_last_hour{service!=\"\"}",
+          "legendFormat": "shared: {{service}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 4,
       "type": "table",
       "title": "Configuration fingerprints",
       "description": "A new fingerprint for a configuration marks a change of its effective settings.",
@@ -157,7 +190,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 8,
+        "y": 16,
         "w": 24,
         "h": 8
       },

@@ -416,6 +416,18 @@ class RuleRenderer:
             "unexpected-reporter",
             ("installation", "path", "config"),
         )
+        # One restart is a rollout or a node move; three in an hour is a crash loop, which readiness can miss between
+        # scrapes while each process starts and fails again.
+        yield self._alert(
+            "AttributionServiceRestarting",
+            "attribution:service_restarts_last_hour >= 3",
+            tier,
+            _TICKET,
+            "The Attribution Service{{ with $labels.service }} {{ . }}{{ end }}{{ with $labels.installation }} of"
+            " {{ . }}{{ end }} restarted {{ $value }} times in the last hour.",
+            "service-restarting",
+            ("installation", "service"),
+        )
         yield _with_unknown_checks(
             self._alert(
                 "AttributionCollectorDown",
@@ -978,6 +990,13 @@ _STATE_RULES_RAW: list[dict[str, Any]] = [
         " and on() attribution:monitoring_path_failing",
     },
     *_unknown_check_rules(),
+    # Each restart of an Attribution Service process gives it a new start time, which the Prometheus client exports.
+    # A pod rescheduled with a new address is a new series and counts no restart.
+    {
+        "record": "attribution:service_restarts_last_hour",
+        "expr": "sum by (installation, service)"
+        ' (changes(process_start_time_seconds{component="attribution_service"}[1h]))',
+    },
     # Short runs leave the build of the last run visible for the lookback, but only the most recently seen
     # version of each installation's component runs; a replaced version must not satisfy its target.
     {

@@ -1131,3 +1131,40 @@ def test_passes_of_a_check_the_expectations_do_not_list_raise_a_ticket_until_the
         },
     ]
     _run(tmp_path, rules, series, tests)
+
+
+def test_a_service_that_restarts_repeatedly_raises_a_ticket_and_one_restart_does_not(tmp_path, rules):
+    """Each restart gives the Service process a new start time; three in an hour is a crash loop, one a rollout."""
+    looping = {"component": "attribution_service", "service": "shared-service", "instance": "svc-a:8000"}
+    rolled = {"component": "attribution_service", "installation": "example-slurm", "instance": "svc-b:8000"}
+    series = [
+        _series("process_start_time_seconds", looping, "100x10 700x10 1300x10 1900x60"),
+        _series("process_start_time_seconds", rolled, "100x10 700x80"),
+        # Another program's restarts are not the Service's.
+        _series("process_start_time_seconds", {"job": "attribution-collector"}, "100x10 700x10 1300x10 1900x60"),
+        _fresh_events(),
+    ]
+    alert = {
+        "exp_labels": {"severity": "ticket", "service": "shared-service"},
+        "exp_annotations": {
+            "summary": "The Attribution Service shared-service restarted 3 times in the last hour.",
+            "runbook_url": f"{RUNBOOKS}/service-restarting.md",
+            "dedup_key": "attribution::shared-service:service-restarting",
+        },
+    }
+    tests = [
+        {"eval_time": "32m", "alertname": "AttributionServiceRestarting", "exp_alerts": []},
+        {"eval_time": "40m", "alertname": "AttributionServiceRestarting", "exp_alerts": [alert]},
+        {"eval_time": "1h35m", "alertname": "AttributionServiceRestarting", "exp_alerts": []},
+    ]
+    restarts = [
+        {"labels": 'attribution:service_restarts_last_hour{service="shared-service"}', "value": 3},
+        {"labels": 'attribution:service_restarts_last_hour{installation="example-slurm"}', "value": 1},
+    ]
+    _run(
+        tmp_path,
+        rules,
+        series,
+        tests,
+        exprs=[{"expr": "attribution:service_restarts_last_hour", "eval_time": "40m", "exp_samples": restarts}],
+    )

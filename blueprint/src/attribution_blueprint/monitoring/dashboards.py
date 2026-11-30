@@ -610,6 +610,18 @@ def _versions() -> Dashboard:
                 instant=True,
             ),
             Panel(
+                "Attribution Service restarts in the last hour",
+                "timeseries",
+                [
+                    (f'attribution:service_restarts_last_hour{{{_CHECK}, service=""}}', "{{installation}}"),
+                    ('attribution:service_restarts_last_hour{service!=""}', "shared: {{service}}"),
+                ],
+                width=24,
+                description="New process start times of each Service in the last hour. One is a rollout or a node"
+                " move; three or more raise AttributionServiceRestarting. A pod rescheduled under a new address"
+                " counts no restart.",
+            ),
+            Panel(
                 "Configuration fingerprints",
                 "table",
                 [(f'last_over_time({{__name__=~"attribution_config_info(_ratio)?", {_CHECK}}}[7d])', "")],
