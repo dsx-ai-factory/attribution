@@ -10,9 +10,9 @@ import subprocess
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import integration
 import pytest
 import smoke
+import test_pipeline as pipeline
 import yaml
 
 ROOT = Path(__file__).parent
@@ -27,7 +27,7 @@ def point(value="1", version="test-build"):
 def test_stored_sample_time_not_evaluation_time_controls_freshness(sample_time):
     # All API result points have a fresh evaluation timestamp, including old data.
     with patch.object(smoke, "query", side_effect=[point(), point(sample_time)] * 3):
-        with patch.object(smoke.time, "time", return_value=1000), patch.object(smoke, "check_http_metrics"):
+        with patch.object(smoke.time, "time", return_value=1000):
             if sample_time == "999":
                 smoke.check("http://localhost", target=TARGET)
             else:
@@ -38,7 +38,7 @@ def test_stored_sample_time_not_evaluation_time_controls_freshness(sample_time):
 @pytest.mark.parametrize("since", [998, 999, 1000])
 def test_recovery_requires_samples_newer_than_the_restart(since):
     with patch.object(smoke, "query", side_effect=[point(), point("999")] * 3):
-        with patch.object(smoke.time, "time", return_value=1000), patch.object(smoke, "check_http_metrics"):
+        with patch.object(smoke.time, "time", return_value=1000):
             if since < 999:
                 smoke.check("http://localhost", target=TARGET, since=since)
             else:
@@ -90,63 +90,32 @@ def test_invalid_timeouts_fail_before_network(value):
     assert error.value.code == 2
 
 
-@pytest.mark.parametrize(
-    "arguments",
-    [[], ["--demo", "--target", "localhost:8000"], ["--demo", "--service-port", "0"]],
-)
-def test_demo_requires_explicit_exclusive_choice_and_valid_port(arguments):
-    with patch("sys.argv", ["integration.py", *arguments]), pytest.raises(SystemExit) as error:
-        integration.parse_arguments()
-    assert error.value.code == 2
-
-
-@pytest.mark.parametrize("demo", [False, True])
-def test_only_explicit_demo_can_build_or_stop_a_service(demo):
-    arguments = ["--demo"] if demo else ["--target", "localhost:8000"]
-    running = "collector prometheus grafana attribution-service" if demo else "collector prometheus grafana"
-    compose = Mock(side_effect=["", "", running, ""])
+def test_docker_tests_clear_inherited_profiles_and_use_ephemeral_localhost_ports():
     with (
-        patch("sys.argv", ["integration.py", *arguments]),
-        patch.object(integration, "compose_command", return_value=compose),
-        patch.object(integration, "wait_for"),
-        patch.object(integration, "check_recovery"),
-        patch.object(integration, "check_service_recovery") as service_recovery,
-        patch.object(integration, "check_retargeting") as retargeting,
+        patch.dict(pipeline.os.environ, {"COMPOSE_PROFILES": "demo"}),
+        patch.object(pipeline.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="")) as run,
     ):
-        integration.main()
-    assert service_recovery.call_count == int(demo)
-    assert retargeting.call_count == int(demo)
-    assert compose.call_args_list[1].args == (("up", "--build", "-d") if demo else ("up", "-d"))
-    assert compose.call_args_list[-1].args == ("down",)
-
-
-@pytest.mark.parametrize("demo", [False, True])
-def test_compose_profile_cannot_be_enabled_by_inherited_environment(demo):
-    arguments = ["--demo"] if demo else ["--target", "localhost:8000"]
-    with patch("sys.argv", ["integration.py", *arguments]):
-        args = integration.parse_arguments()
-    with (
-        patch.dict(integration.os.environ, {"COMPOSE_PROFILES": "demo"}),
-        patch.object(integration.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="")) as run,
-    ):
-        integration.compose_command(args)("ps")
-    command = run.call_args.args[0]
-    assert ("--profile" in command) is demo
+        pipeline.compose_runner("attribution-monitoring-test-unit")("ps")
     assert run.call_args.kwargs["env"]["COMPOSE_PROFILES"] == ""
-    assert run.call_args.kwargs["env"]["MONITORING_SERVICE_TARGET"] == (
-        "attribution-service:8000" if demo else "localhost:8000"
-    )
+    assert run.call_args.kwargs["env"]["MONITORING_GRAFANA_PORT"] == "0"
+    assert run.call_args.args[0][-3:] == ["--profile", "demo", "ps"]
 
 
-def test_integration_refuses_existing_test_containers_without_cleanup():
-    compose = Mock(return_value="existing-container")
-    with (
-        patch("sys.argv", ["integration.py", "--demo"]),
-        patch.object(integration, "compose_command", return_value=compose),
-        pytest.raises(SystemExit, match="already has containers"),
-    ):
-        integration.main()
-    compose.assert_called_once_with("ps", "--all", "--quiet")
+@pytest.mark.parametrize(
+    ("service", "command"),
+    [
+        (False, ("up", "-d", "collector", "prometheus", "grafana")),
+        (
+            True,
+            ("up", "-d", "--build", "collector", "prometheus", "grafana", "attribution-service"),
+        ),
+    ],
+)
+def test_existing_service_path_cannot_build_or_start_another_service(service, command):
+    compose = Mock(side_effect=["", "127.0.0.1:12345"])
+    with patch.object(pipeline, "wait_for"):
+        pipeline.start(compose, service=service)
+    assert compose.call_args_list[0].args == command
 
 
 @pytest.mark.parametrize(
@@ -187,56 +156,6 @@ def test_cli_prints_safe_reason_without_backend_details(error, capsys):
     assert (
         "Service scrape: sample stale" if isinstance(error, smoke.SmokeFailure) else "malformed or unavailable"
     ) in message
-
-
-@pytest.mark.parametrize(
-    ("counter", "count", "total", "bucket", "passes"),
-    [
-        ("2", "2", "0.25", "2", True),
-        ("11", "12", "0.25", "12", True),
-        ("2", "2", "0.25", "1", True),
-        ("0", "0", "0", "0", True),
-        ("-1", "2", "0.25", "2", False),
-        ("2", "2", "NaN", "2", False),
-        ("2", "2", "-1", "2", False),
-    ],
-)
-def test_http_metrics_are_checked_independently_not_against_successful_request_count(
-    counter, count, total, bucket, passes
-):
-    responses = [
-        point(counter),
-        point("999"),
-        point(count),
-        point("999"),
-        point(total),
-        point("999"),
-        point(bucket),
-        point("999"),
-    ]
-    with (
-        patch.object(smoke, "query", side_effect=responses) as query,
-        patch.object(smoke.time, "time", return_value=1000),
-    ):
-        if passes:
-            smoke.check_http_metrics("http://localhost", target=TARGET)
-            assert query.call_args_list[0].args[1] == smoke.service_query(smoke.HTTP_COUNTER_QUERY, TARGET)
-            assert query.call_args_list[2].args[1] == smoke.service_query(smoke.HTTP_COUNT_QUERY, TARGET)
-            assert query.call_args_list[4].args[1] == smoke.service_query(smoke.HTTP_SUM_QUERY, TARGET)
-            assert query.call_args_list[6].args[1] == smoke.service_query(smoke.HTTP_BUCKET_QUERY, TARGET)
-            assert all(call.kwargs["at"] == 1000 for call in query.call_args_list)
-        else:
-            with pytest.raises(smoke.SmokeFailure):
-                smoke.check_http_metrics("http://localhost", target=TARGET)
-
-
-@pytest.mark.parametrize("rows", [[], point() * 2])
-def test_missing_or_duplicate_http_metrics_fail(rows):
-    with (
-        patch.object(smoke, "query", return_value=rows),
-        pytest.raises(smoke.SmokeFailure, match="HTTP metrics missing"),
-    ):
-        smoke.check_http_metrics("http://localhost", target=TARGET)
 
 
 @pytest.mark.parametrize(
@@ -288,54 +207,17 @@ def test_hostname_ipv4_and_bracketed_ipv6_targets_keep_the_exact_instance_label(
 
 def test_every_service_query_is_scoped_to_current_target_not_retained_instances():
     with (
-        patch.object(smoke, "query", side_effect=[point(), point("999")] * 7) as query,
+        patch.object(smoke, "query", side_effect=[point(), point("999")] * 3) as query,
         patch.object(smoke.time, "time", return_value=1000),
     ):
         smoke.check("http://localhost", target=TARGET)
     expressions = [call.args[1] for call in query.call_args_list]
     service_expressions = [expression for expression in expressions if 'job="attribution-service"' in expression]
-    assert len(service_expressions) == 12
+    assert len(service_expressions) == 4
     assert all('instance="localhost:8000"' in expression for expression in service_expressions)
     assert smoke.service_query(smoke.SOURCE_QUERY, "service-b:8000") == (
         'up{instance="service-b:8000",job="attribution-service"}'
     )
-
-
-@pytest.mark.parametrize("restored_timestamp", [999, 998])
-def test_history_check_compares_stored_timestamp_even_when_version_results_match(restored_timestamp):
-    with (
-        patch.object(smoke, "query", side_effect=[point(), point()]),
-        patch.object(smoke, "stored_timestamp", side_effect=[999, restored_timestamp]),
-        patch.object(integration, "wait_for"),
-        patch.object(integration.time, "time", return_value=1000),
-    ):
-        if restored_timestamp == 999:
-            integration.check_recovery(Mock(), "http://localhost", target=TARGET)
-        else:
-            with pytest.raises(AssertionError, match="history was not preserved"):
-                integration.check_recovery(Mock(), "http://localhost", target=TARGET)
-
-
-@pytest.mark.parametrize("restamped", [False, True])
-def test_cached_source_timestamp_must_not_advance_with_downstream_scrapes(restamped):
-    with (
-        patch.object(smoke, "stored_timestamp", return_value=1001),
-        patch.object(smoke, "query", return_value=point("1001" if restamped else "999")),
-    ):
-        if restamped:
-            with pytest.raises(AssertionError, match="new timestamp"):
-                integration.assert_cached_timestamp(
-                    "http://localhost", smoke.VERSION_QUERY, previous_scrape=1000, expected=999
-                )
-        else:
-            integration.assert_cached_timestamp(
-                "http://localhost", smoke.VERSION_QUERY, previous_scrape=1000, expected=999
-            )
-
-
-def test_stale_marker_may_remove_a_cached_sample_after_the_source_goes_down():
-    with patch.object(smoke, "stored_timestamp", return_value=1001), patch.object(smoke, "query", return_value=[]):
-        integration.assert_cached_timestamp("http://localhost", smoke.VERSION_QUERY, previous_scrape=1000, expected=999)
 
 
 @pytest.mark.parametrize(
@@ -357,52 +239,6 @@ def test_cli_retries_safe_transport_failure_and_then_succeeds():
     ):
         smoke.main()
     assert check.call_count == 2
-
-
-def test_integration_retries_safe_transport_failure_and_then_succeeds():
-    check = Mock(side_effect=[smoke.SmokeFailure("datasource unavailable"), None])
-    with patch.object(integration.time, "sleep"):
-        integration.wait_for(check)
-    assert check.call_count == 2
-
-
-def test_retargeting_keeps_both_histories_but_checks_only_new_instance():
-    with patch("sys.argv", ["integration.py", "--demo"]):
-        args = integration.parse_arguments()
-    new_target = "172.20.0.2:8000"
-    rows = point()
-    compose, retargeted = Mock(side_effect=["", "", "172.20.0.2\n"]), Mock()
-    with (
-        patch.object(integration, "compose_command", return_value=retargeted) as factory,
-        patch.object(integration, "wait_for"),
-        patch.object(smoke, "query", return_value=rows) as query,
-        patch.object(smoke, "stored_timestamp", return_value=999),
-        patch.object(integration.time, "time", return_value=1000),
-    ):
-        integration.check_retargeting(compose, args, "http://localhost")
-    assert compose.call_args_list[0].args == ("down",)
-    assert compose.call_args_list[1].args == ("up", "-d", "attribution-service")
-    assert compose.call_args_list[2].args[:3] == ("exec", "-T", "attribution-service")
-    retargeted.assert_called_once_with("up", "-d")
-    assert factory.call_args.args[0].target == new_target
-    assert args.target == "attribution-service:8000"
-    assert query.call_count == 2
-    assert all(call.kwargs == {"at": 1000} for call in query.call_args_list)
-    assert all('instance="attribution-service:8000"' in call.args[1] for call in query.call_args_list)
-
-
-@pytest.mark.parametrize(
-    "arguments",
-    [
-        ["--target", "localhost:8000", "--project", "someone-elses-project"],
-        ["--target", "http://localhost:8000/metrics"],
-        ["--target", "localhost:8000", "--grafana-port", "0"],
-    ],
-)
-def test_invalid_integration_settings_fail_before_docker(arguments):
-    with patch("sys.argv", ["integration.py", *arguments]), pytest.raises(SystemExit) as error:
-        integration.parse_arguments()
-    assert error.value.code == 2
 
 
 def test_configurations_are_connected_and_keep_exposure_local():

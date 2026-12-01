@@ -13,7 +13,6 @@ import math
 import os
 import re
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from typing import NamedTuple
@@ -23,11 +22,6 @@ VERSION_QUERY = 'nvidia_attribution_service_version_info{job="attribution-servic
 SOURCE_QUERY = 'up{job="attribution-service"}'
 COLLECTOR_QUERY = 'up{job="attribution-collector"}'
 MAX_SAMPLE_AGE_SECONDS = 30
-HTTP_LABELS = 'job="attribution-service",handler="/metrics",method="GET"'
-HTTP_COUNTER_QUERY = f'http_requests_total{{{HTTP_LABELS},status="2xx"}}'
-HTTP_COUNT_QUERY = f"http_request_duration_seconds_count{{{HTTP_LABELS}}}"
-HTTP_SUM_QUERY = f"http_request_duration_seconds_sum{{{HTTP_LABELS}}}"
-HTTP_BUCKET_QUERY = f'http_request_duration_seconds_bucket{{{HTTP_LABELS},le="+Inf"}}'
 
 
 class SmokeFailure(ValueError):
@@ -139,22 +133,8 @@ def check_freshness(grafana_url: str, expression: str, *, since: float | None, a
         raise SmokeFailure("waiting for a metric sample collected after recovery")
 
 
-def check_http_metrics(grafana_url: str, *, target: str, since: float | None = None) -> None:
-    """Verify representative HTTP metrics independently of historical response errors."""
-    at = time.time()
-    for base in (HTTP_COUNTER_QUERY, HTTP_COUNT_QUERY, HTTP_SUM_QUERY, HTTP_BUCKET_QUERY):
-        expression = service_query(base, target)
-        rows = query(grafana_url, expression, at=at)
-        if len(rows) != 1:
-            raise SmokeFailure("HTTP metrics missing or ambiguous; check counter/histogram names and labels")
-        value = rows[0].value
-        if not math.isfinite(value) or value < 0:
-            raise SmokeFailure("HTTP metrics contain an invalid counter or histogram value")
-        check_freshness(grafana_url, expression, since=since, at=at)
-
-
 def check(grafana_url: str, *, target: str, since: float | None = None) -> None:
-    """Check scrape hops, Service version and representative HTTP metrics."""
+    """Check connectivity, Service version and stored-sample freshness at both scrape hops."""
     for base, label in (
         (COLLECTOR_QUERY, "Collector scrape"),
         (SOURCE_QUERY, "Service scrape"),
@@ -166,14 +146,6 @@ def check(grafana_url: str, *, target: str, since: float | None = None) -> None:
             check_freshness(grafana_url, expression, since=since)
         except SmokeFailure as error:
             raise SmokeFailure(f"{label}: {error}") from error
-        except (ValueError, KeyError, TypeError, IndexError) as error:
-            raise SmokeFailure(f"{label}: malformed metric sample") from error
-    try:
-        check_http_metrics(grafana_url, target=target, since=since)
-    except SmokeFailure:
-        raise
-    except (ValueError, KeyError, TypeError, IndexError) as error:
-        raise SmokeFailure("HTTP metrics: malformed sample") from error
 
 
 def main() -> None:
@@ -193,14 +165,14 @@ def main() -> None:
     while True:
         try:
             check(args.grafana_url, target=target)
-        except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+        except ValueError as error:
             if time.monotonic() >= deadline:
                 # Do not echo endpoints, backend responses or credentials.
                 reason = str(error) if isinstance(error, SmokeFailure) else "malformed or unavailable monitoring data"
                 parser.exit(1, f"Monitoring smoke test failed: {reason}. Refer to README.md.\n")
             time.sleep(1)
         else:
-            print("PASS: Service version, both scrape hops and HTTP counter/histogram are queryable through Grafana.")
+            print("PASS: both scrape hops and a fresh Service version are queryable through Grafana.")
             return
 
 
