@@ -2300,6 +2300,8 @@ def nvrx_failure_user_cause_cascade(context: RefinerContext):
 
 _CUDA_OOM_SYMPTOM = "cudaError out of memory"
 _CUDA_OOM_CASCADE_PREFIXES = ("XID-45-", "cudaErrorLaunchFailure", "NV_ERR_INVALID_STATE")
+_USERBUFFER_TIMEOUT = "UserBuffer timeout"
+_PUSHRECV = "pushrecv"
 # Peers tear down seconds after the OOM (4 to 38 s in the jobs checked). 150 s, as in
 # _EXTERNAL_TERMINATION_WINDOW, covers a slower teardown and log delivery, while a
 # peer's own failure after an OOM the job survived stays bad.
@@ -2346,31 +2348,51 @@ def _oom_teardown_symptoms(symptoms: SymptomSet[str]) -> list[str]:
     ]
 
 
+def _pushrecv_follows_oom(symptoms: SymptomSet[str], my_bad_nodes: JobNodeAttributions | None) -> bool:
+    """Return whether every pushrecv source, on the job and on every node, follows a timed CUDA OOM.
+
+    SimpleSymptomCascades renames pushrecv to UserBuffer timeout on the job with a
+    single source, while the nodes keep pushrecv with every source, so both are checked.
+    """
+    if _CUDA_OOM_SYMPTOM not in symptoms:
+        return False
+    oom_times = _oom_times(symptoms[_CUDA_OOM_SYMPTOM])
+    sources = [symptoms[_USERBUFFER_TIMEOUT]] if _USERBUFFER_TIMEOUT in symptoms else []
+    if my_bad_nodes is not None:
+        sources.extend(errors[_PUSHRECV] for _node, errors in my_bad_nodes.symptom_groups() if _PUSHRECV in errors)
+    return bool(sources) and all(_follows_oom(source_set, oom_times) for source_set in sources)
+
+
 @refiner_def(
     name="CudaOomTeardownCascade",
     author="NVIDIA Attribution team",
     priority=_priority("CudaOomTeardownCascade"),
 )
 def cuda_oom_teardown_cascade(context: RefinerContext):
-    """Discard XID 45, launch failure and NV_ERR_INVALID_STATE that follow a CUDA OOM.
+    """Discard XID 45, launch failure, NV_ERR_INVALID_STATE and pushrecv that follow a CUDA OOM.
 
     When one rank runs out of GPU memory, its peers are torn down and log XID 45,
-    cudaErrorLaunchFailure and NV_ERR_INVALID_STATE on other nodes, which turned a
-    user OOM into Fail MultiCategory. A symptom is discarded, from the job and from
-    every node, only when every one of its sources is timed and falls within the
-    teardown window after some CUDA OOM. An XID 45 that came before any OOM, long
-    after every OOM, or without a timestamp is kept.
+    cudaErrorLaunchFailure and NV_ERR_INVALID_STATE on other nodes, and a peer stuck
+    in a user-buffer receive logs pushrecv. Each turned a user OOM into Fail
+    MultiCategory. A symptom is discarded, from the job and from every node, only
+    when every one of its sources is timed and falls within the teardown window after
+    some CUDA OOM. An XID 45 that came before any OOM, long after every OOM, or
+    without a timestamp is kept.
     """
     symptoms = context.symptoms
     if symptoms is None:
         return
     cascade = _oom_teardown_symptoms(symptoms)
+    node_cascade = list(cascade)
+    if _pushrecv_follows_oom(symptoms, context.my_bad_nodes):
+        cascade.append(_USERBUFFER_TIMEOUT)
+        node_cascade.append(_PUSHRECV)
     for symptom in cascade:
         symptoms.discard(symptom)
     if not cascade or context.my_bad_nodes is None:
         return
     for _node, errors in context.my_bad_nodes.symptom_groups():
-        for symptom in cascade:
+        for symptom in node_cascade:
             errors.discard(symptom)
 
 

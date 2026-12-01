@@ -5390,6 +5390,56 @@ class TestCudaOomTeardownCascade:
         )
 
         assert self._XID45 in symptoms
+
+    def _oom_and_pushrecv(self, obs_ctx, pushrecv_times):
+        """Ranks OOM on node01; a peer on node02 stuck in a user-buffer receive logs pushrecv at each of ``pushrecv_times``."""
+        bad_nodes = JobNodeAttributions()
+        oom = SourceSet(self._OOM)
+        oom.add(_make_source(obs_ctx, line_num=1)._replace(time=self._OOM_TIME))
+        bad_nodes.add(["node01"], oom)
+        pushrecv = SourceSet("pushrecv")
+        for line_num, pushrecv_time in enumerate(pushrecv_times, start=101):
+            pushrecv.add(_make_source(obs_ctx, line_num=line_num)._replace(time=pushrecv_time))
+        bad_nodes.add(["node02"], pushrecv)
+        return bad_nodes
+
+    def test_peer_pushrecv_after_the_oom_is_discarded(self, stream, obs_ctx, job_info):
+        bad_nodes = self._oom_and_pushrecv(obs_ctx, [self._OOM_TIME + timedelta(seconds=35)])
+
+        symptoms = self._attribute(stream, job_info, bad_nodes)
+
+        assert "UserBuffer timeout" not in symptoms
+        assert "pushrecv" not in bad_nodes["node02"]
+        assert calculate_outcome(symptoms).value().outcome == "Fail User"
+
+    @pytest.mark.parametrize(
+        "pushrecv_times",
+        [
+            [_OOM_TIME - timedelta(seconds=5)],
+            [_OOM_TIME + timedelta(seconds=151)],
+            [None],
+            [_OOM_TIME + timedelta(seconds=35), _OOM_TIME - timedelta(minutes=5)],
+        ],
+        ids=["before-oom", "after-window", "untimed", "inside-and-before"],
+    )
+    def test_pushrecv_the_oom_cannot_explain_is_kept(self, stream, obs_ctx, job_info, pushrecv_times):
+        bad_nodes = self._oom_and_pushrecv(obs_ctx, pushrecv_times)
+
+        symptoms = self._attribute(stream, job_info, bad_nodes)
+
+        assert "UserBuffer timeout" in symptoms
+        assert "pushrecv" in bad_nodes["node02"]
+
+    def test_oom_with_teardown_xid_and_peer_pushrecv_is_fail_user(self, stream, obs_ctx, job_info):
+        bad_nodes = self._bad_nodes(obs_ctx, [self._OOM_TIME + timedelta(seconds=38)])
+        pushrecv = SourceSet("pushrecv")
+        pushrecv.add(_make_source(obs_ctx, line_num=101)._replace(time=self._OOM_TIME + timedelta(seconds=35)))
+        bad_nodes.add(["node02"], pushrecv)
+
+        symptoms = self._attribute(stream, job_info, bad_nodes)
+
+        assert set(symptoms.symptoms()) <= {self._OOM, "job failed"}
+        assert calculate_outcome(symptoms).value().outcome == "Fail User"
         assert self._ECC not in symptoms
 
     def test_without_an_oom_nothing_is_discarded(self, stream, obs_ctx, job_info):
