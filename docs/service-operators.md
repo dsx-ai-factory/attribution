@@ -206,7 +206,7 @@ Readiness does not verify:
 - evidence backends, outputs or other Services.
 
 A ready Service can therefore sit behind a stalled pipeline. Watch processing
-with Blueprint's own metrics and alerts. Readiness also does not drain the
+with Blueprint's own metrics. Readiness also does not drain the
 Service: when it stops, its server closes its listener before the application
 shuts down. Kubernetes removes a terminating pod from its endpoints at the same
 time as it starts the shutdown, so a load balancer can still send a request
@@ -235,7 +235,7 @@ Metrics:
 | --- | --- |
 | `nvidia_attribution_service_ready` | `1` while `/readyz` would answer `200`, otherwise `0`. |
 | `nvidia_attribution_service_readiness_check{check}` | `1` while that check passes, otherwise `0`. `check` is `rules`, `startup` or `cleanup`. |
-| `nvidia_attribution_service_attributors` | Attributors the Service holds now. |
+| `nvidia_attribution_service_attributors` | Active attributors, which the API can reach now. An attributor kept only to retry a failed close is not counted. |
 | `nvidia_attribution_service_version_info{version}` | `1` for the running version. |
 
 The gauges are read at each scrape and belong to the process. A deployed

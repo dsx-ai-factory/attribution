@@ -3,15 +3,16 @@
 
 """Liveness and readiness of the service, for probes and monitoring.
 
-``/healthz`` only shows that the process answers HTTP. ``/readyz`` checks what
+``/v2/healthz`` only shows that the process answers HTTP. ``/readyz`` checks what
 attribution needs: the rules are loaded, startup validated the event storage
 configuration, and the task that removes expired attributors still runs. The
-same checks are exported as metrics, read at each scrape.
+same checks are exported as metrics, run once at each scrape.
 
-Readiness does not drain the Service: when it stops, its server closes its
-listener before the application shuts down, so a load balancer that must stop
-sending work first needs the platform's own drain, such as Kubernetes removing a
-terminating pod from its endpoints.
+Readiness does not drain the Service. When it stops, its server closes its
+listener before the application shuts down, and Kubernetes removes a terminating
+pod from its endpoints at the same time, so a load balancer can still send it a
+request. docs/service-operators.md describes what a ``preStop`` delay can and
+cannot do.
 """
 
 from __future__ import annotations
@@ -25,18 +26,12 @@ from attribution_lib import UninitializedRuleEngineError
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from loguru import logger
-from prometheus_client import Gauge
+from prometheus_client import REGISTRY, Gauge
+from prometheus_client.core import GaugeMetricFamily
 
-from app.attributor_manager import AttributorManager
-
-READY = Gauge("ready", "1 while every readiness check passes, otherwise 0", namespace="nvidia_attribution_service")
-CHECK = Gauge(
-    "readiness_check",
-    "1 while one readiness check passes, otherwise 0",
-    ["check"],
-    namespace="nvidia_attribution_service",
+ATTRIBUTORS = Gauge(
+    "attributors", "Active attributors, which the API can reach", namespace="nvidia_attribution_service"
 )
-ATTRIBUTORS = Gauge("attributors", "Attributors the service holds", namespace="nvidia_attribution_service")
 
 
 @dataclass(frozen=True)
@@ -55,22 +50,49 @@ class Readiness:
         return {
             "status": "ready" if self.ready else "not-ready",
             "version": version,
-            "checks": {name: problem or "ok" for name, problem in self.checks.items()},
+            "checks": {name: "ok" if problem is None else problem for name, problem in self.checks.items()},
         }
+
+
+class ReadinessMetrics:
+    """Export the readiness checks as the ``ready`` and ``readiness_check`` gauges, from one run per scrape."""
+
+    def __init__(self) -> None:
+        """Start without a probe: the registry collects once when it registers this collector."""
+        self.probe: ReadinessProbe | None = None
+
+    def collect(self) -> list[GaugeMetricFamily]:
+        """Run the probe's checks once and return both gauges, without samples until a probe is set."""
+        ready = GaugeMetricFamily(
+            "nvidia_attribution_service_ready", "1 while every readiness check passes, otherwise 0"
+        )
+        check = GaugeMetricFamily(
+            "nvidia_attribution_service_readiness_check",
+            "1 while one readiness check passes, otherwise 0",
+            labels=["check"],
+        )
+        if self.probe is not None:
+            readiness = self.probe.run()
+            ready.add_metric([], float(readiness.ready))
+            for name, problem in readiness.checks.items():
+                check.add_metric([name], float(problem is None))
+        return [ready, check]
+
+
+READINESS_METRICS = ReadinessMetrics()
+REGISTRY.register(READINESS_METRICS)
 
 
 class ReadinessProbe:
     """Run the readiness checks of one application."""
 
-    def __init__(self, app: FastAPI, manager: AttributorManager) -> None:
-        """Keep the application, whose state startup fills in, and its attributor manager.
+    def __init__(self, app: FastAPI) -> None:
+        """Keep the application, whose state startup fills in.
 
         Args:
             app: The service application.
-            manager: The attributor manager of the application.
         """
         self._app = app
-        self._manager = manager
         self._checks: dict[str, Callable[[], str | None]] = {
             "rules": self._rules,
             "startup": self._startup,
@@ -94,14 +116,8 @@ class ReadinessProbe:
         The gauges belong to the process, so the application that registers last owns them. A deployed Service
         runs one application per process.
         """
-        READY.set_function(lambda: float(self.run().ready))
-        for name in self._checks:
-            CHECK.labels(check=name).set_function(lambda name=name: float(self.run().checks[name] is None))
-        ATTRIBUTORS.set_function(lambda: float(len(self._current_manager().attributors)))
-
-    def _current_manager(self) -> AttributorManager:
-        """The manager the application uses now: an embedding process may replace ``app.state.aim`` after startup."""
-        return getattr(self._app.state, "aim", None) or self._manager
+        READINESS_METRICS.probe = self
+        ATTRIBUTORS.set_function(lambda: float(len(self._app.state.aim.attributors)))
 
     def _rules(self) -> str | None:
         try:
@@ -113,12 +129,12 @@ class ReadinessProbe:
         return None
 
     def _startup(self) -> str | None:
-        if getattr(self._app.state, "started", False) is not True:
+        if not self._app.state.started:
             return "startup has not validated the event storage configuration yet"
         return None
 
     def _cleanup(self) -> str | None:
-        task: asyncio.Task | None = getattr(self._app.state, "cleanup_task", None)
+        task: asyncio.Task | None = self._app.state.cleanup_task
         if task is None:
             return "the expired-attributor cleanup task has not started"
         if task.done():

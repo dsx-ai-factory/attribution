@@ -109,6 +109,8 @@ def create_app() -> FastAPI:
     )
 
     lapp.state.aim = global_aim
+    lapp.state.started = False
+    lapp.state.cleanup_task = None
     lapp.include_router(v1.router, prefix="/v1")
     lapp.include_router(v2.router, prefix="/v2")
     lapp.include_router(v2.router, prefix="/latest")
@@ -194,7 +196,7 @@ def create_app() -> FastAPI:
 
     build_version = _installed_version()
     VERSION_INFO.labels(version=build_version).set(1)
-    probe = ReadinessProbe(lapp, global_aim)
+    probe = ReadinessProbe(lapp)
     probe.register_metrics()
     add_probe_routes(lapp, probe, build_version)
     logger.info(f"Current Version: {build_version}")
