@@ -11,6 +11,7 @@ gauge out of that collection rather than reporting zero.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import Protocol
 
 from loguru import logger
 from opentelemetry import metrics
@@ -23,23 +24,33 @@ _meter = metrics.get_meter("attribution_blueprint")
 SCRAPE_TIMEOUT_SECONDS = 1.0
 
 
+class GapCounter(Protocol):
+    """The part of a placement store that the gap gauge reads."""
+
+    def count_unrecovered_coverage_gaps(self, cluster_id: str, namespace: str, *, timeout_seconds: float) -> int:
+        """Count the gaps not yet recovered, waiting at most ``timeout_seconds`` for the store."""
+        ...
+
+
 class DaemonMetrics:
     """Report one daemon's health through observable gauges."""
 
-    def __init__(self, health: HealthState, store: object, cluster_id: str, namespace: str) -> None:
+    def __init__(self, health: HealthState, store: GapCounter, cluster_id: str, namespace: str) -> None:
         """Keep what the gauges read.
 
         Args:
             health: The daemon's health state.
-            store: The placement store, which lists coverage gaps.
-            cluster_id: Cluster label value.
-            namespace: Namespace the daemon watches.
+            store: The placement store, which counts unrecovered coverage gaps.
+            cluster_id: Value of the ``cluster_id`` label.
+            namespace: Namespace the daemon watches: the ``watch_namespace`` label.
         """
         self._health = health
         self._store = store
+        self._cluster_id = cluster_id
         self._namespace = namespace
-        # The namespace keeps daemons of one cluster apart when their metrics are pushed without an instance label.
-        self._labels = {"cluster": cluster_id, "namespace": namespace}
+        # Scrapers attach their own cluster and namespace labels, which would rename these to exported_*; distinct
+        # names keep both. The namespace keeps daemons of one cluster apart when no instance label is attached.
+        self._labels = {"cluster_id": cluster_id, "watch_namespace": namespace}
 
     def register(self) -> None:
         """Register the gauges with the process meter."""
@@ -67,8 +78,8 @@ class DaemonMetrics:
 
     def _gaps(self, _options: CallbackOptions) -> Iterable[Observation]:
         try:
-            count = self._store.count_unrecovered_coverage_gaps(  # type: ignore[attr-defined]
-                self._labels["cluster"], self._namespace, timeout_seconds=SCRAPE_TIMEOUT_SECONDS
+            count = self._store.count_unrecovered_coverage_gaps(
+                self._cluster_id, self._namespace, timeout_seconds=SCRAPE_TIMEOUT_SECONDS
             )
         except Exception as error:  # a scrape callback must not raise; the gauge is left out instead
             logger.warning(f"daemon gap metric unavailable: {type(error).__name__}: {error}")

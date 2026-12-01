@@ -50,15 +50,20 @@ def _gauge(reader, name):
         for metric in scope.metrics
         if metric.name == name
         for point in metric.data.data_points
-        if point.attributes.get("cluster") == "cluster-d"
+        if point.attributes.get("cluster_id") == "cluster-d"
     ]
     return points[0].value if points else None
 
 
-def test_each_gauge_names_the_namespace_the_daemon_watches(reader, daemon):
+def test_each_gauge_names_its_cluster_and_watched_namespace_without_scrape_label_names(reader, daemon):
+    """cluster_id and watch_namespace, not cluster and namespace, which a scraper's own labels would rename."""
     data = reader.get_metrics_data()
     namespaces = {
-        metric.name: {point.attributes.get("namespace") for point in metric.data.data_points}
+        metric.name: {
+            (point.attributes.get("cluster_id"), point.attributes.get("watch_namespace"))
+            for point in metric.data.data_points
+            if "cluster" not in point.attributes and "namespace" not in point.attributes
+        }
         for resource in data.resource_metrics
         for scope in resource.scope_metrics
         for metric in scope.metrics
@@ -66,7 +71,7 @@ def test_each_gauge_names_the_namespace_the_daemon_watches(reader, daemon):
     }
     assert namespaces == dict.fromkeys(
         ("attribution.daemon.ready", "attribution.daemon.watches.disabled", "attribution.daemon.coverage.gaps"),
-        {"team-a"},
+        {("cluster-d", "team-a")},
     )
 
 
@@ -155,9 +160,9 @@ def test_a_started_daemon_serves_its_gauges_on_the_scrape_endpoint(tmp_path):
     env = {**os.environ, "ATTRIBUTION_METRICS_ADDR": f"127.0.0.1:{metrics_port}"}
     result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr[-2000:]
-    labels = re.escape('{cluster="cluster-e",namespace="team-a"')
     for name in ("attribution_daemon_ready", "attribution_daemon_watches_disabled", "attribution_daemon_coverage_gaps"):
-        assert re.search(rf"^{name}{labels}[,}}]", result.stdout, re.MULTILINE), name
+        (line,) = re.findall(rf"^{name}{{.*}} .*$", result.stdout, re.MULTILINE)
+        assert 'cluster_id="cluster-e"' in line and 'watch_namespace="team-a"' in line, line
 
 
 def _render(*settings: str) -> str:
@@ -243,4 +248,3 @@ def test_the_gap_count_reads_only_unrecovered_gaps_of_its_cluster_and_namespace(
             [(cluster, namespace, source, now, now, recovered) for cluster, namespace, source, recovered in gaps],
         )
     assert store.count_unrecovered_coverage_gaps("cluster-l", "team-a", timeout_seconds=1) == 2
-
