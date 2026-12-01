@@ -387,6 +387,36 @@ def test_lone_user_failure_before_preemption_keeps_failure(
     assert "Job preempted" not in result.symptoms
 
 
+@pytest.mark.parametrize("scheduler", [Scheduler.SLURM, Scheduler.KUEUE])
+def test_bare_traceback_before_preemption_is_not_a_failure(
+    request, event_manager, simple_job_factory, timezone, scheduler
+):
+    """A traceback that no rule recognizes does not keep a preempted job failed.
+
+    The job was still running when the scheduler preempted it, so the traceback
+    did not end it. A recognized exception, such as KeyValidationError above,
+    still keeps its failure verdict.
+    """
+    job_info = _preempted_job(simple_job_factory, timezone, scheduler)
+    error_time = job_info.job_end_time - timedelta(minutes=30)
+    traceback = [
+        make_applog_entry(
+            body=body,
+            hostname=_FAILED_NODE,
+            timestamp_ns=int(error_time.timestamp() * 1_000_000_000),
+        )
+        for body in ("0: Traceback (most recent call last):", '0:   File "/app/data.py", line 12, in load')
+    ]
+
+    result = _attribute(
+        request, event_manager, job_info, _observation(job_info, timezone, ObservationSource.APPLOG, traceback)
+    )
+
+    # The root cause names the scheduler, so check the outcome and the preemption symptom.
+    assert result.outcome_attr.value().outcome == "Pass"
+    assert "Job preempted" in result.symptoms
+
+
 @pytest.mark.parametrize(
     ("with_slurmstepd_lines", "expect_preemption_pass"),
     [

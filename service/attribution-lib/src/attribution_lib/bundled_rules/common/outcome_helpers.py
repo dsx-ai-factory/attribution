@@ -36,6 +36,31 @@ _PREEMPTION_ONLY_SYMPTOMS = ("job failed", "Cancelled by user")
 # PostProcessSymptoms also writes "job failed" for a task-failure cancellation,
 # which is failure evidence.
 _TASK_FAILURE_RULE = "task failure cancellation"
+# PythonExceptionFromFile turns a bare traceback frame line ('File "...') into
+# "Python Exception", with the source of the applog pre-filter's include term. A
+# preempted job was still running when it was preempted, so a traceback that no
+# rule recognized did not end it. A recognized exception keeps its own rule and
+# still counts as a failure.
+_BARE_TRACEBACK_SYMPTOM = "Python Exception"
+_BARE_TRACEBACK_RULE = "pre-filter include"
+
+
+def _is_failure_evidence(symptom: str, sources: SourceSet) -> bool:
+    """Tell whether a preempted job's bad symptom shows that the job failed.
+
+    Args:
+        symptom: Symptom name.
+        sources: Where the symptom came from.
+
+    Returns:
+        False for a symptom the preemption itself causes and for a bare
+        traceback, otherwise True.
+    """
+    if symptom in _PREEMPTION_ONLY_SYMPTOMS:
+        return any(source.rule == _TASK_FAILURE_RULE for source in sources)
+    if symptom == _BARE_TRACEBACK_SYMPTOM:
+        return any(source.rule != _BARE_TRACEBACK_RULE for source in sources)
+    return True
 
 
 def _failure_evidence(attribution_result: "AttributionResult") -> Optional["GeneratedOutcomeMatch"]:
@@ -46,12 +71,11 @@ def _failure_evidence(attribution_result: "AttributionResult") -> Optional["Gene
 
     Returns:
         The outcome match of the bad symptoms, other than _PREEMPTION_ONLY_SYMPTOMS
-        from the preemption itself, when it is a Fail outcome. Otherwise None.
+        from the preemption itself and a bare traceback, when it is a Fail outcome.
+        Otherwise None.
     """
     evidence = [
-        symptom
-        for symptom, sources in attribution_result.symptoms.items()
-        if symptom not in _PREEMPTION_ONLY_SYMPTOMS or any(source.rule == _TASK_FAILURE_RULE for source in sources)
+        symptom for symptom, sources in attribution_result.symptoms.items() if _is_failure_evidence(symptom, sources)
     ]
     match = attribution_lib.get_symptom_registry().outcome_for(evidence)
     if match is None or not match.outcome.startswith("Fail"):
