@@ -736,7 +736,7 @@ component = "kafka"
 
 [output.events.kafka]
 bootstrap_servers = "localhost:9092"
-topic = "mfn.attribution.run-results"
+topic = "attribution.run-results"
 # For MSK SCRAM, enable these and provide credentials through the environment:
 # security_protocol = "SASL_SSL"
 # sasl_mechanism = "SCRAM-SHA-512"
@@ -1471,7 +1471,9 @@ Smoke-test a config without selecting any jobs:
 uv run --project blueprint --frozen nvidia-attribution-blueprint --config ./attribution-blueprint.toml
 ```
 
-This builds the configured connectors and exits with zero verdicts. It does not scan the entire cluster.
+With `slurm`, `kueue`, or `kai`, and no `ids` or `start_time` set in the TOML or `NVAB_` environment variables, the command builds the configured connectors and exits with zero verdicts. It does not scan the cluster, call the attribution service, or write results.
+
+`static` and `kafka` take no runtime selectors, so with them the command is a normal run: it attributes every execution context the adapter returns and writes the verdicts to the configured outputs. `kafka` commits the consumed offsets before attribution.
 
 ## Web UI Flags
 
