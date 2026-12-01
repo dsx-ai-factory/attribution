@@ -55,10 +55,12 @@ are ignored. When no valid entries remain, partial collection carries no observa
 
 ## Loki and PromQL partial collection reporting
 
-This change affects callers upgrading from versions where Loki and PromQL
-returned observations as complete when a query failed or a Loki query stopped at
-its page limit, and where Loki paging skipped the remaining entries at the
-oldest timestamp of a full page.
+This change affects callers upgrading from versions where a Loki or PromQL
+query skipped for a missing template argument, a PromQL error status, and a Loki
+query that stopped at its page limit or window start left the collection
+looking complete; where a failed request in one query failed the whole
+collection and dropped what the other queries returned; and where Loki paging
+skipped the remaining entries at the oldest timestamp of a full page.
 
 ### Direct connector callers
 
@@ -66,8 +68,10 @@ oldest timestamp of a full page.
 `PartialCollectionError` when one configured query fails while another
 returns, or when a template argument is missing, and keep the observations of
 the queries that returned. Only request failures count: a transport, HTTP or
-JSON error (`RequestException`), and for PromQL an API status other than
-`success` (`PromQLStatusError`). Any other exception propagates.
+JSON error (`RequestException`), and for PromQL a response without usable
+success (`PromQLStatusError`): a status other than `success`, a body that is
+not a JSON object, or a success without a result list. Any other exception
+propagates.
 
 `LokiConnector.collect()` also raises `PartialCollectionError`, with the
 reason in its message, when a query may have left entries unread:
@@ -83,12 +87,13 @@ Loki's `end` is exclusive, so Loki paging now works as VictoriaLogs paging
 does. The first request ends at the window end plus 1 ns, so an entry at
 exactly the window end is read. Each next page ends at the oldest timestamp
 read plus 1 ns, so entries that share that timestamp are read again instead of
-skipped, and the repeated ones are merged. After a tie, the next page ends at
-the tied timestamp. Handle the error as the VictoriaLogs section above shows.
+skipped, and the repeated ones are merged. When a full page holds only entries
+at the newest timestamp it could return, the next page ends at that timestamp
+and the query reports a tie. Handle the error as the VictoriaLogs section above shows.
 
 If every attempted query fails, the first error propagates. For a transport,
-HTTP or JSON error that is as before. A PromQL API status other than
-`success` used to be logged and give no series; it now raises
+HTTP or JSON error that is as before. A PromQL error status or a success
+without a result list used to be logged and give no series; it now raises
 `PromQLStatusError` when every query fails that way.
 
 `PrometheusClient.query_range()` gains `raise_on_status`. It defaults to
