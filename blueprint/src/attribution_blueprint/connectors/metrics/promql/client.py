@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from loguru import logger
@@ -41,14 +42,9 @@ class PromQLStatusError(RuntimeError):
         # The server's own error text, for the log; it stays out of the reason and the message.
         self.detail = detail
 
-    def __reduce__(self) -> tuple[Callable[[str, str, str], PromQLStatusError], tuple[str, str, str]]:
-        """Pickle with every constructor argument, so the error survives a process boundary."""
-        return (_rebuild_status_error, (self.name, self.reason, self.detail))
-
-
-def _rebuild_status_error(name: str, reason: str, detail: str) -> PromQLStatusError:
-    """Rebuild a pickled PromQLStatusError, whose reason and detail are keyword-only."""
-    return PromQLStatusError(name, reason=reason, detail=detail)
+    def __reduce__(self) -> tuple[Callable[..., PromQLStatusError], tuple[str]]:
+        """Pickle with every constructor argument, passing the keyword-only ones by name."""
+        return (partial(type(self), reason=self.reason, detail=self.detail), (self.name,))
 
 
 class PrometheusClient:
