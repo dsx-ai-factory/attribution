@@ -16,10 +16,10 @@ FastAPI process (`nvidia-attribution-blueprint-web`).
 From the repo root (no `cd` needed):
 
 ```bash
-scripts/webui.sh             # build the SPA + serve real data on :8080 (auto-seeds demo.db)
-scripts/webui.sh --db x.db   # serve your own SQLite DB
-scripts/webui.sh --port 9000 # custom port
-scripts/webui.sh dev         # frontend hot-reload dev server (empty data, no backend)
+blueprint/scripts/webui.sh             # build the SPA + serve real data on :8080 (auto-seeds demo.db)
+blueprint/scripts/webui.sh --db x.db   # serve your own SQLite DB
+blueprint/scripts/webui.sh --port 9000 # custom port
+blueprint/scripts/webui.sh dev         # frontend hot-reload dev server (empty data, no backend)
 ```
 
 Frontend-only commands run from this directory: `pnpm build`, `pnpm test`, `pnpm exec tsc -b`.
