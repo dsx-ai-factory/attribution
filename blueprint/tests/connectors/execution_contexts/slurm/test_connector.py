@@ -234,13 +234,49 @@ def test_discover_by_time_range_converts_to_cluster_tz(mocker):
     assert "--endtime=2026-05-01T09:00:00" in cmd
 
 
-def test_sacct_nonzero_exit_returns_empty(mocker):
-    """sacct exits 1 for an unknown jobid; that must come back as [] rather
-    than propagating CalledProcessError up out of the per-context loop."""
-    err = subprocess.CalledProcessError(returncode=1, cmd=[], stderr="No matching ExecutionContexts")
+@pytest.mark.parametrize("by_ids", [False, True])
+def test_a_failed_sacct_query_returns_no_contexts_marks_discovery_incomplete_and_logs_the_cause(mocker, by_ids):
+    from datetime import timezone
+
+    from loguru import logger
+
+    err = subprocess.CalledProcessError(returncode=1, cmd=[], stderr="sacct: error: Problem talking to the database")
     mocker.patch("subprocess.run", side_effect=err)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["does-not-exist"])
+    adapter = SlurmExecutionContextAdapter(cluster_tz="UTC")
+    start = datetime(2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 5, 1, 13, 0, 0, tzinfo=timezone.utc)
+
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
+    try:
+        if by_ids:
+            contexts = adapter.discover_by_ids(["4242"])
+        else:
+            contexts = adapter.discover_by_time_range(start, end)
+    finally:
+        logger.remove(sink)
+
     assert contexts == []
+    assert adapter.discovery_incomplete is True
+    assert any("sacct exited 1: sacct: error: Problem talking to the database" in line for line in logged)
+
+
+@pytest.mark.parametrize("by_ids", [False, True])
+def test_a_complete_slurm_discovery_clears_the_incomplete_flag(mocker, by_ids):
+    from datetime import timezone
+
+    _mock_sacct(mocker, "")
+    adapter = SlurmExecutionContextAdapter(cluster_tz="UTC")
+    adapter.discovery_incomplete = True
+    start = datetime(2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 5, 1, 13, 0, 0, tzinfo=timezone.utc)
+
+    if by_ids:
+        adapter.discover_by_ids(["4242"])
+    else:
+        adapter.discover_by_time_range(start, end)
+
+    assert adapter.discovery_incomplete is False
 
 
 def test_nodelist_expansion_fqdn_suffix():
