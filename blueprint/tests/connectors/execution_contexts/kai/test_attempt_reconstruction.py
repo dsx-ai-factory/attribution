@@ -71,9 +71,7 @@ def _placement(uid, node, seconds, **fields):
 
 
 def _retained_attempts(history):
-    evidence = KaiExecutionContextAdapter._evidence_from_histories(
-        [history], pod_group_name="pg-training"
-    )
+    evidence = KaiExecutionContextAdapter._evidence_from_histories([history], pod_group_name="pg-training")
     return KaiExecutionContextAdapter._combine_attempt_evidence(evidence)
 
 
@@ -236,9 +234,7 @@ def _seed_kai_restart_history(store: SQLitePlacementStore) -> None:
             observed_at=_ts(1860),
             status={
                 "restarts": 1,
-                "conditions": [
-                    _condition("RestartingJobSet", _ts(1860), reason="DefaultFailurePolicy")
-                ],
+                "conditions": [_condition("RestartingJobSet", _ts(1860), reason="DefaultFailurePolicy")],
             },
         ),
         _resource_snapshot(
@@ -291,9 +287,7 @@ def _seed_kai_restart_history(store: SQLitePlacementStore) -> None:
     for snapshot in snapshots:
         _capture(store, snapshot)
 
-    podgroup = ResourceIdentity(
-        "scheduling.run.ai/v2alpha2", "PodGroup", "team-a", "pg-training", "podgroup-uid"
-    )
+    podgroup = ResourceIdentity("scheduling.run.ai/v2alpha2", "PodGroup", "team-a", "pg-training", "podgroup-uid")
     for pod_name, pod_uid, node_name, observed_at in (
         ("training-worker-0-pod", "pod-uid-0", "node-a", _ts(60)),
         ("training-worker-1-pod", "pod-uid-1", "node-b", _ts(1920)),
@@ -366,9 +360,7 @@ def test_history_rejects_unsupported_owner_kinds_and_groups():
     ]
 
     for owner in unsupported_owners:
-        history = {
-            "snapshots": [_podgroup(owner, _ts(0), status={"lastStartTimestamp": _ts(0)})]
-        }
+        history = {"snapshots": [_podgroup(owner, _ts(0), status={"lastStartTimestamp": _ts(0)})]}
 
         assert _reconstruct(history) == []
 
@@ -434,9 +426,7 @@ def test_restart_boundaries_are_scoped_to_podgroup_incarnation():
     history = {
         "snapshots": [
             _podgroup(owner, _ts(0), uid="podgroup-old", status={"lastStartTimestamp": _ts(0)}),
-            _pod(
-                "pod-old", "old-pod", _ts(60), start_time=_ts(60), restart="1", job_uid="worker-job"
-            ),
+            _pod("pod-old", "old-pod", _ts(60), start_time=_ts(60), restart="1", job_uid="worker-job"),
             _podgroup(
                 owner,
                 _ts(2100),
@@ -444,9 +434,7 @@ def test_restart_boundaries_are_scoped_to_podgroup_incarnation():
                 selectedMetadata={"deletionTimestamp": _ts(1800)},
                 eventType="DELETED",
             ),
-            _podgroup(
-                owner, _ts(2100), uid="podgroup-new", status={"lastStartTimestamp": _ts(1800)}
-            ),
+            _podgroup(owner, _ts(2100), uid="podgroup-new", status={"lastStartTimestamp": _ts(1800)}),
             _pod(
                 "pod-new",
                 "new-pod",
@@ -568,9 +556,7 @@ def test_initial_boundary_preserves_nonzero_restart_evidence_time(
     attempts = _reconstruct(history)
 
     assert [attempt.start_time.strftime("%H:%M") for attempt in attempts] == (expected_starts)
-    assert [attempt.restart_attempt for attempt in attempts] == (
-        ["0", "2"] if initial_pod_time else ["2"]
-    )
+    assert [attempt.restart_attempt for attempt in attempts] == (["0", "2"] if initial_pod_time else ["2"])
     assert [attempt.pod_uids for attempt in attempts] == expected_members
     assert all(attempt.membership_resolved for attempt in attempts)
 
@@ -583,9 +569,7 @@ def test_initial_boundary_preserves_nonzero_restart_evidence_time(
     ],
     ids=["without-source-timestamp", "with-source-timestamp"],
 )
-def test_deleted_podgroup_retains_later_owner_terminal_and_pods(
-    deletion_timestamp, completion_status
-):
+def test_deleted_podgroup_retains_later_owner_terminal_and_pods(deletion_timestamp, completion_status):
     owner = _owner("Job", "trainer", "job-uid")
     history = {
         "snapshots": [
@@ -595,13 +579,9 @@ def test_deleted_podgroup_retains_later_owner_terminal_and_pods(
                 owner,
                 _ts(900),
                 eventType="DELETED",
-                selectedMetadata=(
-                    {"deletionTimestamp": deletion_timestamp} if deletion_timestamp else {}
-                ),
+                selectedMetadata=({"deletionTimestamp": deletion_timestamp} if deletion_timestamp else {}),
             ),
-            _snapshot(
-                "Job", "job-uid", _ts(1200), metadata={"name": "trainer"}, status=completion_status
-            ),
+            _snapshot("Job", "job-uid", _ts(1200), metadata={"name": "trainer"}, status=completion_status),
         ]
     }
 
@@ -645,9 +625,7 @@ def test_recreated_podgroup_excludes_foreign_owner_job_failure():
         reason="NodeLost",
         job_uid="new-job",
     )
-    foreign_pod["metadata"]["ownerReferences"] = [
-        {"kind": "Job", "uid": "foreign-old-job", "controller": True}
-    ]
+    foreign_pod["metadata"]["ownerReferences"] = [{"kind": "Job", "uid": "foreign-old-job", "controller": True}]
     history = {
         "snapshots": [
             _podgroup(
@@ -658,9 +636,7 @@ def test_recreated_podgroup_excludes_foreign_owner_job_failure():
                 selectedMetadata={"deletionTimestamp": _ts(540)},
                 status={"lastStartTimestamp": _ts(0)},
             ),
-            _podgroup(
-                new_owner, start, uid="podgroup-new", status={"lastStartTimestamp": _ts(600)}
-            ),
+            _podgroup(new_owner, start, uid="podgroup-new", status={"lastStartTimestamp": _ts(600)}),
             child_job("foreign-old-job", "old-worker", old_owner, "DeadlineExceeded"),
             foreign_pod,
             child_job("new-job", "new-worker", new_owner, "BackoffLimitExceeded"),
@@ -684,9 +660,7 @@ def test_recreated_podgroup_excludes_foreign_owner_job_failure():
     }
 
     new_evidence = next(
-        evidence
-        for evidence in _retained_attempts(history)
-        if evidence.attempt.pod_group_uid == "podgroup-new"
+        evidence for evidence in _retained_attempts(history) if evidence.attempt.pod_group_uid == "podgroup-new"
     )
     assert new_evidence.attempt.job_uids == frozenset({"new-job"})
     assert new_evidence.attempt.pod_uids == frozenset({"pod-new"})
@@ -704,9 +678,7 @@ def test_next_scheduling_start_preserves_earlier_membership_after_gc(reallocated
         "snapshots": [
             _podgroup(owner, _ts(0), uid="podgroup-old", status={"lastStartTimestamp": _ts(0)}),
             _pod("pod-first", "first-pod", _ts(60), start_time=_ts(60), restart="0"),
-            _podgroup(
-                owner, _ts(3600), uid="podgroup-old", status={"lastStartTimestamp": _ts(3600)}
-            ),
+            _podgroup(owner, _ts(3600), uid="podgroup-old", status={"lastStartTimestamp": _ts(3600)}),
             _pod("pod-second", "second-pod", _ts(3660), start_time=_ts(3660), restart="0"),
             _podgroup(owner, _ts(6600), uid="podgroup-old", eventType="DELETED"),
             _podgroup(owner, _ts(7200), uid="podgroup-unscheduled"),
@@ -791,9 +763,7 @@ def test_latest_pod_deterministically_controls_context_state():
 
     owner = _owner("Job", "trainer", "job-uid")
     healthy = _pod("pod-uid", "trainer-pod", _ts(60), start_time=_ts(60), node="node-a")
-    lost = _pod(
-        "pod-uid", "trainer-pod", _ts(120), start_time=_ts(60), node="node-a", reason="NodeLost"
-    )
+    lost = _pod("pod-uid", "trainer-pod", _ts(120), start_time=_ts(60), node="node-a", reason="NodeLost")
     snapshots = [_podgroup(owner, _ts(0), status={"lastStartTimestamp": _ts(0)}), healthy, lost]
 
     for seed in range(10):
@@ -838,9 +808,7 @@ def test_reconstructed_attempt_rejects_time_only_placement_membership():
             attempt=attempt,
             placements={
                 "current-pod": _placement("current-pod", "node-current", 300),
-                "excluded-pod": _placement(
-                    "excluded-pod", "node-excluded", 360, node_failure_reason="NodeLost"
-                ),
+                "excluded-pod": _placement("excluded-pod", "node-excluded", 360, node_failure_reason="NodeLost"),
             },
         )
     )
@@ -920,8 +888,7 @@ def _retry_attempts(history):
     return attempts_from_podgroup_history(
         history,
         pod_group_name="pg-training",
-        now=datetime.fromisoformat(history["snapshots"][-1]["observedAt"])
-        + timedelta(seconds=100),
+        now=datetime.fromisoformat(history["snapshots"][-1]["observedAt"]) + timedelta(seconds=100),
     )
 
 
@@ -984,15 +951,11 @@ def test_unlabeled_terminal_uses_owned_pod_generations(retry_history, generation
             start_time=_ts(100),
             restart=generation,
         )
-        pod["metadata"]["ownerReferences"] = [
-            {"kind": "Job", "uid": "failed-job", "controller": True}
-        ]
+        pod["metadata"]["ownerReferences"] = [{"kind": "Job", "uid": "failed-job", "controller": True}]
         retry_history["snapshots"].insert(-2, pod)
     retry_history["snapshots"].insert(
         -2,
-        _snapshot(
-            "Job", "failed-job", _ts(105), status={"conditions": [_condition("Failed", _ts(105))]}
-        ),
+        _snapshot("Job", "failed-job", _ts(105), status={"conditions": [_condition("Failed", _ts(105))]}),
     )
     assert len(_retry_attempts(retry_history)) == expected_count
 
@@ -1125,11 +1088,13 @@ def test_snapshot_conditions_contract():
     owner = _owner("Job", "trainer", "job-uid")
     snapshots = snapshots_from_live_resources(
         _podgroup(owner, _ts(0)),
-        [{
-            "kind": "Pod",
-            "metadata": {"uid": "pod-uid"},
-            "status": {"conditions": None},
-        }],
+        [
+            {
+                "kind": "Pod",
+                "metadata": {"uid": "pod-uid"},
+                "status": {"conditions": None},
+            }
+        ],
         [],
         {
             "kind": "Job",

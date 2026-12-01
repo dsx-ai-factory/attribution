@@ -72,8 +72,7 @@ class KaiResourceResolver:
             raise ResolutionPending("KAI PodGroup identity is incomplete")
         return (
             ResourceIdentity(
-                api_version=pod_group.get("apiVersion")
-                or f"scheduling.run.ai/{self.pod_group_version}",
+                api_version=pod_group.get("apiVersion") or f"scheduling.run.ai/{self.pod_group_version}",
                 kind=pod_group.get("kind") or "PodGroup",
                 namespace=pod_group_metadata.get("namespace") or namespace,
                 name=pod_group_metadata["name"],
@@ -96,11 +95,7 @@ class KaiResourceResolver:
             "PodGroup",
             name=pod_group_name,
         )
-        matches = [
-            snapshot
-            for snapshot in named
-            if _snapshot_matches_owner(snapshot, owner)
-        ]
+        matches = [snapshot for snapshot in named if _snapshot_matches_owner(snapshot, owner)]
         if len(matches) == 1:
             return snapshot_identity(matches[0])
         if len(matches) > 1:
@@ -115,9 +110,7 @@ def _snapshot_matches_owner(
     owner: ResourceIdentity,
 ) -> bool:
     selected_metadata = snapshot.selected_metadata or {}
-    controller = top_owner(
-        {"annotations": selected_metadata.get("annotations") or {}}
-    )
+    controller = top_owner({"annotations": selected_metadata.get("annotations") or {}})
     if controller is None:
         controller = controller_owner_reference(snapshot)
     return owner_matches(controller, owner)

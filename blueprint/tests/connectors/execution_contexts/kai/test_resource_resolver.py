@@ -70,11 +70,7 @@ def _retained_pod_group(
         event_type=event_type,
         observed_at="2026-10-14T00:00:00Z",
         selected_metadata={
-            "annotations": {
-                "kai.scheduler/top-owner-metadata": (
-                    f"kind: Job\nname: job-a\nuid: {owner_uid}\n"
-                )
-            }
+            "annotations": {"kai.scheduler/top-owner-metadata": (f"kind: Job\nname: job-a\nuid: {owner_uid}\n")}
         },
     )
 
@@ -246,18 +242,12 @@ def test_unrelated_retained_pod_group_falls_back_to_live_lookup(mocker):
             "namespace": "team-a",
             "name": "pg-a",
             "uid": "live-pg-uid",
-            "annotations": {
-                "kai.scheduler/top-owner-metadata": (
-                    "kind: Job\nname: job-a\nuid: job-uid\n"
-                )
-            },
+            "annotations": {"kai.scheduler/top-owner-metadata": ("kind: Job\nname: job-a\nuid: job-uid\n")},
         },
     }
     resolver = KaiResourceResolver(
         custom_api,
-        journal=_Journal(
-            [_retained_pod_group("unrelated-pg-uid", owner_uid="other-job-uid")]
-        ),
+        journal=_Journal([_retained_pod_group("unrelated-pg-uid", owner_uid="other-job-uid")]),
         cluster_id="cluster-a",
     )
 

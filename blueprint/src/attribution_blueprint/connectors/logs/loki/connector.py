@@ -8,10 +8,11 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 from loguru import logger
-from requests import RequestException
+from requests.exceptions import InvalidJSONError, RequestException
 
+from attribution_blueprint.connectors import request_failure_reason
 from attribution_blueprint.connectors.auth import Auth, credential_identity
-from attribution_blueprint.connectors.logs import DEFAULT_TIME_INTERVAL, log_observation
+from attribution_blueprint.connectors.logs import DEFAULT_TIME_INTERVAL, log_observation, unix_ns
 from attribution_blueprint.connectors.logs.envelope import extract_body_and_node as _extract_body_and_node
 from attribution_blueprint.connectors.logs.loki.client import (
     DEFAULT_MAX_PAGES,
@@ -22,6 +23,7 @@ from attribution_blueprint.connectors.logs.loki.client import (
 )
 from attribution_blueprint.connectors.logs.loki.range_cache import LokiRangeCache
 from attribution_blueprint.connectors.logs.loki.templates import TEMPLATES
+from attribution_blueprint.exceptions import MCAError, PartialCollectionError
 from attribution_blueprint.telemetry import MeteredSession, QueryTruncation, record_paginated_query
 from attribution_blueprint.types import (
     ExecutionContext,
@@ -69,6 +71,12 @@ def _re2_escape(s: str) -> str:
 # windows included, so 500 pages cover 250 hours of a quiet job; at
 # DEFAULT_LIMIT=5000 a chatty one stops after 2.5M entries.
 MAX_PAGES = DEFAULT_MAX_PAGES
+# Why a collection is truncated, for each way a query can leave entries unread.
+_TRUNCATION_REASONS = {
+    QueryTruncation.PAGE_LIMIT: "a query reached MAX_PAGES={max_pages}",
+    QueryTruncation.REQUEST_ERROR: "a later page request failed, so entries in its time range may be unread",
+    QueryTruncation.TIMESTAMP_TIE: "a full page shares one timestamp, so entries at that timestamp may be unread",
+}
 
 
 class LokiConnector:
@@ -174,18 +182,32 @@ class LokiConnector:
         return self._source
 
     def collect(self, context: ExecutionContext) -> list[Observation]:
+        """Combine the values the configured queries return into one observation, or none when they return no value.
+
+        Raises:
+            MCAError: Every configured query template is missing an argument, so no query ran.
+            PartialCollectionError: Paging or a configured query was incomplete; retains available observations.
+            RequestException: Every attempted query failed without returning a response.
+        """
         # The service requires aware datetimes; reject naive at the boundary
         # rather than propagating them into the wire and triggering a 500.
         start = assert_aware(context["start_time"], "start_time")
         end = assert_aware(context["end_time"], "end_time")
         if self._source == Source.HEALTH_CHECK:
             end = DEFAULT_TIME_INTERVAL[Source.HEALTH_CHECK](context)["end"]
-        start_ns = int(start.timestamp() * 1e9)
-        end_ns = int(end.timestamp() * 1e9)
+        # Exact nanoseconds; Loki's end is exclusive, so end_time plus 1 ns keeps an entry at end_time, as
+        # VictoriaLogs does.
+        start_ns = unix_ns(start)
+        end_ns = unix_ns(end) + 1
         nodes = context.get("nodes") or []
 
         all_streams: list[dict] = []
-        for tmpl in self._templates:
+        issues: list[str] = []
+        first_error: Exception | None = None
+        answered = 0
+        truncations: set[QueryTruncation] = set()
+        skipped_templates = 0
+        for index, tmpl in enumerate(self._templates):
             try:
                 query = tmpl.format(
                     job_id=context_run_id(context),
@@ -194,16 +216,37 @@ class LokiConnector:
             except KeyError as e:
                 logger.warning(f"loki template missing kwarg {e}; skipping query")
                 issues.append(f"query {index} is missing {e}")
+                skipped_templates += 1
                 continue
 
             query = self._inject_node_filter(query, nodes)
-            all_streams.extend(self._query_paginated(query, start_ns, end_ns))
+            # One failed query leaves the others' evidence usable; the collection is then partial, not ok.
+            try:
+                streams, query_truncations = self._query_paginated(query, start_ns, end_ns)
+            except RequestException as e:
+                reason = request_failure_reason(e)
+                logger.warning(f"loki query {index} failed: {reason}")
+                issues.append(f"query {index}: {reason}")
+                first_error = first_error or e
+                continue
+            answered += 1
+            truncations |= query_truncations
+            all_streams.extend(streams)
 
-        if not all_streams:
-            return []
-
-        entries = self._entries(all_streams)
-        return [log_observation(source=self._source, entries=entries, context=context)]
+        if skipped_templates != 0 and skipped_templates == len(self._templates):
+            raise MCAError(f"no loki query template rendered: {'; '.join(issues)}")
+        if first_error is not None and answered == 0:
+            raise first_error
+        observations = (
+            [log_observation(source=self._source, entries=self._entries(all_streams), context=context)]
+            if all_streams
+            else []
+        )
+        # Entries a query may have left unread come first in the reason, then the queries that failed.
+        reasons = [_TRUNCATION_REASONS[truncation].format(max_pages=MAX_PAGES) for truncation in sorted(truncations)]
+        if reasons or issues:
+            raise PartialCollectionError("; ".join([*reasons, *issues]), observations)
+        return observations
 
     def _entries(self, streams: list[dict]) -> list[TimeseriesEntry]:
         # Multi-template runs and pagination can produce duplicate streams
@@ -255,29 +298,39 @@ class LokiConnector:
                 merged[key]["values"].append(entry)
         return list(merged.values())
 
-    def _query_paginated(self, query: str, start_ns: int, end_ns: int) -> list[dict]:
+    def _query_paginated(self, query: str, start_ns: int, end_ns: int) -> tuple[list[dict], set[QueryTruncation]]:
         """Walk Loki's query_range backward in time until the result is unsaturated.
 
         Loki returns entries newest-first and caps at `limit` per response, so a
         single call silently drops the tail for high-volume windows. We re-issue
-        with `end` set to the oldest returned timestamp minus 1ns, until a page
-        comes back under the cap or we hit MAX_PAGES.
+        with `end` set to the oldest returned timestamp plus 1ns (Loki's end is
+        exclusive, so that timestamp is read again), until a page comes back
+        under the cap, a full page covers only the window start's timestamp, a
+        later request fails, or we hit MAX_PAGES.
 
         POST keeps the LogQL out of the URL (Loki's GET path caps at ~8 KiB and
         a long `host_name=~"n1|n2|..."` regex for multi-node attempts blows past it).
+
+        Returns the streams, and each reason the walk may have left entries unread: MAX_PAGES stopped it, a
+        full page shared one timestamp, or a request after the first page failed.
+
+        Raises:
+            RequestException: The first page failed, leaving no entries from this query.
         """
         out: list[dict] = []
         cur_end = end_ns
         entries = 0
         truncations: set[QueryTruncation] = set()
         for pages in range(1, MAX_PAGES + 1):
-            response = self._session.post(
-                f"{self._endpoint}{QUERY_PATH}",
-                data={"query": query, "start": start_ns, "end": cur_end, "limit": self._limit},
-                timeout=self._timeout,
-            )
-            response.raise_for_status()
-            streams = response.json().get("data", {}).get("result", [])
+            try:
+                streams = self._read_page(query, start_ns, cur_end)
+            except RequestException as error:
+                # The pages already read stay usable; without one, the query failed.
+                if not out:
+                    raise
+                logger.warning(f"loki: a later page failed for query={query[:80]!r}: {request_failure_reason(error)}")
+                truncations.add(QueryTruncation.REQUEST_ERROR)
+                break
             entry_count = sum(len(s.get("values", []) or []) for s in streams)
             if entry_count == 0:
                 break
@@ -286,10 +339,19 @@ class LokiConnector:
             if entry_count < self._limit:
                 break
             oldest_ns = min(int(ts) for s in streams for ts, _ in (s.get("values", []) or []))
-            if oldest_ns <= start_ns:
-                truncations.add(QueryTruncation.WINDOW_START)
-                break
-            cur_end = oldest_ns - 1
+            # Loki's end is exclusive, so ending at the oldest timestamp plus 1 ns reads that timestamp again and
+            # the entries a full page cut there, including at the window start, are not skipped; the repeated ones
+            # are merged in _merge_streams.
+            next_end = oldest_ns + 1
+            if next_end >= cur_end:
+                # The whole page shares one timestamp: reading it again would return the same page.
+                logger.warning(f"loki: possible truncation at ts={oldest_ns} for query={query[:80]!r}")
+                truncations.add(QueryTruncation.TIMESTAMP_TIE)
+                if oldest_ns <= start_ns:
+                    # Nothing older than the window start is left to read.
+                    break
+                next_end = oldest_ns
+            cur_end = next_end
         else:
             logger.warning(
                 f"loki: hit MAX_PAGES={MAX_PAGES} for query={query[:80]!r}; "
@@ -297,7 +359,27 @@ class LokiConnector:
             )
             truncations.add(QueryTruncation.PAGE_LIMIT)
         record_paginated_query("loki", QUERY_PATH, entries=entries, pages=pages, truncations=truncations)
-        return out
+        return out, truncations
+
+    def _read_page(self, query: str, start_ns: int, end_ns: int) -> list[dict]:
+        """Read one page of a range query, newest entries first.
+
+        Raises:
+            RequestException: The request, its HTTP status or its JSON failed, or the response has no result list.
+        """
+        response = self._session.post(
+            f"{self._endpoint}{QUERY_PATH}",
+            data={"query": query, "start": start_ns, "end": end_ns, "limit": self._limit},
+            timeout=self._timeout,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        response_data = payload.get("data") if isinstance(payload, dict) else None
+        result = response_data.get("result") if isinstance(response_data, dict) else None
+        if not isinstance(result, list):
+            # A response without a result list is malformed: the page's entries are missing, not empty.
+            raise InvalidJSONError("the response has no result list", response=response)
+        return result
 
     def collect_batch(self, contexts: Sequence[ExecutionContext]) -> dict[str, list[Observation]]:
         """Fetch one window for the batch and slice it per context.
@@ -385,12 +467,27 @@ class LokiConnector:
         return start, end
 
     def _batch_queries(self, contexts: list[ExecutionContext]) -> list[str]:
+        """Render batch queries and apply node filters when configured.
+
+        Args:
+            contexts: Contexts whose nodes can scope the queries.
+
+        Returns:
+            Rendered queries, split into node chunks when needed.
+
+        Raises:
+            MCAError: Every configured query template is missing an argument.
+        """
         rendered: list[str] = []
-        for tmpl in self._templates:
+        issues: list[str] = []
+        for index, tmpl in enumerate(self._templates):
             try:
                 rendered.append(tmpl.format(**self._query_kwargs))
             except KeyError as e:
                 logger.warning(f"loki template missing kwarg {e}; skipping query")
+                issues.append(f"query {index} is missing {e}")
+        if rendered == [] and issues != []:
+            raise MCAError(f"no loki query template rendered: {'; '.join(issues)}")
         if not (self._batch_node_filter and self._node_label):
             return rendered
         nodes = sorted({node for ctx in contexts for node in (ctx.get("nodes") or []) if node})
