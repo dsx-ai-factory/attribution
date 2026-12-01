@@ -3,6 +3,7 @@
 
 import json
 import re
+import time
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 
@@ -71,6 +72,15 @@ def test_reference_page_record_kinds_match_the_statuses_of_each_kind():
     assert documented == {kind: set(statuses) for kind, statuses in STATUSES_BY_KIND.items()}
 
 
+def test_reference_page_status_meanings_match_the_statuses_of_each_kind():
+    # A meaning can wrap onto more indented lines, so only the indented lines that start an item name a status.
+    kinds = re.findall(r"^- `(\w+)`:.*\n((?:  .*\n)*)", _section("## Record kinds"), flags=re.M)
+
+    documented = {kind: set(re.findall(r"^  - `(\w+)`:", meanings, flags=re.M)) for kind, meanings in kinds}
+
+    assert documented == {kind: set(statuses) for kind, statuses in STATUSES_BY_KIND.items()}
+
+
 @pytest.mark.parametrize(
     ("enum", "heading", "field"),
     [
@@ -95,9 +105,11 @@ def test_the_kinds_allow_exactly_the_signal_sources_of_the_signal_source_type():
     assert set().union(*records_module.SOURCES_BY_KIND.values()) == set(SignalSource)
 
 
-def test_reference_page_names_the_kinds_that_allow_a_source_other_than_report():
-    rows = re.findall(r"a `(\w+)` record is `(\w+)` or `(\w+)`", _section("## Record fields"))
-    other_sources = {kind: sources for kind, sources in records_module.SOURCES_BY_KIND.items() if sources != {"report"}}
+def test_reference_page_sources_match_the_sources_of_each_kind():
+    section = _section("## Record fields")
+    default = re.search(r"Every kind allows only `(\w+)`", section).group(1)
+    rows = re.findall(r"a `(\w+)` record is `(\w+)` or `(\w+)`", section)
+    other_sources = {kind: sources for kind, sources in records_module.SOURCES_BY_KIND.items() if sources != {default}}
 
     assert {kind: {first, second} for kind, first, second in rows} == other_sources
 
@@ -118,6 +130,16 @@ class NoOffset(tzinfo):
         return "none"
 
 
+@pytest.fixture
+def local_time_not_utc(monkeypatch):
+    """Set the local time zone to UTC+05:30, so a conversion to local time instead of UTC fails on any host."""
+    monkeypatch.setenv("TZ", "IST-5:30")  # POSIX form, which needs no time zone database
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
 @pytest.mark.parametrize(
     ("moment", "stamp"),
     [
@@ -133,7 +155,7 @@ class NoOffset(tzinfo):
         pytest.param(datetime.max.replace(tzinfo=UTC), "9999-12-31T23:59:59.999Z", id="last-moment"),
     ],
 )
-def test_utc_timestamp_converts_to_utc_with_millisecond_precision(moment, stamp):
+def test_utc_timestamp_converts_to_utc_with_millisecond_precision(moment, stamp, local_time_not_utc):
     assert utc_timestamp(moment) == stamp
 
 

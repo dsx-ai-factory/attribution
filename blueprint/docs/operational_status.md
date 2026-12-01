@@ -1,10 +1,11 @@
 # Operational Status Records
 
 An operational status record is one timestamped fact about how attribution
-runs: a pass started, an evidence connector failed for one workload attempt,
-an output acknowledged a write, or monitoring checked a component. Records are
-plain JSON objects. A record states a fact: it holds no health assessment and
-no attribution verdict.
+runs: a pass started, an evidence connector failed, an output acknowledged a
+write, or monitoring checked a component. Records are plain JSON objects. A
+record states a fact: it holds no health assessment and no attribution
+verdict. It does not say which pass, workload attempt, connector or output the
+fact is about.
 
 This page defines the record format. Its values are in
 `attribution_blueprint.operations`:
@@ -47,16 +48,64 @@ Value formats:
 | --- | --- | --- |
 | `pass_started` | A pass started. | `started` |
 | `heartbeat` | A pass is still running. | `running` |
-| `context_started` | Processing of one workload attempt began. | `started` |
-| `context_finished` | Processing of one workload attempt ended. | `attributed`, `failed`, `conflicted` |
-| `evidence` | One evidence connector finished for one workload attempt, or for a whole pass. | `ok`, `partial`, `empty`, `truncated`, `collection_failed`, `not_sent`, `rejected`, `unavailable` |
-| `delivery` | One output finished for one workload attempt or a whole pass, or monitoring checked a stored result. | `acknowledged`, `verified`, `failed`, `uncertain` |
+| `context_started` | Processing of a workload attempt began. | `started` |
+| `context_finished` | Processing of a workload attempt ended. | `attributed`, `failed`, `conflicted` |
+| `evidence` | An evidence connector finished. | `ok`, `partial`, `empty`, `truncated`, `collection_failed`, `not_sent`, `rejected`, `unavailable` |
+| `delivery` | An output finished a write, or monitoring checked a stored result. | `acknowledged`, `verified`, `failed`, `uncertain` |
 | `pass_finished` | A pass ended, including when it failed, or a configuration never ran. | `succeeded`, `partial`, `failed`, `no_work`, `skipped` |
 | `probe` | Monitoring checked a component. | `ok`, `failed`, `unreachable` |
 
+The statuses mean:
+
+- `pass_started`:
+  - `started`: a pass started.
+- `heartbeat`:
+  - `running`: a pass is still running.
+- `context_started`:
+  - `started`: processing of a workload attempt began.
+- `context_finished`:
+  - `attributed`: a verdict reached at least one output.
+  - `failed`: no verdict reached an output, and no other session already
+    existed for the workload attempt.
+  - `conflicted`: another session already existed for the workload attempt.
+- `evidence`: when more than one status fits, the record has the first one in
+  this list.
+  - `collection_failed`: the connector raised an error that does not make the
+    status `unavailable`.
+  - `not_sent`: no entry was accepted, and at least one observation could not
+    be validated or sent.
+  - `unavailable`: the connector's backend could not be reached, timed out, or
+    returned an HTTP 5xx or 429 status.
+  - `rejected`: every observation was sent, but no entry was accepted.
+  - `truncated`: a query may have left data in its time window unread.
+  - `partial`: collection was incomplete, or the Attribution Service accepted
+    entries from only some observations.
+  - `empty`: the connector returned no observations.
+  - `ok`: the connector collected without an error, and the Attribution
+    Service accepted entries from every observation.
+- `delivery`:
+  - `acknowledged`: the output accepted the write.
+  - `verified`: a read-back found the result stored.
+  - `failed`: the output rejected the write, the write failed, or a read-back
+    did not find the result stored.
+  - `uncertain`: the outcome of the write is unknown, such as after a timeout.
+- `pass_finished`:
+  - `succeeded`: discovery completed, at least one workload attempt was
+    attributed, and none failed.
+  - `partial`: discovery completed and at least one workload attempt was
+    attributed, but others failed.
+  - `failed`: the pass raised an error, discovery did not complete, or none of
+    the workload attempts it processed was attributed.
+  - `no_work`: discovery completed and found nothing to attribute.
+  - `skipped`: the configuration never ran.
+- `probe`:
+  - `ok`: the component answered and reported itself healthy.
+  - `failed`: the component answered and reported itself unhealthy.
+  - `unreachable`: monitoring could not reach the component.
+
 ## Example
 
-An evidence connector cannot reach its backend for one workload attempt:
+An evidence connector cannot reach its backend:
 
 ```json
 {
