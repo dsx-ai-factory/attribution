@@ -22,7 +22,8 @@ This page defines the record format. Its values and code are in
 - `validate_record` returns the problems of a record, and an empty list for a
   valid one. A value that is not an object, or a record of an undocumented
   kind, gets that one problem only. Problems never quote a value, and quote a
-  field name only when it has at most 64 printable ASCII characters.
+  field name only when it has at most 64 printable ASCII characters and no
+  credential-like text.
 - `utc_timestamp` formats a moment as a record timestamp.
 
 ## Record fields
@@ -48,6 +49,29 @@ Value formats:
 - Labels (`installation_id`, `path`) use ASCII letters, digits, `.`, `_` and
   `-`, start with a letter or digit, and have at most 64 characters.
 - `record_id` is printable ASCII without spaces, at most 512 characters.
+- Labels and `record_id` must not contain credential-like text, and
+  `validate_record` rejects one that does with a problem that names the field,
+  not the value. Credential-like text is:
+  - A URL with an `@` after its scheme, such as one with user information,
+    and `user:password@` before a domain, an IPv4 address, `localhost` or a
+    `host:port`.
+  - `Authorization` headers, and bearer and basic tokens.
+  - `password=`-style pairs, including names such as `DB_PASSWORD`, `pass`
+    and `auth`, and JSON keys, escaped or not. `pass` and `auth` count only
+    when no letter comes before them, so `bypass=true` and `oauth=enabled` are
+    not pairs. A colon directly after `pass` or `auth` counts only before
+    whitespace, a quote or a backslash, so a name such as `team/auth:v2` is not
+    taken for a pair.
+  - Command-line arguments such as `--password X` and `-u user:password`.
+  - Common token formats, private keys, and base64-encoded PEM blocks, such as
+    a certificate.
+
+  Text with URL-encoded characters is checked again once decoded. A key that
+  starts with `glpat-` counts only if it holds an uppercase letter, and one
+  that starts with `sk-` or `nvapi-` only if it holds an uppercase letter and
+  a digit, or is `sk-` or `sk-or-v1-` followed by exactly 32 or 64 lowercase
+  hexadecimal digits, so a lowercase name such as `sk-research-east` is not
+  taken for one.
 - Timestamps (`observed_at`) are UTC with exactly millisecond precision, in
   the form `YYYY-MM-DDTHH:MM:SS.mmmZ`, such as `2026-11-10T08:00:00.000Z`, so
   they sort correctly as text.

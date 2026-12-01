@@ -14,6 +14,7 @@ from enum import StrEnum
 from typing import NotRequired, TypedDict
 
 from attribution_blueprint.exceptions import BlueprintComponentError
+from attribution_blueprint.operations.credentials import contains_credential
 
 SCHEMA_VERSION = "1"
 
@@ -161,8 +162,10 @@ def validate_record(record: object) -> list[str]:
     """Return the problems of ``record``. An empty list means that it is valid.
 
     A value that is not a dict, or a record of an undocumented kind, gets that
-    one problem only. Problems never quote a value, and quote a field name only
-    when it has at most 64 printable ASCII characters.
+    one problem only. A label or ``record_id`` that contains credential-like
+    text is rejected. Problems never quote a value, and quote a field name only
+    when it has at most 64 printable ASCII characters and no credential-like
+    text.
     """
     if not isinstance(record, dict):
         return ["record must be a JSON object"]
@@ -180,9 +183,20 @@ def validate_record(record: object) -> list[str]:
     ):
         if key in record and _as_choice(record[key], choices) is None:
             problems.append(f"{key} must be one of {sorted(choices)}{suffix}")
+    return problems + _format_problems(record)
+
+
+def _format_problems(record: dict[str, object]) -> list[str]:
+    """Return the problems of the labels, ``record_id`` and ``observed_at`` of ``record``."""
+    problems: list[str] = []
     for key, pattern in (("installation_id", _LABEL), ("path", _LABEL), ("record_id", _IDENTIFIER)):
-        if key in record and not (isinstance(record[key], str) and pattern.fullmatch(record[key])):
+        if key not in record:
+            continue
+        value = record[key]
+        if not (isinstance(value, str) and pattern.fullmatch(value)):
             problems.append(f"{key} must match {pattern.pattern}")
+        elif contains_credential(value):  # after the format check, so it reads at most 512 characters
+            problems.append(f"{key} contains credential-like text")
     if "observed_at" in record and not _is_timestamp(record["observed_at"]):
         problems.append("observed_at must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp")
     return problems
@@ -201,7 +215,13 @@ def _as_choice(value: object, choices: Collection[str]) -> str | None:
 
 
 def _shown(name: object) -> str:
-    if isinstance(name, str) and len(name) <= _MAX_QUOTED_NAME and name.isascii() and name.isprintable():
+    if (
+        isinstance(name, str)
+        and len(name) <= _MAX_QUOTED_NAME
+        and name.isascii()
+        and name.isprintable()
+        and not contains_credential(name)
+    ):
         return repr(name)
     return "<redacted name>"
 

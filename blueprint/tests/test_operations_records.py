@@ -25,6 +25,8 @@ from attribution_blueprint.operations import (
     validate_record,
 )
 
+from .test_operations_credentials import PASSWORD, TOKENS
+
 REFERENCE = Path(__file__).parents[1] / "docs" / "operational_status.md"
 EVIDENCE = {
     "schema_version": "1",
@@ -56,6 +58,8 @@ EVIDENCE_PROBLEMS = {
     "record_id": "record_id must match [!-~]{1,512}",
     "observed_at": "observed_at must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp",
 }
+TOKEN = TOKENS["github-token"]
+PASSWORD_PAIR = "password=" + PASSWORD
 
 
 def _section(heading: str) -> str:
@@ -229,6 +233,16 @@ def test_a_record_at_the_edges_of_the_format_is_valid(record):
             ],
             id="fields-outside-the-format",
         ),
+        pytest.param(
+            EVIDENCE | {TOKEN: 1},
+            ["field <redacted name> is not allowed for evidence records"],
+            id="field-named-with-credential-like-text",
+        ),
+        pytest.param(
+            EVIDENCE | {"installation_id": TOKEN, "record_id": PASSWORD_PAIR},
+            ["installation_id contains credential-like text", "record_id contains credential-like text"],
+            id="token-label-and-password-record-id",
+        ),
     ],
 )
 def test_a_record_that_breaks_the_format_is_rejected_with_its_problems(record, problems):
@@ -244,6 +258,7 @@ def test_a_record_that_breaks_the_format_is_rejected_with_its_problems(record, p
         pytest.param("installation_id", "slurm\n", id="label-ending-in-a-newline"),
         pytest.param("path", "-", id="label-starting-with-a-hyphen"),
         pytest.param("record_id", "a b", id="record-id-with-a-space"),
+        pytest.param("record_id", PASSWORD_PAIR + " x", id="record-id-with-a-space-and-a-password"),
         pytest.param("record_id", "r" * 513, id="513-character-record-id"),
         pytest.param("observed_at", "2026-11-10T08:00:00.000+00:00", id="offset-not-z"),
         pytest.param("observed_at", "2026-11-10T08:00:00.000", id="no-utc-offset"),
