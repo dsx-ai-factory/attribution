@@ -80,6 +80,7 @@ declare_event_types(
     "Application.megatron-lm.runtime_args",
     "Application.hca.command_failure",
     "Application.mfu",
+    "Application.python.exception",
     *NODE_FAILURE_IDS,
 )
 
@@ -1259,6 +1260,9 @@ def training_validation_completion(context: RefinerContext):
 def python_exception_from_file(context: RefinerContext):
     """Promote File " raw keyword to Python Exception unless higher-priority symptoms exist.
 
+    Prefer the final exception line as evidence when a complete traceback was
+    collected; otherwise retain the raw-keyword fallback.
+
     Covers exception patterns like:
         raise EOFError
         raise OSError
@@ -1279,7 +1283,14 @@ def python_exception_from_file(context: RefinerContext):
             and "Disk quota exceeded" not in symptoms
         ):
             sources = raw_keywords['File "']
-            symptoms.add(SourceSet.new_one("Python Exception", sources.one_source()))
+            source = sources.one_source()
+            stream = context.event_stream
+            if stream is not None:
+                event_type = stream.mgr.types.get_id("Application.python.exception")
+                for _, _, _, summary_source in query_events_with_source(stream, event_type, order_by="e.id ASC"):
+                    source = summary_source
+                    break
+            symptoms.add(SourceSet.new_one("Python Exception", source))
 
 
 @refiner_def(
