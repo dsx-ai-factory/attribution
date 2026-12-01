@@ -39,6 +39,11 @@ exclude = [
     # CUDA runtime, such as a CPU-only node that runs a job's coordinator. The process keeps running.
     # The bare phrase stays in the include terms for other sources of the message.
     "No CUDA runtime is found, using CUDA_HOME=",
+    # vLLM's vllm/utils/import_utils.py logs "Module <name> was found but failed to import" with the
+    # traceback of an optional dependency it then skips, and vLLM's log formatter repeats the
+    # "[import_utils.py:<line>]" prefix on every traceback line. Without this term the traceback's
+    # 'File "' lines read as a Python exception. The line number changes between vLLM versions.
+    "[import_utils.py:",
     "Installing collected packages",
     "Error parsing requirements for",
     "retry: 0 /",

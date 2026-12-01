@@ -650,3 +650,22 @@ def test_bare_no_cuda_runtime_message_is_still_attributed(request, event_manager
     attributor, _ = _ingest_applog_line(request, event_manager, "No CUDA runtime is found")
 
     assert "No CUDA runtime is found" in attributor.attribute().symptoms
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "WARNING 01-01 10:00:00 [import_utils.py:417] Module optional_ext was found but failed to import",
+        "WARNING 01-01 10:00:00 [import_utils.py:417] Traceback (most recent call last):",
+        'WARNING 01-01 10:00:00 [import_utils.py:417]   File "/opt/venv/lib/python3.12/site-packages/'
+        'vllm/utils/import_utils.py", line 412, in has_module',
+        '(Worker pid=12) WARNING 01-01 10:00:00 [import_utils.py:418]   File "<frozen importlib._bootstrap>", '
+        "line 1387, in _gcd_import",
+    ],
+)
+def test_vllm_optional_import_traceback_is_prefiltered(request, event_manager, line):
+    """vLLM's warning about an optional module it could not import, and its traceback, are not a failure."""
+    attributor, summary = _ingest_applog_line(request, event_manager, line)
+
+    assert summary == IngestSummary(accepted=0, dropped=Counter({DropReason.PRE_FILTERED: 1}))
+    assert "Python Exception" not in attributor.attribute().symptoms
