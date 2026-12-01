@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import socket
+
 import pytest
 import requests
 
@@ -541,3 +543,35 @@ def test_daemon_client_finds_retained_history(tmp_path):
         server.server_close()
 
     assert [item["metadata"]["uid"] for item in history["snapshots"]] == ["job-uid-1"]
+
+
+def test_the_api_binds_to_the_host_it_is_given(tmp_path):
+    server = serve_api(HealthState(), SQLitePlacementStore(str(tmp_path / "p.db")), 0, "team-a", host="127.0.0.1")
+    try:
+        assert server.server_address[0] == "127.0.0.1"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _has_ipv6_loopback() -> bool:
+    try:
+        with socket.socket(socket.AF_INET6) as sock:
+            sock.bind(("::1", 0))
+    except OSError:
+        return False
+    return True
+
+
+@pytest.mark.skipif(not _has_ipv6_loopback(), reason="this host has no IPv6 loopback")
+def test_the_api_binds_to_an_ipv6_host(tmp_path):
+    server = serve_api(HealthState(), SQLitePlacementStore(str(tmp_path / "p.db")), 0, "team-a", host="::1")
+    try:
+        assert server.server_address[0] == "::1"
+        port = server.server_address[1]
+        with requests.Session() as session:
+            session.trust_env = False  # NO_PROXY does not cover ::1, so a configured proxy would take this request
+            assert session.get(f"http://[::1]:{port}/livez", timeout=5).json() == {"status": "live"}
+    finally:
+        server.shutdown()
+        server.server_close()
