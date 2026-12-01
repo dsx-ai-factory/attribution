@@ -160,6 +160,14 @@ def test_node_from_ip_leaves_guards_and_templates_on_the_logging_node(dummy_ctx,
     assert event.payload == {"node": "gpu-n02", "symptom": "on gpu-n01"}
 
 
+def test_node_from_ip_in_a_job_without_a_node_list_is_job_level(dummy_ctx, simple_job_factory):
+    proc = compile_leaf({"type": "bad_node", "symptom": "s", "node_from_ip": "ip"}, rule_name="r")
+    ctx = RuleContext(job_info=simple_job_factory(nodes=[]), hostname="gpu-n01")
+    with hostname_mapping({"192.0.2.24": "gpu-n02"}):
+        (event,) = proc({"ip": "192.0.2.24"}, "gpu-n01", _src(dummy_ctx), ctx)
+    assert event.payload["node"] is None
+
+
 def test_node_from_ip_without_an_address_is_job_level(dummy_ctx, simple_job_factory):
     proc = compile_leaf({"type": "bad_node", "symptom": "s", "node_from_ip": "ip"}, rule_name="r")
     ctx = RuleContext(job_info=simple_job_factory(nodes=["gpu-n01", "gpu-n02"]), hostname="gpu-n01")

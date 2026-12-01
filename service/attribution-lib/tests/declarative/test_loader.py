@@ -332,7 +332,7 @@ emit = { type = "bad_node", symptom = "bad {valeu}" }
         load_toml_rules(RuleLoader(), _write(tmp_path, toml))
 
 
-@pytest.mark.parametrize("capture", ["addr", "node"])
+@pytest.mark.parametrize("capture", ["addr", "node", "len"])
 def test_node_from_ip_that_is_not_a_capture_is_load_error(tmp_path, capture):
     toml = f"""
 sources = ["APPLOG"]
