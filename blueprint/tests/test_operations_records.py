@@ -95,10 +95,11 @@ def test_the_kinds_allow_exactly_the_signal_sources_of_the_signal_source_type():
     assert set().union(*records_module.SOURCES_BY_KIND.values()) == set(SignalSource)
 
 
-def test_only_delivery_and_probe_records_allow_a_source_other_than_report():
+def test_reference_page_names_the_kinds_that_allow_a_source_other_than_report():
+    rows = re.findall(r"a `(\w+)` record is `(\w+)` or `(\w+)`", _section("## Record fields"))
     other_sources = {kind: sources for kind, sources in records_module.SOURCES_BY_KIND.items() if sources != {"report"}}
 
-    assert other_sources == {"delivery": {"report", "probe"}, "probe": {"probe", "scrape"}}
+    assert {kind: {first, second} for kind, first, second in rows} == other_sources
 
 
 # Timestamps

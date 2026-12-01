@@ -68,18 +68,17 @@ SOURCES_BY_KIND: dict[str, frozenset[str]] = {
 class OperationalRecord(TypedDict):
     """One timestamped fact about operation: the fields of a record.
 
-    A field typed with an enum, such as ``kind``, holds a member or its plain
-    value, and in a record read from JSON it holds the plain value. Both dump
-    to the same JSON. Compare such a field with a member or a string, never
-    through ``.name``, ``.value`` or ``is``.
+    ``kind``, ``component`` and ``source`` hold values of ``Kind``,
+    ``Component`` and ``SignalSource``; a member is a ``str``, so it can
+    stand for its value.
     """
 
     schema_version: str
     record_id: str
-    kind: Kind
+    kind: str
     installation_id: str
-    component: Component
-    source: SignalSource
+    component: str
+    source: str
     status: str
     observed_at: str
     path: NotRequired[str]
