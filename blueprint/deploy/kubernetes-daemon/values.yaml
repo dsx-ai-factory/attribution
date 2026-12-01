@@ -34,6 +34,14 @@ storage:
       - ReadWriteOnce
     storageClassName: ""
 
+# Scrape endpoint for readiness, disabled watches and unrecovered history gaps.
+metrics:
+  enabled: false
+  # port: the endpoint's port, 9464 when unset. The template sets that default, so an upgrade
+  # with --reuse-values from a chart without metrics gets it too.
+  # Annotations your scraper uses to discover the endpoint, if any.
+  podAnnotations: {}
+
 nodeSelector: {}
 tolerations: []
 

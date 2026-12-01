@@ -12,6 +12,6 @@ WORKDIR /opt/blueprint
 COPY blueprint/pyproject.toml blueprint/uv.lock ./
 COPY blueprint/src/ ./src/
 COPY service/service-app/nvidia_attribution_client/ /opt/service/service-app/nvidia_attribution_client/
-RUN uv sync --extra kubernetes-daemon --no-dev --no-editable --frozen
+RUN uv sync --extra kubernetes-daemon --extra metrics --no-dev --no-editable --frozen
 
 ENTRYPOINT ["/opt/blueprint/.venv/bin/kubernetes-daemon"]
