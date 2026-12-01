@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Mapping
 
 from loguru import logger
@@ -13,9 +13,10 @@ from requests.adapters import HTTPAdapter
 from requests.exceptions import RequestException
 from urllib3.util.retry import Retry
 
+from attribution_blueprint.connectors import request_failure_reason
 from attribution_blueprint.connectors.auth import Auth
 from attribution_blueprint.connectors.cluster import query_cluster
-from attribution_blueprint.connectors.logs import log_observation
+from attribution_blueprint.connectors.logs import log_observation, unix_ns
 from attribution_blueprint.connectors.logs.envelope import extract_body_and_node
 from attribution_blueprint.connectors.logs.victorialogs.templates import TEMPLATES
 from attribution_blueprint.exceptions import PartialCollectionError
@@ -57,11 +58,6 @@ def _timestamp_ns(value: object) -> int | None:
     seconds = delta.days * 86400 + delta.seconds
     fractional_ns = int((fraction or "").ljust(9, "0") or "0")
     return seconds * 1_000_000_000 + fractional_ns
-
-
-def _datetime_ns(value: datetime) -> int:
-    delta = value - _EPOCH
-    return (delta // timedelta(microseconds=1)) * 1000
 
 
 class VictoriaLogsConnector:
@@ -141,8 +137,8 @@ class VictoriaLogsConnector:
         """
         start = assert_aware(context["start_time"], "start_time")
         end = assert_aware(context["end_time"], "end_time")
-        start_ns = _datetime_ns(start)
-        end_ns = _datetime_ns(end) + 1
+        start_ns = unix_ns(start)
+        end_ns = unix_ns(end) + 1
         rows, issues = self._collect_queries(context, start_ns, end_ns)
         entries, skipped = _rows_to_entries(rows, self._node_field)
         if skipped:
@@ -191,7 +187,7 @@ class VictoriaLogsConnector:
             except RequestException as error:
                 if request_error is None:
                     request_error = error
-                issues.append(f"query {index}: {_request_failure_reason(error)}")
+                issues.append(f"query {index}: {request_failure_reason(error)}")
                 continue
             received_response = True
             issues.extend(f"query {index}: {issue}" for issue in query_issues)
@@ -277,7 +273,7 @@ class VictoriaLogsConnector:
             except RequestException as error:
                 if rows == []:
                     raise
-                issues.append(_request_failure_reason(error))
+                issues.append(request_failure_reason(error))
                 truncations.add(QueryTruncation.REQUEST_ERROR)
                 break
             if skipped:
@@ -360,20 +356,6 @@ def _format_timestamp_ns(timestamp_ns: int) -> str:
     seconds, nanoseconds = divmod(timestamp_ns, 1_000_000_000)
     timestamp = datetime.fromtimestamp(seconds, tz=UTC).strftime("%Y-%m-%dT%H:%M:%S")
     return f"{timestamp}.{nanoseconds:09d}Z"
-
-
-def _request_failure_reason(error: RequestException) -> str:
-    """Describe a request failure without copying URLs, headers or response bodies.
-
-    Args:
-        error: The failed transport operation.
-
-    Returns:
-        Exception type and HTTP status when the server supplied a response.
-    """
-    status = error.response.status_code if error.response is not None else None
-    detail = f" (HTTP {status})" if status is not None else ""
-    return f"request failed: {type(error).__name__}{detail}"
 
 
 def _rows_to_entries(rows: list[dict], node_field: str | None) -> tuple[list[TimeseriesEntry], int]:
