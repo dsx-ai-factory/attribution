@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import textwrap
@@ -107,11 +108,10 @@ def test_only_unrecovered_gaps_are_counted(reader, daemon):
     assert _gauge(reader, "attribution.daemon.coverage.gaps") == 1
 
 
-def test_an_unreadable_store_leaves_the_gap_gauge_out(reader, daemon):
-    _health, store = daemon
-    store.error = OSError("locked")
-    assert _gauge(reader, "attribution.daemon.coverage.gaps") is None
-    store.error = None
+def test_an_unreadable_store_leaves_the_gap_gauge_out():
+    store = _Store()
+    store.error = sqlite3.OperationalError("database is locked")
+    assert DaemonMetrics(HealthState(), store, "cluster-d", "team-a")._gaps(None) == []
 
 
 def test_the_gap_gauge_does_not_hide_an_error_the_store_does_not_document():
@@ -255,7 +255,6 @@ def test_the_chart_gets_port_9464_when_an_upgrade_with_reused_values_enables_met
 
 def test_a_locked_store_leaves_the_gap_gauge_out_without_holding_the_scrape(tmp_path, monkeypatch):
     """Another process holding the store's lock costs a scrape at most the scrape timeout, not the store's 30 s."""
-    import sqlite3
     import time
 
     from attribution_blueprint.kubernetes.daemon import metrics as daemon_metrics
@@ -280,7 +279,6 @@ def test_a_locked_store_leaves_the_gap_gauge_out_without_holding_the_scrape(tmp_
 
 def test_the_gap_count_waits_for_a_lock_held_briefly(tmp_path):
     """A lock held for 0.1 s, well within the 1 s scrape timeout, does not cost the gauge."""
-    import sqlite3
     import threading
     import time
 
@@ -306,7 +304,6 @@ def test_the_gap_count_waits_for_a_lock_held_briefly(tmp_path):
 
 
 def test_the_gap_count_reads_only_unrecovered_gaps_of_its_cluster_and_namespace(tmp_path):
-    import sqlite3
 
     from attribution_blueprint.kubernetes.daemon.sqlite_store import SQLitePlacementStore
 

@@ -182,7 +182,8 @@ coverage. Each history item exposes snapshots under the `snapshots` key.
 
 Set `metrics.enabled=true` in the chart to serve a Prometheus scrape endpoint on
 `metrics.port`, 9464 by default. When you run the daemon yourself, set
-`ATTRIBUTION_METRICS_ADDR` to the `host:port` to listen on.
+`ATTRIBUTION_METRICS_ADDR` to the `host:port` to listen on, and install
+`nvidia-attribution-blueprint[metrics]`, which the endpoint needs.
 The image includes the `metrics` extra. Each
 gauge carries `cluster_id`, from `--cluster-id`, and `watch_namespace`, the
 namespace the daemon watches. They are not named `cluster` and `namespace`,
