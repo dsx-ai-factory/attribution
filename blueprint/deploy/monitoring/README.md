@@ -45,8 +45,10 @@ VictoriaMetrics-specific query and alert semantics are not validated here.
 
 ## Try the optional local reference
 
-Prerequisites: a source checkout, Docker with Compose v2, Python 3.11+, network
-access to pull images, and free localhost ports below. Run from the repository root.
+Prerequisites: a source checkout, Docker with Compose v2 and permission to access
+its running daemon, Python 3.11+, registry access and free localhost ports below.
+Demo builds also need access to the Dockerfile's system and Python dependency
+repositories (or approved mirrors). Run from the repository root.
 
 ### Monitor an existing Service
 
@@ -138,7 +140,11 @@ Stop only the project you started, retaining its environment settings:
 
 ```bash
 docker compose -p attribution-monitoring-existing -f blueprint/deploy/monitoring/compose.yaml down
-# For the separate demo, including its disposable Service:
+```
+
+Alternatively, stop the separate demo, including its disposable Service:
+
+```bash
 docker compose -p attribution-monitoring-demo -f blueprint/deploy/monitoring/compose.yaml --profile demo down
 ```
 

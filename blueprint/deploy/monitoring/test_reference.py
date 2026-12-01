@@ -118,6 +118,31 @@ def test_existing_service_path_cannot_build_or_start_another_service(service, co
     assert compose.call_args_list[0].args == command
 
 
+def test_observed_restamp_fails_before_retry_can_hide_it_with_cache_expiry():
+    samples = Mock(side_effect=[point("1001"), []])
+    with pytest.raises(pytest.fail.Exception, match="restamped"):
+        pipeline.wait_for(lambda: pipeline.verify_cached_timestamp(samples(), point("999")))
+    assert samples.call_count == 1
+
+
+@pytest.mark.parametrize("rows", [point("999"), []], ids=["unchanged", "expired"])
+def test_unchanged_or_expired_cached_samples_remain_valid(rows):
+    pipeline.verify_cached_timestamp(rows, point("999"))
+
+
+def test_history_uses_an_observed_sample_time_not_wall_clock():
+    with (
+        patch.object(pipeline, "start", return_value="http://localhost"),
+        patch.object(pipeline, "wait_for"),
+        patch.object(smoke, "stored_timestamp", return_value=999),
+        patch.object(smoke, "query", return_value=point()) as query,
+        patch.object(pipeline.time, "time", return_value=1000),
+    ):
+        pipeline.test_collector_recovery_and_exact_history_after_stack_recreation(Mock(), existing=False)
+    assert query.call_count == 2
+    assert all(call.kwargs["at"] == 999 for call in query.call_args_list)
+
+
 @pytest.mark.parametrize(
     ("collector", "service", "version", "reason"),
     [("0", "1", "1", "Collector scrape"), ("1", "0", "1", "Service scrape"), ("1", "1", "0", "Service version")],

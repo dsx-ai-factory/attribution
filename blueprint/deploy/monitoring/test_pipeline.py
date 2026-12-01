@@ -67,6 +67,12 @@ def wait_for(check: Callable[[], None]) -> None:
             time.sleep(1)
 
 
+def verify_cached_timestamp(rows: list[smoke.Sample], cached: list[smoke.Sample]) -> None:
+    """An observed restamp is terminal; later cache expiry must not hide it."""
+    if rows and (len(rows) != 1 or len(cached) != 1 or rows[0].value != cached[0].value):
+        pytest.fail("cached Service sample was restamped")
+
+
 def start(compose: Callable[..., str], *, service: bool = False, target: str = TARGET) -> str:
     """Start monitoring, with a real disposable Service only when explicitly requested."""
     services = (*MONITORS, "attribution-service") if service else MONITORS
@@ -86,10 +92,20 @@ def test_collector_recovery_and_exact_history_after_stack_recreation(compose, ex
     url = start(compose, service=not existing, target=target)
     if existing:
         assert set(compose("ps", "--services", "--status", "running").split()) == set(MONITORS)
-    at = time.time()
+
+    def http_metrics_present():
+        names = "http_requests_total|http_request_duration_seconds_count"
+        rows = smoke.query(url, smoke.service_query(f'{{__name__=~"{names}",{HTTP_LABELS}}}', target))
+        assert {row.labels["__name__"] for row in rows} == {
+            "http_requests_total",
+            "http_request_duration_seconds_count",
+        }
+        assert all(math.isfinite(row.value) and row.value >= 0 for row in rows)
+
+    wait_for(http_metrics_present)
     version = smoke.service_query(smoke.VERSION_QUERY, target)
+    at = smoke.stored_timestamp(url, version)
     history = smoke.query(url, version, at=at)
-    stamp = smoke.stored_timestamp(url, version, at=at)
     compose("stop", "collector")
     wait_for(lambda: assert_down(url, smoke.COLLECTOR_QUERY, target=target))
     since = time.time()
@@ -100,7 +116,7 @@ def test_collector_recovery_and_exact_history_after_stack_recreation(compose, ex
     url = start(compose, service=not existing, target=target)
     wait_for(lambda: smoke.check(url, target=target, since=since))
     assert smoke.query(url, version, at=at) == history
-    assert smoke.stored_timestamp(url, version, at=at) == stamp
+    assert smoke.stored_timestamp(url, version, at=at) == at
 
 
 def assert_down(url: str, expression: str, *, target: str = TARGET) -> None:
@@ -116,9 +132,8 @@ def test_service_outage_cached_timestamps_and_retargeting(compose):
     url = start(compose, service=True)
     version = smoke.service_query(smoke.VERSION_QUERY, TARGET)
     source = smoke.service_query(smoke.SOURCE_QUERY, TARGET)
-    at = time.time()
+    at = smoke.stored_timestamp(url, version)
     history = smoke.query(url, version, at=at)
-    stamp = smoke.stored_timestamp(url, version, at=at)
     compose("stop", "attribution-service")
     wait_for(lambda: assert_down(url, source))
     cached = smoke.query(url, f"timestamp({version})")
@@ -127,7 +142,7 @@ def test_service_outage_cached_timestamps_and_retargeting(compose):
     def cached_sample_is_not_restamped():
         assert smoke.stored_timestamp(url, smoke.COLLECTOR_QUERY) > downstream
         rows = smoke.query(url, f"timestamp({version})")
-        assert not rows or (len(rows) == len(cached) == 1 and rows[0].value == cached[0].value)
+        verify_cached_timestamp(rows, cached)
 
     wait_for(cached_sample_is_not_restamped)
     since = time.time()
@@ -145,7 +160,7 @@ def test_service_outage_cached_timestamps_and_retargeting(compose):
     compose("up", "-d", *MONITORS, target=target)
     wait_for(lambda: smoke.check(url, target=target))
     assert smoke.query(url, version, at=at) == history
-    assert smoke.stored_timestamp(url, version, at=at) == stamp
+    assert smoke.stored_timestamp(url, version, at=at) == at
 
 
 def test_http_error_recovery_conversion_and_same_address_upgrade(compose):
@@ -176,8 +191,8 @@ def test_http_error_recovery_conversion_and_same_address_upgrade(compose):
             with opener.open(urllib.request.Request(f"http://{address}{path}", data=b""), timeout=3):
                 pass
 
-        def metric(expression, *, at=None):
-            rows = smoke.query(url, expression, at=at)
+        def metric(expression):
+            rows = smoke.query(url, expression)
             assert len(rows) == 1 and math.isfinite(rows[0].value) and rows[0].value >= 0
             return rows[0].value
 
@@ -187,20 +202,16 @@ def test_http_error_recovery_conversion_and_same_address_upgrade(compose):
 
         control("/fail-next")
         wait_for(recovered)
-        at = time.time()
         counter = smoke.service_query(f"http_requests_total{{{HTTP_LABELS}}}", TARGET)
-        count = metric(smoke.service_query(f"http_request_duration_seconds_count{{{HTTP_LABELS}}}", TARGET), at=at)
-        assert metric(f"sum({counter})", at=at) == count
-        assert (
-            metric(
-                smoke.service_query(f'http_request_duration_seconds_bucket{{{HTTP_LABELS},le="+Inf"}}', TARGET), at=at
-            )
-            == count
-        )
-        metric(smoke.service_query(f"http_request_duration_seconds_sum{{{HTTP_LABELS}}}", TARGET), at=at)
+        count = smoke.service_query(f"http_request_duration_seconds_count{{{HTTP_LABELS}}}", TARGET)
+        bucket = smoke.service_query(f'http_request_duration_seconds_bucket{{{HTTP_LABELS},le="+Inf"}}', TARGET)
+        # Each equality uses one query's storage view, not two separately timed reads.
+        assert metric(f"sum({counter}) == bool sum({count})") == 1
+        assert metric(f"sum({count}) == bool sum({bucket})") == 1
+        metric(smoke.service_query(f"http_request_duration_seconds_sum{{{HTTP_LABELS}}}", TARGET))
         version = smoke.service_query(smoke.VERSION_QUERY, TARGET)
+        at = smoke.stored_timestamp(url, version)
         history = smoke.query(url, version, at=at)
-        stamp = smoke.stored_timestamp(url, version, at=at)
         assert len(history) == 1 and history[0].labels["version"] == "fixture-before"
         control("/upgrade")
 
@@ -210,7 +221,7 @@ def test_http_error_recovery_conversion_and_same_address_upgrade(compose):
 
         wait_for(upgraded)
         assert smoke.query(url, version, at=at) == history
-        assert smoke.stored_timestamp(url, version, at=at) == stamp
+        assert smoke.stored_timestamp(url, version, at=at) == at
     finally:
         # `compose down` does not stop one-off `compose run` containers.
         subprocess.run(["docker", "stop", fixture], check=True, capture_output=True, timeout=30)
