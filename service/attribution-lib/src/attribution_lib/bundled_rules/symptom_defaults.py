@@ -1466,6 +1466,13 @@ outcome_symptom(
 )
 
 outcome_symptom(
+    "Python Exception: jsonargparse invalid value",
+    outcome="Fail User",
+    priority=OutcomePriority.LOW,
+    doc="python-exception",
+)
+
+outcome_symptom(
     "Python Exception: ValueError: module grids do not cover every rank",
     outcome="Fail User",
     priority=OutcomePriority.LOW,

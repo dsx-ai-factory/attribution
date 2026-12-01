@@ -437,6 +437,7 @@ _CONNECTION_CLOSED_TRIGGERS = [
 _NVRX_FAILURE_USER_CAUSES = (
     "Python Exception: AssertionError: batch size not divisible",
     "Python Exception: argparse unrecognized arguments",
+    "Python Exception: jsonargparse invalid value",
     "Python Exception: ValueError: module grids do not cover every rank",
     "Python Exception: ValueError: num-experts not divisible",
     "Python Exception: RuntimeError: pinned activation buffer budget exceeded",

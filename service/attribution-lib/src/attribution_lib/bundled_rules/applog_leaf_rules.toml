@@ -135,6 +135,31 @@ line   = "80: usage: pretrain_gpt.py [-h] [--unknown-schedule UNKNOWN_SCHEDULE]"
 expect = "none"
 line   = '80: print("pretrain_gpt.py: error: unrecognized arguments: --foo")'
 
+# jsonargparse prints its usage line, then "error: Parser key" and the nested key and
+# value that failed validation on the following lines.
+[[extractor]]
+name     = "JsonargparseInvalidValue"
+match_re = '^\s*(?:\d+:\s*)?(?:\[default\d+\]:\s*)?(?:\[rank\s*:?\s*\d+\]:\s*)?(?:[\w./-]+: )?error: Parser key "[^"]+":'
+emit     = { type = "bad_node", symptom = "Python Exception: jsonargparse invalid value" }
+[[extractor.cases]]
+expect  = "bad"
+line    = 'error: Parser key "trainer":'
+symptom = "Python Exception: jsonargparse invalid value"
+[[extractor.cases]]
+expect  = "bad"
+line    = '3: train.py: error: Parser key "model.optimizer":'
+symptom = "Python Exception: jsonargparse invalid value"
+[[extractor.cases]]
+expect  = "bad"
+line    = '[default0]:error: Parser key "data":'
+symptom = "Python Exception: jsonargparse invalid value"
+[[extractor.cases]]
+expect = "none"
+line   = '  - Parser key "trainer.precision":'
+[[extractor.cases]]
+expect = "none"
+line   = "usage: train.py [-h] [-c CONFIG] [--print_config [=flags]]"
+
 [[extractor]]
 name     = "ModuleGridRankCoverage"
 match_re = '^\s*(?:\d+:\s*)?(?:\[default\d+\]:\s*)?(?:\[rank\s*:?\s*\d+\]:\s*)?ValueError: The non-colocated module grids must cover every torchrun rank exactly once\b'

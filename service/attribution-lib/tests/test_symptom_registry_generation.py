@@ -751,6 +751,7 @@ def test_csp_category_is_generated_from_committed_declarations():
     [
         "Python Exception: AssertionError: batch size not divisible",
         "Python Exception: argparse unrecognized arguments",
+        "Python Exception: jsonargparse invalid value",
         "Python Exception: ValueError: module grids do not cover every rank",
         "Python Exception: ValueError: num-experts not divisible",
         "Python Exception: RuntimeError: pinned activation buffer budget exceeded",

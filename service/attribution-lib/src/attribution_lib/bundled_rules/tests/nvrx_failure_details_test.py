@@ -374,6 +374,11 @@ _USER_FAILURES = [
         "ArgparseUnrecognizedArguments",
     ),
     (
+        '1: error: Parser key "trainer":',
+        "Python Exception: jsonargparse invalid value",
+        "JsonargparseInvalidValue",
+    ),
+    (
         "1: ValueError: The non-colocated module grids must cover every torchrun rank exactly once; covered=[0, 1, 2]",
         "Python Exception: ValueError: module grids do not cover every rank",
         "ModuleGridRankCoverage",
