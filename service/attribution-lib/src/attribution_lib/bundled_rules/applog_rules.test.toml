@@ -1368,6 +1368,22 @@ expected_symptom = "(non-fatal) megatron.core.dist_checkpointing.core.Checkpoint
 expected_rule = "alias else"
 
 [[cases]]
+description = "missing checkpoint key is bad during job"
+line = "0: RuntimeError: Missing key in checkpoint state_dict: optimizer.param_groups.layers.0.weight."
+tflops_start = true
+expect = "bad"
+expected_symptom = "Missing key in checkpoint"
+expected_rule = "Missing key in checkpoint"
+
+[[cases]]
+description = "missing checkpoint key is interesting outside job"
+line = "0: RuntimeError: Missing key in checkpoint state_dict: optimizer.param_groups.layers.0.weight."
+tflops_start = false
+expect = "interesting"
+expected_symptom = "(non-fatal) Missing key in checkpoint"
+expected_rule = "Missing key in checkpoint"
+
+[[cases]]
 description = "wandb error is bad during job"
 line = "0: wandb.Error"
 tflops_start = true

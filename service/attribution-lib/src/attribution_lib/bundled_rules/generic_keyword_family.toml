@@ -42,6 +42,7 @@ rows = [
   { key = "Unconvertible NCCL type", symptom = "Unconvertible NCCL type", rule = "alias else", demotion = "alias else" },
   { key = "BrokenPipeError", symptom = "BrokenPipeError", rule = "alias else", demotion = "alias else" },
   { key = "megatron.core.dist_checkpointing.core.CheckpointingException", symptom = "megatron.core.dist_checkpointing.core.CheckpointingException", rule = "alias else", demotion = "alias else" },
+  { key = "Missing key in checkpoint", symptom = "Missing key in checkpoint", rule = "Missing key in checkpoint", demotion = "Missing key in checkpoint" },
   { key = "wandb.Error", symptom = "wandb.Error", rule = "alias else", demotion = "alias else" },
   { key = "distributed.comm.core.CommClosedError", symptom = "distributed.comm.core.CommClosedError", rule = "alias else", demotion = "alias else" },
   { key = "Exception: Failed to write dataset materials to the data cache directory", symptom = "Dataset cache write failure", rule = "alias else", demotion = "alias else" },
