@@ -7,13 +7,22 @@ record states a fact: it holds no health assessment and no attribution
 verdict. It does not say which pass, workload attempt, connector or output the
 fact is about.
 
-This page defines the record format. Its values are in
+This page defines the record format. Its values and code are in
 `attribution_blueprint.operations`:
 
 - `Kind`, `Component` and `SignalSource` name the kinds, components and
   sources.
 - `STATUSES_BY_KIND` gives the statuses of each kind.
 - `OperationalRecord` is the type of a record.
+- `new_record` builds a record and validates it, and raises
+  `InvalidRecordError` with the record's problems when it breaks the format.
+  It generates `schema_version` and `record_id`, and uses the current time
+  for `observed_at` and `report` for `source` unless it is given them.
+  `path` has no default.
+- `validate_record` returns the problems of a record, and an empty list for a
+  valid one. A value that is not an object, or a record of an undocumented
+  kind, gets that one problem only. Problems never quote a value, and quote a
+  field name only when it has at most 64 printable ASCII characters.
 - `utc_timestamp` formats a moment as a record timestamp.
 
 ## Record fields
@@ -36,8 +45,12 @@ Every record has `schema_version`, `record_id`, `kind`, `installation_id`,
 
 Value formats:
 
-- Timestamps (`observed_at`) are UTC with exactly millisecond precision, such
-  as `2026-11-10T08:00:00.000Z`, so they sort correctly as text.
+- Labels (`installation_id`, `path`) use ASCII letters, digits, `.`, `_` and
+  `-`, start with a letter or digit, and have at most 64 characters.
+- `record_id` is printable ASCII without spaces, at most 512 characters.
+- Timestamps (`observed_at`) are UTC with exactly millisecond precision, in
+  the form `YYYY-MM-DDTHH:MM:SS.mmmZ`, such as `2026-11-10T08:00:00.000Z`, so
+  they sort correctly as text.
   `utc_timestamp` formats a moment this way, cutting any finer fraction of a
   second. It raises `InvalidTimestampError` for a moment without a UTC offset,
   or one outside the years 1 to 9999 in UTC.
@@ -125,7 +138,7 @@ An evidence connector cannot reach its backend:
 
 The format is version `"1"`. A record with another `schema_version`, or with
 a field, kind, status, source or component that this page does not document,
-is not in this format.
+is not in this format, and `validate_record` rejects it.
 
 [SUPPORT.md](../../SUPPORT.md#interface-compatibility) says that Blueprint
 offers no stable external interfaces, and that includes this format.
