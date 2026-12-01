@@ -411,6 +411,10 @@ sub_error = "unspecified launch failure"
 symptom = "cudaErrorLaunchFailure"
 
 [[cases.sub_cases]]
+sub_error = "cudaErrorLaunchFailure"
+symptom = "cudaErrorLaunchFailure"
+
+[[cases.sub_cases]]
 sub_error = "too many blocks in cooperative launch"
 symptom = "cudaErrorCooperativeLaunchTooLarge"
 
