@@ -115,8 +115,7 @@ class TestUIDQueryConstruction:
         )
         assert 'kube_pod_info{cluster="prod",namespace="team-a",node!=""}' in query
         assert (
-            'kube_pod_labels{cluster="prod",namespace="team-a",'
-            'label_batch_kubernetes_io_controller_uid="job-uid-1"}'
+            'kube_pod_labels{cluster="prod",namespace="team-a",label_batch_kubernetes_io_controller_uid="job-uid-1"}'
         ) in query
 
     def test_uid_query_uses_custom_metric_and_label_names(self):
@@ -157,9 +156,7 @@ class TestUIDQueryConstruction:
         assert query.count("last_over_time(") == 2
         # The join operator must sit BETWEEN the two last_over_time(...)
         # results, not inside a last_over_time(...) itself.
-        join_index = query.index(
-            "* on(namespace,pod,uid) group_right(label_batch_kubernetes_io_controller_uid)"
-        )
+        join_index = query.index("* on(namespace,pod,uid) group_right(label_batch_kubernetes_io_controller_uid)")
         first_last_over_time_end = query.index("]))") + len("]))")
         assert join_index >= first_last_over_time_end
         assert not query.startswith("last_over_time((")
@@ -177,7 +174,9 @@ class TestUIDQueryConstruction:
             owner_job_uids={"job-uid-1"},
             window_seconds=60,
         )
-        assert query.startswith("group by (namespace,pod,uid,label_batch_kubernetes_io_controller_uid) (last_over_time(")
+        assert query.startswith(
+            "group by (namespace,pod,uid,label_batch_kubernetes_io_controller_uid) (last_over_time("
+        )
         assert "group by (namespace,pod,uid,node) (last_over_time(" in query
 
     def test_dedup_aggregation_preserves_owner_uid_label(self):
@@ -277,9 +276,7 @@ class TestPlacementsForMany:
         )
 
         mock_query.assert_called_once()
-        assert mock_query.call_args.kwargs["timestamp"] == int(
-            datetime(2026, 5, 1, 3, tzinfo=timezone.utc).timestamp()
-        )
+        assert mock_query.call_args.kwargs["timestamp"] == int(datetime(2026, 5, 1, 3, tzinfo=timezone.utc).timestamp())
         assert "[10800s]" in mock_query.call_args.kwargs["query"]
         assert {placement["pod_uid"] for placement in result["workload-early"]} == {"pod-uid-early"}
         assert {placement["pod_uid"] for placement in result["workload-late"]} == {"pod-uid-late"}

@@ -48,6 +48,7 @@ def attempt_id_for(
 @dataclass(frozen=True)
 class PodGroupAttempt:
     """Describe one allocation or restart interval and its proven resource membership."""
+
     pod_group_uid: str
     namespace: str
     pod_group_name: str
@@ -83,6 +84,7 @@ class PodGroupAttempt:
 @dataclass(frozen=True)
 class _ResolvedEvidence:
     """Share generation inference across boundaries, terminals, and membership."""
+
     restart_candidates: list[tuple[dict, str, str]]
     terminals: list[dict]
     pods: dict[str, dict]
@@ -109,11 +111,7 @@ def snapshots_from_live_resources(
     if owner is None:
         return []
 
-    fallback = (
-        kai_podgroup_start_timestamp(podgroup)
-        or metadata.get("creationTimestamp")
-        or now.isoformat()
-    )
+    fallback = kai_podgroup_start_timestamp(podgroup) or metadata.get("creationTimestamp") or now.isoformat()
 
     def snapshot(resource: dict, kind: str) -> dict:
         """Project one live resource into the retained snapshot contract.
@@ -130,22 +128,16 @@ def snapshots_from_live_resources(
         """
         resource_metadata = resource.get("metadata", {})
         selected_metadata = {
-            field: dict(values)
-            for field in ("annotations", "labels")
-            if (values := resource_metadata.get(field))
+            field: dict(values) for field in ("annotations", "labels") if (values := resource_metadata.get(field))
         }
         if resource_metadata.get("deletionTimestamp"):
-            selected_metadata["deletionTimestamp"] = resource_metadata[
-                "deletionTimestamp"
-            ]
+            selected_metadata["deletionTimestamp"] = resource_metadata["deletionTimestamp"]
         status = resource.get("status", {})
         conditions = status.get("conditions")
         if conditions is None:
             conditions = []
         status = {**status, "conditions": conditions}
-        if kind == "PodGroup" and (
-            last_start := kai_podgroup_start_timestamp(resource)
-        ):
+        if kind == "PodGroup" and (last_start := kai_podgroup_start_timestamp(resource)):
             status = {
                 **status,
                 "lastStartTimestamp": last_start,
@@ -157,19 +149,11 @@ def snapshots_from_live_resources(
                 "namespace": resource_metadata.get("namespace", ""),
                 "name": resource_metadata.get("name", ""),
                 "uid": resource_metadata.get("uid"),
-                "resourceVersion": resource_metadata.get(
-                    "resourceVersion"
-                ),
-                "ownerReferences": resource_metadata.get(
-                    "ownerReferences", []
-                ),
+                "resourceVersion": resource_metadata.get("resourceVersion"),
+                "ownerReferences": resource_metadata.get("ownerReferences", []),
             },
             "eventType": "MODIFIED",
-            "observedAt": (
-                status.get("startTime")
-                or resource_metadata.get("creationTimestamp")
-                or fallback
-            ),
+            "observedAt": (status.get("startTime") or resource_metadata.get("creationTimestamp") or fallback),
             "selectedMetadata": selected_metadata,
             "spec": resource.get("spec", {}),
             "status": status,
@@ -261,16 +245,10 @@ def attempts_from_podgroup_history(
     uncertainty rather than claim Pod membership. Normalize optional containers
     here so internal helpers can rely on their presence.
     """
-    snapshots = [
-        _normalize_snapshot(snapshot)
-        for snapshot in history.get("snapshots", [])
-    ]
+    snapshots = [_normalize_snapshot(snapshot) for snapshot in history.get("snapshots", [])]
     resolved = _resolve_evidence(snapshots)
     podgroups = snapshots_by_uid(
-        item
-        for item in snapshots
-        if item["kind"] == "PodGroup"
-        and item["metadata"]["name"] == pod_group_name
+        item for item in snapshots if item["kind"] == "PodGroup" and item["metadata"]["name"] == pod_group_name
     )
     terminals = resolved.terminals
     pod_events = resolved.pods
@@ -325,9 +303,11 @@ def attempts_from_podgroup_history(
         if owner["kind"] == "JobSet":
             starts = _coalesce_initial_allocation(
                 starts,
-                [snapshot for snapshot in snapshots
-                 if snapshot["kind"] == "Pod"
-                 and _pod_owned_by(snapshot, owner, job_events)],
+                [
+                    snapshot
+                    for snapshot in snapshots
+                    if snapshot["kind"] == "Pod" and _pod_owned_by(snapshot, owner, job_events)
+                ],
                 terminals,
                 pod_group_name,
                 [history.get("coverage", {}), *history.get("coverages", [])],
@@ -343,32 +323,17 @@ def attempts_from_podgroup_history(
             # Pre-boundary restart evidence can belong only to the first
             # interval carrying that generation, not later reallocations.
             first_attempt_for_restart = not any(
-                previous["restart_attempt"] == start["restart_attempt"]
-                for previous in starts[:index]
+                previous["restart_attempt"] == start["restart_attempt"] for previous in starts[:index]
             )
-            next_start = (
-                starts[index + 1]["time"]
-                if index + 1 < len(starts)
-                else None
-            )
+            next_start = starts[index + 1]["time"] if index + 1 < len(starts) else None
             attempt_end = min(
-                (
-                    candidate
-                    for candidate in (next_start, boundary.end)
-                    if candidate is not None
-                ),
+                (candidate for candidate in (next_start, boundary.end) if candidate is not None),
                 key=parse_time,
                 default=None,
             )
-            terminal = (
-                assigned_terminals[index]
-                if boundary.resolved
-                or boundary.terminal_resolvable
-                else None
-            )
-            boundary_resolved = next_start is not None or boundary.resolved or (
-                boundary.terminal_resolvable
-                and terminal is not None
+            terminal = assigned_terminals[index] if boundary.resolved or boundary.terminal_resolvable else None
+            boundary_resolved = (
+                next_start is not None or boundary.resolved or (boundary.terminal_resolvable and terminal is not None)
             )
             # A Pod timestamp before a recreated PodGroup's first allocation
             # cannot distinguish the old and new same-name incarnations.
@@ -404,15 +369,10 @@ def attempts_from_podgroup_history(
                         else now
                     ),
                     terminal=terminal,
-                    open=(
-                        terminal is None
-                        and attempt_end is None
-                        and not boundary.retired
-                    ),
+                    open=(terminal is None and attempt_end is None and not boundary.retired),
                     boundary_resolved=boundary_resolved,
-                    membership_resolved=not ambiguous_predated_pod and not (
-                        boundary.retired and attempt_end is None and terminal is None
-                    ),
+                    membership_resolved=not ambiguous_predated_pod
+                    and not (boundary.retired and attempt_end is None and terminal is None),
                     pod_uids=frozenset(
                         uid
                         for uid, pod in pod_events.items()
@@ -425,13 +385,8 @@ def attempts_from_podgroup_history(
                             start["time"],
                             attempt_end,
                             allow_unannotated=not recreated,
-                            allow_before_start=(
-                                not recreated and index == 0
-                            ),
-                            allow_restart_before_start=(
-                                not recreated
-                                and first_attempt_for_restart
-                            ),
+                            allow_before_start=(not recreated and index == 0),
+                            allow_restart_before_start=(not recreated and first_attempt_for_restart),
                         )
                     ),
                     job_uids=frozenset(
@@ -444,12 +399,8 @@ def attempts_from_podgroup_history(
                             start["restart_attempt"],
                             start["time"],
                             attempt_end,
-                            inferred_restart=resolved.job_restarts.get(
-                                uid
-                            ),
-                            allow_before_start=(
-                                not recreated and index == 0
-                            ),
+                            inferred_restart=resolved.job_restarts.get(uid),
+                            allow_before_start=(not recreated and index == 0),
                         )
                     ),
                 )
@@ -511,14 +462,8 @@ def _podgroup_boundaries(
     incarnations.sort()
 
     boundaries = {}
-    for index, (_first_seen, pod_group_uid, timeline, _started_at) in enumerate(
-        incarnations
-    ):
-        deletion_snapshots = [
-            snapshot
-            for snapshot in timeline
-            if snapshot["eventType"] == "DELETED"
-        ]
+    for index, (_first_seen, pod_group_uid, timeline, _started_at) in enumerate(incarnations):
+        deletion_snapshots = [snapshot for snapshot in timeline if snapshot["eventType"] == "DELETED"]
         deletion = min(
             (
                 snapshot["selectedMetadata"]["deletionTimestamp"]
@@ -531,19 +476,13 @@ def _podgroup_boundaries(
         replacement = next(
             (
                 started_at
-                for _sort_time, _uid, _timeline, started_at in incarnations[
-                    index + 1 :
-                ]
+                for _sort_time, _uid, _timeline, started_at in incarnations[index + 1 :]
                 if started_at is not None
             ),
             None,
         )
         end = min(
-            (
-                candidate
-                for candidate in (deletion, replacement)
-                if candidate is not None
-            ),
+            (candidate for candidate in (deletion, replacement) if candidate is not None),
             key=parse_time,
             default=None,
         )
@@ -556,7 +495,8 @@ def _podgroup_boundaries(
             observed_end=min(
                 [item["observedAt"] for item in deletion_snapshots]
                 + ([incarnations[index + 1][2][0]["observedAt"]] if has_successor else []),
-                key=parse_time, default=None,
+                key=parse_time,
+                default=None,
             ),
             owner_outcome_end=replacement,
             retired=retired,
@@ -589,9 +529,7 @@ def _podgroup_owner(metadata: dict) -> dict | None:
     owner = resolve_owner(metadata)
     if owner is None:
         candidates = [
-            reference
-            for reference in metadata["ownerReferences"]
-            if reference.get("name") and reference.get("uid")
+            reference for reference in metadata["ownerReferences"] if reference.get("name") and reference.get("uid")
         ]
         owner = candidates[0] if len(candidates) == 1 else None
     if owner is None:
@@ -603,10 +541,7 @@ def _podgroup_owner(metadata: dict) -> dict | None:
         group = api_version.split("/", 1)[0]
     if owner.get("kind") == "Job" and group in (None, "batch"):
         return owner
-    if (
-        owner.get("kind") == "JobSet"
-        and group == "jobset.x-k8s.io"
-    ):
+    if owner.get("kind") == "JobSet" and group == "jobset.x-k8s.io":
         return owner
     return None
 
@@ -670,9 +605,7 @@ def _has_initial_execution(
             "0",
             start,
             end,
-            inferred_restart=inferred_job_restarts.get(
-                metadata.get("uid")
-            ),
+            inferred_restart=inferred_job_restarts.get(metadata.get("uid")),
             allow_before_start=allow_before_start,
         ):
             return True
@@ -685,11 +618,7 @@ def _job_owned_by(job: dict, owner: dict) -> bool:
     if owner["kind"] == "Job":
         return metadata["uid"] == owner["uid"]
     controller = controller_owner(metadata)
-    return bool(
-        controller
-        and controller["kind"] == "JobSet"
-        and controller["uid"] == owner["uid"]
-    )
+    return bool(controller and controller["kind"] == "JobSet" and controller["uid"] == owner["uid"])
 
 
 def _pod_owned_by(
@@ -726,11 +655,7 @@ def _scoped_restart_starts(
         kind = snapshot["kind"]
         if kind == "Pod":
             annotations = snapshot["selectedMetadata"]["annotations"]
-            matches = (
-                annotations.get(POD_GROUP_ANNOTATION)
-                == pod_group_name
-                and _pod_owned_by(snapshot, owner, jobs)
-            )
+            matches = annotations.get(POD_GROUP_ANNOTATION) == pod_group_name and _pod_owned_by(snapshot, owner, jobs)
         else:
             matches = _job_owned_by(snapshot, owner)
         if not matches:
@@ -741,15 +666,9 @@ def _scoped_restart_starts(
             if accept_prior_restart:
                 prior.append((generation, timestamp))
             continue
-        if (
-            lifetime_end is not None
-            and timestamp_value >= parse_time(lifetime_end)
-        ):
+        if lifetime_end is not None and timestamp_value >= parse_time(lifetime_end):
             continue
-        if (
-            generation not in scoped
-            or timestamp_value < parse_time(scoped[generation])
-        ):
+        if generation not in scoped or timestamp_value < parse_time(scoped[generation]):
             scoped[generation] = timestamp
 
     if prior:
@@ -779,11 +698,7 @@ def _attempt_starts(
     active_restart = "0"
     for index, podgroup_start in enumerate(podgroup_starts):
         boundary_time = podgroup_start["time"]
-        next_podgroup_start = (
-            podgroup_starts[index + 1]["time"]
-            if index + 1 < len(podgroup_starts)
-            else None
-        )
+        next_podgroup_start = podgroup_starts[index + 1]["time"] if index + 1 < len(podgroup_starts) else None
         active_at_boundary = [
             (restart, timestamp)
             for restart, timestamp in ordered_restarts
@@ -795,11 +710,7 @@ def _attempt_starts(
             (restart, timestamp)
             for restart, timestamp in ordered_restarts
             if parse_time(timestamp) > parse_time(boundary_time)
-            and (
-                next_podgroup_start is None
-                or parse_time(timestamp)
-                < parse_time(next_podgroup_start)
-            )
+            and (next_podgroup_start is None or parse_time(timestamp) < parse_time(next_podgroup_start))
         ]
         defer_initial_nonzero = (
             index == 0
@@ -917,14 +828,8 @@ def _infer_job_restarts(snapshots: list[dict]) -> dict[str, str]:
         if snapshot["kind"] != "Pod":
             continue
         generation = restart_attempt(snapshot)
-        controller = controller_owner(
-            snapshot["metadata"]
-        )
-        if (
-            generation is not None
-            and controller
-            and controller["kind"] == "Job"
-        ):
+        controller = controller_owner(snapshot["metadata"])
+        if generation is not None and controller and controller["kind"] == "Job":
             pod_generations_by_job.setdefault(
                 controller["uid"],
                 set(),
@@ -977,11 +882,7 @@ def _terminal_events(
             and condition["lastTransitionTime"]
             for condition in conditions
         )
-        if (
-            kind == "Job"
-            and not has_job_terminal
-            and status["completionTime"]
-        ):
+        if kind == "Job" and not has_job_terminal and status["completionTime"]:
             events.append(
                 {
                     "kind": "Job",
@@ -1002,7 +903,8 @@ def _terminal_events(
                 kind == "Job"
                 and condition_type in {"Failed", "Complete"}
                 or kind == "JobSet"
-                and condition_type in {
+                and condition_type
+                in {
                     "RestartingJobSet",
                     "Completed",
                     "Failed",
@@ -1029,10 +931,7 @@ def _terminal_events(
                     ),
                 }
             )
-    unique = {
-        json.dumps(event, sort_keys=True, separators=(",", ":")): event
-        for event in events
-    }
+    unique = {json.dumps(event, sort_keys=True, separators=(",", ":")): event for event in events}
     return sorted(
         unique.values(),
         key=lambda item: (
@@ -1055,9 +954,7 @@ def _resolve_evidence(snapshots: list[dict]) -> _ResolvedEvidence:
         jobs={
             uid: timeline[-1]
             for uid, timeline in snapshots_by_uid(
-                snapshot
-                for snapshot in snapshots
-                if snapshot["kind"] == "Job"
+                snapshot for snapshot in snapshots if snapshot["kind"] == "Job"
             ).items()
         },
         job_restarts=job_restarts,
@@ -1078,29 +975,18 @@ def _assign_terminals(
     """
     assigned: list[dict | None] = [None] * len(starts)
     for terminal in terminals:
-        if (
-            terminal["kind"] != owner["kind"]
-            or terminal["uid"] != owner["uid"]
-        ):
+        if terminal["kind"] != owner["kind"] or terminal["uid"] != owner["uid"]:
             continue
         terminal_time = parse_time(terminal["time"])
-        if (
-            owner_outcome_end is not None
-            and terminal_time >= parse_time(owner_outcome_end)
-        ):
+        if owner_outcome_end is not None and terminal_time >= parse_time(owner_outcome_end):
             continue
         for index, start in enumerate(starts):
             start_time = parse_time(start["time"])
-            next_time = (
-                parse_time(starts[index + 1]["time"])
-                if index + 1 < len(starts)
-                else None
-            )
+            next_time = parse_time(starts[index + 1]["time"]) if index + 1 < len(starts) else None
             if (
                 terminal_time >= start_time
                 and (next_time is None or terminal_time <= next_time)
-                and terminal["restart_attempt"]
-                in {None, start["restart_attempt"]}
+                and terminal["restart_attempt"] in {None, start["restart_attempt"]}
             ):
                 if assigned[index] is None:
                     assigned[index] = terminal
@@ -1137,10 +1023,7 @@ def _pod_in_attempt(
         return False
     return (
         allow_before_start
-        or (
-            allow_restart_before_start
-            and observed_restart is not None
-        )
+        or (allow_restart_before_start and observed_restart is not None)
         or parse_time(timestamp) >= parse_time(start)
     )
 
@@ -1158,10 +1041,7 @@ def _resource_in_attempt(
     observed_restart = restart_attempt(snapshot)
     if observed_restart is None:
         observed_restart = inferred_restart
-    if (
-        observed_restart is not None
-        and observed_restart != expected_restart
-    ):
+    if observed_restart is not None and observed_restart != expected_restart:
         return False
     timestamp = snapshot["status"]["startTime"] or snapshot["observedAt"]
     if timestamp is None:
@@ -1194,9 +1074,7 @@ def _pod_matches_attempt(
     """
     annotations = snapshot["selectedMetadata"]["annotations"]
     observed_group = annotations.get(POD_GROUP_ANNOTATION)
-    if observed_group != pod_group_name and not (
-        observed_group is None and allow_unannotated
-    ):
+    if observed_group != pod_group_name and not (observed_group is None and allow_unannotated):
         return False
     observed_restart = restart_attempt(snapshot)
     if observed_restart is not None and observed_restart != expected_restart:
@@ -1206,11 +1084,11 @@ def _pod_matches_attempt(
 
 def _pod_timestamp(snapshot: dict) -> str | None:
     """Use scheduling evidence for allocation membership before kubelet start."""
-    scheduled = [condition["lastTransitionTime"]
-                 for condition in snapshot["status"]["conditions"]
-                 if condition["type"] == "PodScheduled"
-                 and condition["status"] == "True"
-                 and condition["lastTransitionTime"]]
+    scheduled = [
+        condition["lastTransitionTime"]
+        for condition in snapshot["status"]["conditions"]
+        if condition["type"] == "PodScheduled" and condition["status"] == "True" and condition["lastTransitionTime"]
+    ]
     if scheduled:
         return min(scheduled, key=parse_time)
     return snapshot["status"]["startTime"] or snapshot["observedAt"]

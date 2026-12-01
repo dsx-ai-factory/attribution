@@ -1703,9 +1703,7 @@ def test_retained_terminal_and_timeout_specificity_beat_stale_live_state(
         "status": {"conditions": [_condition("Admitted", "2026-10-14T10:00:00Z")]},
     }
     evidence = _AttemptEvidence(
-        attempt=merge_attempts(
-            [attempt(failed), attempt(None), attempt(timeout)]
-        ),
+        attempt=merge_attempts([attempt(failed), attempt(None), attempt(timeout)]),
         workload=stale_live_workload,
         retained_coverage=[{}],
     )

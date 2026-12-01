@@ -905,8 +905,7 @@ class KueueExecutionContextAdapter:
         self.placement_reader = placement_reader
         self.history_reader = (
             placement_reader
-            if placement_records_enabled
-            and callable(getattr(placement_reader, "find_histories", None))
+            if placement_records_enabled and callable(getattr(placement_reader, "find_histories", None))
             else None
         )
         # Set when a discovery had to rely on retained history because the live API could not be read, so the

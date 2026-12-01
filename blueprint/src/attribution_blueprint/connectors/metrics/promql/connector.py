@@ -21,6 +21,7 @@ from attribution_blueprint.connectors.metrics.promql.client import (
     DEFAULT_STEP_SECONDS,
     PrometheusMetricEntry,
     PromQLQueryClient,
+    PromQLStatusError,
     nodes_regex,
 )
 from attribution_blueprint.connectors.metrics.promql.templates import TEMPLATES
@@ -178,10 +179,33 @@ class PromQLMetricsConnector:
         start = assert_aware(context["start_time"], "start_time")
         end = assert_aware(context["end_time"], "end_time")
         cluster = query_cluster(context, self._cluster, from_context=self._cluster_from_context)
+        rendered, issues = self._render(nodes, cluster)
         entries: list[PrometheusMetricEntry] = []
-        for name, query in self._render(nodes, cluster):
-            entries.extend(self._client.query_range(name, query, start, end, step_seconds=self._step, cluster=cluster))
-        return self._observation(context, entries)
+        first_error: Exception | None = None
+        answered = 0
+        for name, query in rendered:
+            # One failed query leaves the others' evidence usable; the collection is then partial, not ok.
+            try:
+                entries.extend(
+                    self._client.query_range(
+                        name, query, start, end, step_seconds=self._step, cluster=cluster, raise_on_status=True
+                    )
+                )
+            except (RequestException, PromQLStatusError) as e:
+                reason = request_failure_reason(e) if isinstance(e, RequestException) else e.reason
+                detail = f": {e.detail}" if isinstance(e, PromQLStatusError) and e.detail else ""
+                logger.warning(f"promql query {name!r} failed: {reason}{detail}")
+                issues.append(f"query {name!r}: {reason}")
+                first_error = first_error or e
+                continue
+            answered += 1
+
+        if first_error is not None and answered == 0:
+            raise first_error
+        observations = self._observation(context, entries)
+        if issues:
+            raise PartialCollectionError("; ".join(issues), observations)
+        return observations
 
     def collect_batch(self, contexts: Sequence[ExecutionContext]) -> dict[str, list[Observation] | Exception]:
         """Query the union of the batch's nodes once per template and cluster, and slice per context.
@@ -230,14 +254,16 @@ class PromQLMetricsConnector:
         }
         nodes = sorted({node for ctx in contexts for node in (ctx.get("nodes") or []) if node})
         if not nodes:
-            logger.info(f"promql batch cluster={cluster!r}: jobs={len(contexts)} queries=0 failed=0 series=0 (no nodes)")
+            logger.info(
+                f"promql batch cluster={cluster!r}: jobs={len(contexts)} queries=0 failed=0 series=0 (no nodes)"
+            )
             return {str(ctx["id"]): [] for ctx in contexts}, False
         start = min(window[0] for window in windows.values())
         end = max(window[1] for window in windows.values())
         chunks = [
             nodes[offset : offset + self._node_chunk_size] for offset in range(0, len(nodes), self._node_chunk_size)
         ]
-        queries = [(name, query) for chunk in chunks for name, query in self._render(chunk, cluster)]
+        queries = [(name, query) for chunk in chunks for name, query in self._render(chunk, cluster)[0]]
         entries, failures = self._query_batch(queries, start, end, cluster)
         series = len({(entry["metric"], entry["node"], tuple(sorted(entry["labels"].items()))) for entry in entries})
         logger.info(
@@ -261,8 +287,10 @@ class PromQLMetricsConnector:
             result[ctx_id] = self._observation(ctx, selected)
         return result, bool(queries)
 
-    def _render(self, nodes: list[str], cluster: str) -> list[tuple[str, str]]:
+    def _render(self, nodes: list[str], cluster: str) -> tuple[list[tuple[str, str]], list[str]]:
+        """Render each template for the nodes; return the queries and one issue per skipped template."""
         rendered: list[tuple[str, str]] = []
+        issues: list[str] = []
         regex = nodes_regex(nodes)
         for name, tmpl in self._templates.items():
             try:
@@ -280,7 +308,8 @@ class PromQLMetricsConnector:
                 )
             except KeyError as e:
                 logger.warning(f"promql template {name!r} missing kwarg {e}; skipping")
-        return rendered
+                issues.append(f"template {name!r} is missing {e}")
+        return rendered, issues
 
     def _query_batch(
         self, queries: list[tuple[str, str]], start: datetime, end: datetime, cluster: str

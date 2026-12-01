@@ -2159,6 +2159,7 @@ def test_discover_by_time_range_intersects_csv_nodelist(mocker):
     names = {c["name"] for c in contexts}
     assert names == {"job-llama-7b-pretrain-xyz77", "job-train-mnist-abc12"}
 
+
 class TestMergePrometheusPlacements:
     def _workload(self, *, kind="Job", name="job-a", uid="job-uid-1"):
         return {
@@ -2191,10 +2192,7 @@ class TestMergePrometheusPlacements:
         ctx.update(overrides)
         ctx.setdefault(
             "attempt_pod_uids",
-            [
-                placement["pod_uid"]
-                for placement in ctx.get("pod_placements") or []
-            ],
+            [placement["pod_uid"] for placement in ctx.get("pod_placements") or []],
         )
         return ctx
 
@@ -2380,7 +2378,7 @@ class TestMergePrometheusPlacements:
                     "pod_name": "old-pod",
                     "node_name": "node-old",
                     "source": "prometheus",
-                }
+                },
             ]
         }
         eca = KueueExecutionContextAdapter(
@@ -2405,10 +2403,10 @@ class TestMergePrometheusPlacements:
 
         assert context["nodes"] == ["node-current", "node-recovered"]
         assert context["pod_names"] == ["current-pod", "missing-pod"]
-        assert {
-            placement["pod_uid"]
-            for placement in context["pod_placements"]
-        } == {"current-pod-uid", "missing-pod-uid"}
+        assert {placement["pod_uid"] for placement in context["pod_placements"]} == {
+            "current-pod-uid",
+            "missing-pod-uid",
+        }
 
 
 class TestPlacementReader:
