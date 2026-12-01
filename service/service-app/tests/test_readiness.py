@@ -113,8 +113,9 @@ def test_readiness_and_attributors_are_exported_as_metrics(running):
 
 
 def test_the_attributors_gauge_counts_active_attributors(client):
-    post_attributor(client, make_up_attributor_info(id="readiness-gauge"))
-    assert REGISTRY.get_sample_value("nvidia_attribution_service_attributors") == 1.0
+    with client:  # runs startup and shutdown, which closes the attributor
+        post_attributor(client, make_up_attributor_info(id="readiness-gauge"))
+        assert REGISTRY.get_sample_value("nvidia_attribution_service_attributors") == 1.0
 
 
 def test_one_scrape_runs_a_raising_check_once(running, monkeypatch):
