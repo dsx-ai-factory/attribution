@@ -71,7 +71,7 @@ from attribution_blueprint.connectors.execution_contexts.kueue.prometheus_placem
     PlacementResolver,
 )
 from attribution_blueprint.kubernetes.attempts import (
-    resource_from_observation,
+    resource_from_snapshot,
     retained_history_covers_window,
 )
 from attribution_blueprint.kubernetes.client import (
@@ -909,6 +909,9 @@ class KueueExecutionContextAdapter:
             and callable(getattr(placement_reader, "find_histories", None))
             else None
         )
+        # Set when a discovery had to rely on retained history because the live API could not be read, so the
+        # pass reports incomplete discovery instead of looking complete.
+        self.discovery_incomplete = False
         self.event_max_age_seconds = event_max_age_seconds
         self.prometheus_placement_resolver = prometheus_placement_resolver
 
@@ -932,6 +935,7 @@ class KueueExecutionContextAdapter:
         workloads are silently skipped — the Kubernetes API returns 404 for
         unknown names.
         """
+        self.discovery_incomplete = False
         workloads: list[dict] = []
         retained_evidence: list[_AttemptEvidence] = []
         for ref in ids:
@@ -967,7 +971,11 @@ class KueueExecutionContextAdapter:
                 )
             except KubernetesClientError as error:
                 if histories:
-                    logger.warning(f"live Workload lookup failed for {ns}/{name}; using retained history")
+                    # The API's NotFound for this Workload means it was deleted, so its retained history is the
+                    # complete answer; any other failure, including a 404 for a path the server no longer serves, is not.
+                    if not error.object_missing:
+                        logger.warning(f"live Workload lookup failed for {ns}/{name}: {error}; using retained history")
+                        self.discovery_incomplete = True
                     continue
                 if error.status == 404:
                     continue
@@ -988,9 +996,9 @@ class KueueExecutionContextAdapter:
         for history in histories:
             workloads = {
                 metadata["uid"]: metadata["name"]
-                for observation in history.get("observations") or []
-                if observation.get("kind") == "Workload"
-                and (metadata := observation.get("metadata") or {}).get("uid")
+                for snapshot in history.get("snapshots") or []
+                if snapshot.get("kind") == "Workload"
+                and (metadata := snapshot.get("metadata") or {}).get("uid")
                 and metadata.get("name")
                 and (workload_name is None or metadata["name"] == workload_name)
             }
@@ -999,9 +1007,9 @@ class KueueExecutionContextAdapter:
                 placement = PlacementRecord.from_resource(resource)
                 history_placements[placement.pod_uid] = placement
             resources_by_uid = {
-                metadata["uid"]: resource_from_observation(observation)
-                for observation in history.get("observations") or []
-                if (metadata := observation.get("metadata") or {}).get("uid")
+                metadata["uid"]: resource_from_snapshot(snapshot)
+                for snapshot in history.get("snapshots") or []
+                if (metadata := snapshot.get("metadata") or {}).get("uid")
             }
             for retained_name in sorted(set(workloads.values())):
                 for attempt in attempts_from_workload_history(
@@ -1064,6 +1072,7 @@ class KueueExecutionContextAdapter:
         `start`/`end` must be tz-aware to compare against parsed condition
         times.
         """
+        self.discovery_incomplete = False
         assert_aware(start, "discover_by_time_range.start")
         assert_aware(end, "discover_by_time_range.end")
         histories = []
@@ -1087,10 +1096,11 @@ class KueueExecutionContextAdapter:
                 namespace=self.namespace or None,
                 api_version=self.workload_api_version,
             )
-        except KubernetesClientError:
+        except KubernetesClientError as error:
             if not histories:
                 raise
-            logger.warning("live Workload list failed; using retained history")
+            logger.warning(f"live Workload list failed: {error}; using retained history")
+            self.discovery_incomplete = True
             listing = []
         # parse only the timestamps each workload object
         # already carries (conditions + creationTimestamp).

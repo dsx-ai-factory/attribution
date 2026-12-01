@@ -388,9 +388,18 @@ For a complete runnable configuration, see
 
 ### `[eca.kai]`
 
-Use the KAI adapter for Kubernetes batch workloads scheduled by the KAI
-scheduler. It reads KAI `PodGroup` objects, follows owner references to Job
-or JobSet pods, and normalizes the result into execution contexts. See
+Use the KAI adapter for Kubernetes workloads scheduled by the KAI scheduler.
+It reads KAI `PodGroup` objects, resolves owning `Job`, `JobSet`,
+`LeaderWorkerSet`, `PyTorchJob`, `RayJob`, `Deployment`, or
+`DynamoGraphDeployment` resources, joins verified member Pods, and normalizes
+the result into execution contexts. Batch owners supply terminal `COMPLETED`,
+`FAILED`, `TIMEOUT` (for `DeadlineExceeded`, `PreRunningDeadlineExceeded`, or
+a `PyTorchJob` whose `Failed` condition reports an exceeded deadline), and
+`CANCELLED` (for a stopped `RayJob`) states and end times, while active or
+long-running serving workloads (`Deployment`, `LeaderWorkerSet` without a
+`Failed` condition, and `DynamoGraphDeployment`) keep an open `RUNNING` window
+ending at `now()` (or `NODE_FAIL` when a member Pod reports node loss) while
+preserving native rollout or reconciliation status in `owner_state`. See
 [Attribute KAI PodGroups](./use-cases/kai.md) for the full use case.
 
 Example:
@@ -428,7 +437,9 @@ can have missing `nodes` or `pod_names`.
 The KAI adapter reads from the same `kubernetes-daemon` installation used for
 Kueue (see [Kubernetes daemon](#kubernetes-daemon) above), scoped by KAI
 PodGroup UID instead of Kueue Workload UID; enable the KAI integration on
-that installation. Point the adapter at the Service:
+that installation. Retained placement recovery through `kubernetes-daemon`
+currently covers `Job` and `JobSet` owners; other owner kinds use live Pods
+only. Point the adapter at the Service:
 
 ```toml
 [eca.kai]
@@ -1277,15 +1288,16 @@ reasons is counted once under each of them.
   larger responses, or raise `max_pages`.
 - `missing_timestamp`: a full VictoriaLogs page had no parseable `_time` field,
   or held only malformed records, so the connector cannot request the next page.
-- `timestamp_tie`: a full VictoriaLogs page held only entries with the newest
-  timestamp the request could return. The connector cannot page within one
-  timestamp, so it skips past it, and entries with that timestamp that did not
-  fit on the page are missing. Raising `limit` above the number of entries per
-  timestamp avoids it.
+- `timestamp_tie`: a full Loki or VictoriaLogs page held only entries with the
+  newest timestamp the request could return. The connector cannot page within
+  one timestamp, so it skips past it, and entries with that timestamp that did
+  not fit on the page are missing. To avoid it, narrow the template query; for
+  VictoriaLogs you can also raise `limit` above the number of entries per
+  timestamp.
 - `window_start`: a full Loki or VictoriaLogs page reached the start of the time
   window.
   Entries at the start boundary may be missing.
-- `request_error`: a VictoriaLogs request failed after earlier pages had
+- `request_error`: a Loki or VictoriaLogs request failed after earlier pages had
   succeeded. The query keeps the entries it has, and the request metrics record
   the error. If the first request fails, the query records nothing.
 
@@ -1459,7 +1471,9 @@ Smoke-test a config without selecting any jobs:
 uv run --project blueprint --frozen nvidia-attribution-blueprint --config ./attribution-blueprint.toml
 ```
 
-This builds the configured connectors and exits with zero verdicts. It does not scan the entire cluster.
+With `slurm`, `kueue`, or `kai`, and no `ids` or `start_time` set in the TOML or `NVAB_` environment variables, the command builds the configured connectors and exits with zero verdicts. It does not scan the cluster, call the attribution service, or write results.
+
+`static` and `kafka` take no runtime selectors, so with them the command is a normal run: it attributes every execution context the adapter returns and writes the verdicts to the configured outputs. `kafka` commits the consumed offsets before attribution.
 
 ## Web UI Flags
 
@@ -1481,3 +1495,20 @@ To run the binary directly once the front-end is built:
 ```bash
 uv run --project blueprint --extra web nvidia-attribution-blueprint-web --db ./attributions.db
 ```
+
+The front-end build needs pnpm (or `corepack pnpm`) and Node.js 20.19 or later
+within version 20, 22.13 or later within version 22, or 24 or later. The build
+writes the bundle to `blueprint/src/attribution_blueprint/webui/static/`, and
+Git does not track that directory. To build only the bundle, run these commands
+on a host that has Node.js and pnpm:
+
+```bash
+pnpm --dir blueprint/src/attribution_blueprint/webui/frontend install --frozen-lockfile
+pnpm --dir blueprint/src/attribution_blueprint/webui/frontend build
+```
+
+On a host without Node.js, copy the built `static/` directory to the same path.
+Build the assets from the same Git revision as the server, and build and copy
+them again each time you update the checkout.
+Then start the server with `blueprint/scripts/webui.sh --no-build`, or run the
+binary directly with the `uv run` command above.

@@ -35,6 +35,10 @@ exclude = [
     "not a git repository",
     "Whiten Error",
     "tensorflow/stream_executor/platform/default/dso_loader.cc",
+    # PyTorch's torch.utils.cpp_extension warns with this text when it is imported on a host with no
+    # CUDA runtime, such as a CPU-only node that runs a job's coordinator. The process keeps running.
+    # The bare phrase stays in the include terms for other sources of the message.
+    "No CUDA runtime is found, using CUDA_HOME=",
     "Installing collected packages",
     "Error parsing requirements for",
     "retry: 0 /",
@@ -71,6 +75,11 @@ exclude = [
     "Failed to import DrafterBench",
     "DrafterBench evaluation will not be available",
     "nemo_skills.inference.generate",
+]
+# Megatron-Core logs its straggler report through the "megatron.core.utils" logger. In Python's default
+# log format, the two report lines contain "INFO:megatron.core.utils:", which "INFO:megatron" excludes.
+keep = [
+    "Etpt(TF):",
 ]
 include = [
     "CANCELLED AT",

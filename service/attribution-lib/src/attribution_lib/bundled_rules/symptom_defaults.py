@@ -1401,6 +1401,10 @@ outcome_symptom(
     doc="ce-deadlock-detected",
 )
 
+# The job-level rename leaves the extractor's original name on node evidence.
+# Keep it recognizable when the final DAG pass translates that evidence.
+known_symptom("pushrecv")
+
 outcome_symptom(
     "UserBuffer timeout",
     outcome="Fail MultiCategory",
@@ -2650,6 +2654,16 @@ cascade_symptom(
     "XID-63-INFOROM_DRAM_RETIREMENT_EVENT",
     family=_xid_member(63, mnemonic="INFOROM_DRAM_RETIREMENT_EVENT"),
     cascade_discards=("XID-63-INFOROM_DRAM_RETIREMENT_EVENT",),
+)
+
+# A pending row remap (XID 63) is informational: the next GPU reset applies it.
+# The NVRx check and the unhealthy-node exception it raises do not show a failure.
+cascade_symptom(
+    "NVRx node health check failed: hw_drv_gpu_ecc_remapped_rows",
+    cascade_discards=(
+        "NVRx node health check failed: hw_drv_gpu_ecc_remapped_rows",
+        "NVRx unhealthy node",
+    ),
 )
 
 cascade_symptom(
