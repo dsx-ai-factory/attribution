@@ -3,6 +3,8 @@
 
 {{- /* A release upgraded with --reuse-values from a chart without metrics has no .Values.metrics. */}}
 {{- $metrics := .Values.metrics | default dict }}
+{{- /* The port's only default: here, not in values.yaml, because such an upgrade ignores this chart's values.yaml. */}}
+{{- $metricsPort := $metrics.port | default 9464 }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -87,14 +89,14 @@ spec:
 {{- if $metrics.enabled }}
           env:
             - name: ATTRIBUTION_METRICS_ADDR
-              value: "0.0.0.0:{{ $metrics.port }}"
+              value: "0.0.0.0:{{ $metricsPort }}"
 {{- end }}
           ports:
             - name: health
               containerPort: 8080
 {{- if $metrics.enabled }}
             - name: metrics
-              containerPort: {{ $metrics.port }}
+              containerPort: {{ $metricsPort }}
 {{- end }}
           readinessProbe:
             httpGet:

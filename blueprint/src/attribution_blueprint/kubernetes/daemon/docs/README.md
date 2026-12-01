@@ -180,8 +180,9 @@ coverage. Each history item exposes snapshots under the `snapshots` key.
 
 ### Metrics
 
-Set `metrics.enabled=true` in the chart, or `ATTRIBUTION_METRICS_ADDR` when you
-run the daemon yourself, to serve a Prometheus scrape endpoint on port 9464.
+Set `metrics.enabled=true` in the chart to serve a Prometheus scrape endpoint on
+`metrics.port`, 9464 by default. When you run the daemon yourself, set
+`ATTRIBUTION_METRICS_ADDR` to the `host:port` to listen on.
 The image includes the `metrics` extra. Each
 gauge carries `cluster_id`, from `--cluster-id`, and `watch_namespace`, the
 namespace the daemon watches. They are not named `cluster` and `namespace`,

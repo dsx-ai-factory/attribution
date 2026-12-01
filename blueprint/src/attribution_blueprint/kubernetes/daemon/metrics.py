@@ -10,6 +10,7 @@ gauge out of that collection rather than reporting zero.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Iterable
 from typing import Protocol
 
@@ -81,7 +82,7 @@ class DaemonMetrics:
             count = self._store.count_unrecovered_coverage_gaps(
                 self._cluster_id, self._namespace, timeout_seconds=SCRAPE_TIMEOUT_SECONDS
             )
-        except Exception as error:  # a scrape callback must not raise; the gauge is left out instead
+        except sqlite3.Error as error:  # a busy or locked store leaves the gauge out of this scrape
             logger.warning(f"daemon gap metric unavailable: {type(error).__name__}: {error}")
             return []
         return [Observation(count, self._labels)]

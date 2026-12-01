@@ -551,6 +551,7 @@ def test_the_api_binds_to_the_host_it_is_given(tmp_path):
         assert server.server_address[0] == "127.0.0.1"
     finally:
         server.shutdown()
+        server.server_close()
 
 
 def _has_ipv6_loopback() -> bool:
@@ -573,3 +574,4 @@ def test_the_api_binds_to_an_ipv6_host(tmp_path):
             assert session.get(f"http://[::1]:{port}/livez", timeout=5).json() == {"status": "live"}
     finally:
         server.shutdown()
+        server.server_close()

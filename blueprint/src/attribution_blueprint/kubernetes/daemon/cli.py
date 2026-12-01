@@ -32,7 +32,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--watch-timeout-seconds", type=int, default=60)
     parser.add_argument("--health-port", type=int, default=8080)
-    # The API's address: the pod IP by default, for the kubelet's probes; 127.0.0.1 keeps the API off the network.
+    # The API's address. The default, 0.0.0.0, is every IPv4 interface, including the pod IP the kubelet's probes use;
+    # 127.0.0.1 keeps the API off the network.
     # The metrics listener follows ATTRIBUTION_METRICS_ADDR, so keeping it private needs a loopback address there too.
     parser.add_argument("--health-host", default="0.0.0.0")
     parser.add_argument("--kubeconfig")
