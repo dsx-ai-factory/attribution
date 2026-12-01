@@ -522,9 +522,43 @@ def test_a_success_with_an_empty_result_is_complete(mocker):
 def test_a_status_error_survives_pickling():
     import pickle
 
-    error = pickle.loads(pickle.dumps(PromQLStatusError("b", "returned status='error'")))
-    assert (error.name, error.reason, str(error)) == (
+    error = pickle.loads(pickle.dumps(PromQLStatusError("b", "returned status='error'", "query timed out")))
+    assert (error.name, error.reason, error.detail, str(error)) == (
         "b",
         "returned status='error'",
+        "query timed out",
         "promql query 'b' returned status='error'",
     )
+
+
+def test_a_status_error_keeps_its_type_in_the_reason_and_its_text_in_the_log(mocker):
+    from loguru import logger
+
+    good = mocker.Mock(raise_for_status=mocker.Mock())
+    good.json.return_value = {
+        "status": "success",
+        "data": {"resultType": "matrix", "result": [{"metric": {"net_host_name": "n1"}, "values": [[1, "2"]]}]},
+    }
+    bad = mocker.Mock(raise_for_status=mocker.Mock())
+    bad.json.return_value = {
+        "status": "error",
+        "errorType": "execution",
+        "error": "query processing would load too many samples",
+    }
+    mocker.patch("requests.Session.post", side_effect=[good, bad])
+    conn = PromQLMetricsConnector(
+        endpoint="https://prom.example",
+        auth=TokenAuth("tok"),
+        cluster="c",
+        source=Source.NODE_METRICS,
+        templates={Source.NODE_METRICS: {"a": "{name}", "b": "{name}"}},
+    )
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
+    try:
+        with pytest.raises(PartialCollectionError) as error:
+            conn.collect(_ctx(nodes=("n1",)))
+    finally:
+        logger.remove(sink)
+    assert str(error.value) == "query 'b': returned status='error' (errorType='execution')"
+    assert sum("would load too many samples" in line for line in logged) == 1

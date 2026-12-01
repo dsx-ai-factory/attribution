@@ -974,7 +974,7 @@ class KueueExecutionContextAdapter:
                     # The API's NotFound for this Workload means it was deleted, so its retained history is the
                     # complete answer; any other failure, including a 404 for a path the server no longer serves, is not.
                     if not error.object_missing:
-                        logger.warning(f"live Workload lookup failed for {ns}/{name}; using retained history")
+                        logger.warning(f"live Workload lookup failed for {ns}/{name}: {error}; using retained history")
                         self.discovery_incomplete = True
                     continue
                 if error.status == 404:
@@ -1096,10 +1096,10 @@ class KueueExecutionContextAdapter:
                 namespace=self.namespace or None,
                 api_version=self.workload_api_version,
             )
-        except KubernetesClientError:
+        except KubernetesClientError as error:
             if not histories:
                 raise
-            logger.warning("live Workload list failed; using retained history")
+            logger.warning(f"live Workload list failed: {error}; using retained history")
             self.discovery_incomplete = True
             listing = []
         # parse only the timestamps each workload object

@@ -2616,19 +2616,27 @@ def test_scheduled_non_job_owner_podgroup_emits_live_context(mocker):
 
 
 @pytest.mark.parametrize("by_ids", [False, True])
-def test_falling_back_to_retained_history_marks_discovery_incomplete(mocker, by_ids):
+def test_falling_back_to_retained_history_marks_discovery_incomplete_and_logs_the_cause(mocker, by_ids):
+    from loguru import logger
+
     fake = _wire_kubectl(mocker, podgroups=[], pods=[])
     fake.failures["PodGroup"] = KubernetesClientError("connection timed out")
     history_reader = mocker.Mock()
     history_reader.find_histories.return_value = [{"snapshots": [], "coverage": {}}]
     adapter = KaiExecutionContextAdapter(namespace="team-alpha", history_reader=history_reader)
 
-    if by_ids:
-        adapter.discover_by_ids(["team-alpha/pg-a"])
-    else:
-        adapter.discover_by_time_range(START, END)
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
+    try:
+        if by_ids:
+            adapter.discover_by_ids(["team-alpha/pg-a"])
+        else:
+            adapter.discover_by_time_range(START, END)
+    finally:
+        logger.remove(sink)
 
     assert adapter.discovery_incomplete is True
+    assert any("connection timed out; using retained history" in line for line in logged)
 
 
 def test_a_complete_discovery_clears_the_incomplete_flag(mocker):

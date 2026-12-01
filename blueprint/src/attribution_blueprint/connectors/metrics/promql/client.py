@@ -33,14 +33,16 @@ class PromQLStatusError(RuntimeError):
     ``reason`` says how, without the query name: a status other than ``success``, or a success without a result list.
     """
 
-    def __init__(self, name: str, reason: str) -> None:
+    def __init__(self, name: str, reason: str, detail: str = "") -> None:
         super().__init__(f"promql query {name!r} {reason}")
         self.name = name
         self.reason = reason
+        # The server's own error text, for the log; it stays out of the reason and the message.
+        self.detail = detail
 
-    def __reduce__(self) -> tuple[type, tuple[str, str]]:
-        """Pickle with both constructor arguments, so the error survives a process boundary."""
-        return (type(self), (self.name, self.reason))
+    def __reduce__(self) -> tuple[type, tuple[str, str, str]]:
+        """Pickle with every constructor argument, so the error survives a process boundary."""
+        return (type(self), (self.name, self.reason, self.detail))
 
 
 class PrometheusClient:
@@ -116,12 +118,13 @@ class PrometheusClient:
         if not isinstance(payload, dict):
             payload = {"status": None, "error": "response is not a JSON object"}
         if payload.get("status") != "success":
+            detail = str(payload.get("error") or payload.get("errorType") or "<no detail>")
             if raise_on_status:
-                raise PromQLStatusError(name, f"returned status={payload.get('status')!r}")
-            logger.warning(
-                f"promql query {name!r} returned status={payload.get('status')!r}: "
-                f"{payload.get('error') or payload.get('errorType') or '<no detail>'}"
-            )
+                # The reason keeps the errorType; the caller logs the server's error text from detail.
+                error_type = payload.get("errorType")
+                kind = f" (errorType={error_type!r})" if isinstance(error_type, str) and error_type else ""
+                raise PromQLStatusError(name, f"returned status={payload.get('status')!r}{kind}", detail)
+            logger.warning(f"promql query {name!r} returned status={payload.get('status')!r}: {detail}")
             return []
         data = payload.get("data")
         result = data.get("result") if isinstance(data, dict) else None

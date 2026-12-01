@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from datetime import UTC, datetime, timedelta
+
 from loguru import logger
 from requests import RequestException
 
@@ -9,7 +11,7 @@ from attribution_blueprint.connectors.auth import Auth
 from attribution_blueprint.connectors.logs import DEFAULT_TIME_INTERVAL, log_observation
 from attribution_blueprint.connectors.logs.envelope import extract_body_and_node as _extract_body_and_node
 from attribution_blueprint.connectors.logs.loki.templates import TEMPLATES
-from attribution_blueprint.exceptions import PartialCollectionError, TruncatedCollectionError
+from attribution_blueprint.exceptions import PartialCollectionError
 from attribution_blueprint.telemetry import MeteredSession, QueryTruncation, record_paginated_query
 from attribution_blueprint.types import (
     ExecutionContext,
@@ -32,6 +34,11 @@ QUERY_PATH = "/loki/api/v1/query_range"
 _RE2_METAS = frozenset(r".\+*?()[]{}|^$")
 
 
+def _datetime_ns(value: datetime) -> int:
+    """Nanoseconds since the epoch, exactly; a float timestamp is off by up to tens of nanoseconds."""
+    return ((value - _EPOCH) // timedelta(microseconds=1)) * 1000
+
+
 def _re2_escape(s: str) -> str:
     return "".join("\\" + c if c in _RE2_METAS else c for c in s)
 
@@ -39,11 +46,13 @@ def _re2_escape(s: str) -> str:
 # Hard cap on paginated requests per template so a pathologically chatty query
 # can't run forever; at DEFAULT_LIMIT=5000 this is up to 100k entries.
 MAX_PAGES = 20
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # Why a collection is truncated, for each way a query can leave entries unread.
 _TRUNCATION_REASONS = {
     QueryTruncation.PAGE_LIMIT: "a query reached MAX_PAGES={max_pages}",
     QueryTruncation.WINDOW_START: "a full page reached the window start, so entries there may be unread",
     QueryTruncation.REQUEST_ERROR: "a later page request failed, so older entries are unread",
+    QueryTruncation.TIMESTAMP_TIE: "a full page shares one timestamp, so entries at that timestamp may be unread",
 }
 
 
@@ -111,8 +120,10 @@ class LokiConnector:
         if self._source == Source.HEALTH_CHECK:
             # A health check reports after the job ends; query its whole window.
             end = DEFAULT_TIME_INTERVAL[Source.HEALTH_CHECK](context)["end"]
-        start_ns = int(start.timestamp() * 1e9)
-        end_ns = int(end.timestamp() * 1e9)
+        # Exact nanoseconds; Loki's end is exclusive, so end_time plus 1 ns keeps an entry at end_time, as
+        # VictoriaLogs does.
+        start_ns = _datetime_ns(start)
+        end_ns = _datetime_ns(end) + 1
         nodes = context.get("nodes") or []
 
         all_streams: list[dict] = []
@@ -152,14 +163,10 @@ class LokiConnector:
             if all_streams
             else []
         )
-        # A query that may have left entries unread makes the collection truncated, whatever else went wrong.
-        if truncations:
-            reasons = [
-                _TRUNCATION_REASONS[truncation].format(max_pages=MAX_PAGES) for truncation in sorted(truncations)
-            ]
-            raise TruncatedCollectionError("; ".join([*reasons, *issues]), observations)
-        if issues:
-            raise PartialCollectionError("; ".join(issues), observations)
+        # Entries a query may have left unread come first in the reason, then the queries that failed.
+        reasons = [_TRUNCATION_REASONS[truncation].format(max_pages=MAX_PAGES) for truncation in sorted(truncations)]
+        if reasons or issues:
+            raise PartialCollectionError("; ".join([*reasons, *issues]), observations)
         return observations
 
     def _entries(self, streams: list[dict]) -> list[TimeseriesEntry]:
@@ -217,15 +224,16 @@ class LokiConnector:
 
         Loki returns entries newest-first and caps at `limit` per response, so a
         single call silently drops the tail for high-volume windows. We re-issue
-        with `end` set to the oldest returned timestamp minus 1ns, until a page
+        with `end` set to the oldest returned timestamp plus 1ns (Loki's end is
+        exclusive, so that timestamp is read again), until a page
         comes back under the cap or we hit MAX_PAGES.
 
         POST keeps the LogQL out of the URL (Loki's GET path caps at ~8 KiB and
         a long `host_name=~"n1|n2|..."` regex for multi-node attempts blows past it).
 
         Returns the streams, and each reason the walk may have left entries unread: MAX_PAGES stopped it, a
-        full page reached the window start, where entries with the oldest timestamp can be cut, or a request
-        after the first page failed.
+        full page reached the window start, where entries with the oldest timestamp can be cut, a full page shared
+        one timestamp, or a request after the first page failed.
 
         Raises:
             RequestException: The first page failed, leaving no entries from this query.
@@ -255,7 +263,15 @@ class LokiConnector:
             if oldest_ns <= start_ns:
                 truncations.add(QueryTruncation.WINDOW_START)
                 break
-            cur_end = oldest_ns - 1
+            # Loki's end is exclusive, so ending at the oldest timestamp plus 1 ns reads that timestamp again and
+            # the entries a full page cut there are not skipped; the repeated ones are merged in _merge_streams.
+            next_end = oldest_ns + 1
+            if next_end >= cur_end:
+                # The whole page shares one timestamp: reading it again would return the same page.
+                logger.warning(f"loki: possible truncation at ts={oldest_ns} for query={query[:80]!r}")
+                truncations.add(QueryTruncation.TIMESTAMP_TIE)
+                next_end = oldest_ns
+            cur_end = next_end
         else:
             logger.warning(
                 f"loki: hit MAX_PAGES={MAX_PAGES} for query={query[:80]!r}; "

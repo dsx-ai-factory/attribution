@@ -181,7 +181,8 @@ class PromQLMetricsConnector:
                 samples.extend(self._query_range(name, query, start_s, end_s, cluster))
             except (RequestException, PromQLStatusError) as e:
                 reason = request_failure_reason(e) if isinstance(e, RequestException) else e.reason
-                logger.warning(f"promql query {name!r} failed: {reason}")
+                detail = f": {e.detail}" if isinstance(e, PromQLStatusError) and e.detail else ""
+                logger.warning(f"promql query {name!r} failed: {reason}{detail}")
                 issues.append(f"query {name!r}: {reason}")
                 first_error = first_error or e
                 continue

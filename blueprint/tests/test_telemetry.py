@@ -880,7 +880,7 @@ def test_loki_query_records_truncation(reader, mocker, monkeypatch, offsets, exp
 
     from attribution_blueprint.connectors.auth import TokenAuth
     from attribution_blueprint.connectors.logs.loki import LokiConnector, connector
-    from attribution_blueprint.exceptions import TruncatedCollectionError
+    from attribution_blueprint.exceptions import PartialCollectionError
     from attribution_blueprint.types import Source
 
     monkeypatch.setattr(connector, "MAX_PAGES", 2)
@@ -906,7 +906,7 @@ def test_loki_query_records_truncation(reader, mocker, monkeypatch, offsets, exp
     }
 
     def collect():
-        with suppress(TruncatedCollectionError):
+        with suppress(PartialCollectionError):
             source.collect(context)
 
     assert query_delta(reader, "loki", collect) == expected

@@ -1350,7 +1350,7 @@ class KaiExecutionContextAdapter:
                     # The API's NotFound for this PodGroup means it was deleted, so its retained history is the
                     # complete answer; any other failure, including a 404 for a path the server no longer serves, is not.
                     if not error.object_missing:
-                        logger.warning(f"live PodGroup lookup failed for {ns}/{name}; using retained history")
+                        logger.warning(f"live PodGroup lookup failed for {ns}/{name}: {error}; using retained history")
                         self.discovery_incomplete = True
                     continue
                 if error.status == _HTTP_NOT_FOUND:
@@ -1535,10 +1535,10 @@ class KaiExecutionContextAdapter:
                 namespace=self.namespace,
                 group=_PODGROUP_GROUP,
             )
-        except KubernetesClientError:
+        except KubernetesClientError as error:
             if not histories:
                 raise
-            logger.warning("live PodGroup list failed; using retained history")
+            logger.warning(f"live PodGroup list failed: {error}; using retained history")
             self.discovery_incomplete = True
             listing = []
         contexts = self._finalize(

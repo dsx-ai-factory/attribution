@@ -57,7 +57,8 @@ are ignored. When no valid entries remain, partial collection carries no observa
 
 This change affects callers upgrading from versions where Loki and PromQL
 returned observations as complete when a query failed or a Loki query stopped at
-its page limit.
+its page limit, and where Loki paging skipped the remaining entries at the
+oldest timestamp of a full page.
 
 ### Direct connector callers
 
@@ -68,15 +69,22 @@ the queries that returned. Only request failures count: a transport, HTTP or
 JSON error (`RequestException`), and for PromQL an API status other than
 `success` (`PromQLStatusError`). Any other exception propagates.
 
-`LokiConnector.collect()` raises `TruncatedCollectionError`, a subclass of
-`PartialCollectionError`, when a query may have left entries unread:
+`LokiConnector.collect()` also raises `PartialCollectionError`, with the
+reason in its message, when a query may have left entries unread:
 
 - it reached the page limit;
 - a full page reached the start of its window, even below the page limit,
   because entries with the oldest timestamp can be cut there;
+- a full page shared one timestamp, so more entries at that timestamp may
+  exist;
 - a request after the first page failed. The pages already read are kept.
 
-Handle both errors as the VictoriaLogs section above shows.
+Loki's `end` is exclusive, so Loki paging now works as VictoriaLogs paging
+does. The first request ends at the window end plus 1 ns, so an entry at
+exactly the window end is read. Each next page ends at the oldest timestamp
+read plus 1 ns, so entries that share that timestamp are read again instead of
+skipped, and the repeated ones are merged. After a tie, the next page ends at
+the tied timestamp. Handle the error as the VictoriaLogs section above shows.
 
 If every attempted query fails, the first error propagates. For a transport,
 HTTP or JSON error that is as before. A PromQL API status other than
