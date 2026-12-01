@@ -5,9 +5,13 @@ import json
 from datetime import datetime, timezone
 
 import pytest
+import requests
+from pytest_mock import MockerFixture
 
 from attribution_blueprint.connectors.auth import MTLSAuth, TokenAuth
+from attribution_blueprint.connectors.logs import HEALTH_CHECK_GRACE
 from attribution_blueprint.connectors.logs.loki import LokiConnector
+from attribution_blueprint.exceptions import PartialCollectionError
 from attribution_blueprint.types import Source
 
 
@@ -43,8 +47,43 @@ def test_renders_query_and_passes_time_window_in_ns(mocker):
     assert args[0] == "https://loki.example/loki/api/v1/query_range"
     assert kwargs["data"]["query"] == '{service_name="cluster-x"}'
     assert kwargs["data"]["start"] == int(ctx["start_time"].timestamp() * 1e9)
-    assert kwargs["data"]["end"] == int(ctx["end_time"].timestamp() * 1e9)
+    assert kwargs["data"]["end"] == int(ctx["end_time"].timestamp() * 1e9) + 1  # end is exclusive in Loki
     assert kwargs["data"]["limit"] == 5000
+
+
+def test_health_check_query_reaches_past_the_job_end(mocker):
+    """Health checks report after the job ends; the query range must include that grace."""
+    post = _mock_response(mocker, [])
+    conn = LokiConnector(
+        endpoint="https://loki.example/",
+        auth=TokenAuth("tok"),
+        source=Source.HEALTH_CHECK,
+        query_kwargs={"service_name": "cluster-x"},
+        templates={Source.HEALTH_CHECK: ['{{service_name="{service_name}"}}']},
+    )
+    ctx = _ctx()
+    ctx["nodes"] = []
+    conn.collect(ctx)
+    _, kwargs = post.call_args
+    assert kwargs["data"]["start"] == int(ctx["start_time"].timestamp() * 1e9)
+    assert kwargs["data"]["end"] == int((ctx["end_time"] + HEALTH_CHECK_GRACE).timestamp() * 1e9) + 1
+
+
+def test_processing_id_preserves_provider_job_query(mocker: MockerFixture) -> None:
+    """Different processing items query the original provider run."""
+    post = _mock_response(mocker, [])
+    conn = LokiConnector(
+        endpoint="https://loki.example",
+        source=Source.APPLOG,
+        auth=TokenAuth("tok"),
+        query_kwargs={},
+        templates={Source.APPLOG: ['{{job="{job_id}"}}']},
+    )
+    contexts = [{**_ctx(), "id": f"processing-{i}", "run_id": "provider-run"} for i in range(2)]
+
+    assert [conn.collect(context) for context in contexts] == [[], []]
+    assert post.call_count == 2
+    assert all('job="provider-run"' in call.kwargs["data"]["query"] for call in post.call_args_list)
 
 
 def test_returns_empty_when_no_streams(mocker):
@@ -271,14 +310,14 @@ def test_paginates_when_response_at_limit(mocker):
     )
     obs = conn.collect(_ctx())
     assert post.call_count == 2
-    # Second call's `end` is oldest_returned_ns - 1 from page 1.
-    assert post.call_args_list[1].kwargs["data"]["end"] == ts[-1] - 1
+    # Loki's end is exclusive: the second call ends at the oldest returned timestamp plus 1 ns, reading it again.
+    assert post.call_args_list[1].kwargs["data"]["end"] == ts[-1] + 1
     decoded = json.loads(obs[0]["body"])
     assert [e["body"] for e in decoded] == ["e0", "e1", "e2", "last"]
 
 
-def test_pagination_stops_when_window_collapses(mocker):
-    # Saturated page whose oldest entry equals start_ns: nothing left to fetch.
+def test_pagination_stops_at_the_window_start_and_reports_truncation(mocker):
+    # Saturated page whose oldest entry equals start_ns: nothing older to fetch, but entries at start_ns may be cut.
     n = 2
     start_ns = int(_ctx()["start_time"].timestamp() * 1e9)
     page = [{"stream": {"host_name": "n1"}, "values": [[str(start_ns + 1), "a"], [str(start_ns), "b"]]}]
@@ -294,8 +333,10 @@ def test_pagination_stops_when_window_collapses(mocker):
         templates={Source.SYSLOG: ['{{service_name="{service_name}"}}']},
         limit=n,
     )
-    conn.collect(_ctx())
+    with pytest.raises(PartialCollectionError, match="window start") as error:
+        conn.collect(_ctx())
     assert post.call_count == 1  # didn't try to page below start_ns
+    assert len(error.value.observations) == 1
 
 
 def test_substitutes_job_id_into_template(mocker):
@@ -375,8 +416,10 @@ def test_node_names_are_regex_escaped(mocker):
 
 def test_streams_merged_and_values_deduped(mocker):
     """Two pages with overlapping (stream, ts) pairs should not double-count."""
-    page1 = [{"stream": {"host_name": "n1", "app": "x"}, "values": [["3", "c"], ["2", "b"], ["1", "a"]]}]
-    page2 = [{"stream": {"host_name": "n1", "app": "x"}, "values": [["2", "b"], ["1", "a"]]}]
+    start_ns = int(_ctx()["start_time"].timestamp() * 1e9)
+    ts1, ts2, ts3 = (str(start_ns + offset) for offset in (1, 2, 3))
+    page1 = [{"stream": {"host_name": "n1", "app": "x"}, "values": [[ts3, "c"], [ts2, "b"], [ts1, "a"]]}]
+    page2 = [{"stream": {"host_name": "n1", "app": "x"}, "values": [[ts2, "b"], [ts1, "a"]]}]
     fake1 = mocker.Mock()
     fake1.json.return_value = {"data": {"result": page1}}
     fake1.raise_for_status = mocker.Mock()
@@ -396,7 +439,7 @@ def test_streams_merged_and_values_deduped(mocker):
     obs = conn.collect(_ctx())
     body = json.loads(obs[0]["body"])
     # Only the three unique (timestamp, body) pairs survive.
-    assert sorted((e["ts"], e["body"]) for e in body) == [(1, "a"), (2, "b"), (3, "c")]
+    assert sorted((e["ts"], e["body"]) for e in body) == [(int(ts1), "a"), (int(ts2), "b"), (int(ts3), "c")]
 
 
 def test_string_template_accepted_for_pdf_compat():
@@ -428,3 +471,123 @@ def test_custom_node_label_filters_and_decodes(mocker):
     obs = conn.collect(_ctx())
     body = json.loads(obs[0]["body"])
     assert body[0]["resources"] == [{"kind": "node", "hostname": "n1"}]
+
+
+def _loki(mocker: MockerFixture, responses, templates) -> LokiConnector:
+    mocker.patch("requests.Session.post", side_effect=responses)
+    return LokiConnector(
+        endpoint="https://loki.example/",
+        auth=TokenAuth("tok"),
+        source=Source.SYSLOG,
+        query_kwargs={},
+        templates={Source.SYSLOG: templates},
+    )
+
+
+def _page(mocker: MockerFixture, values):
+    page = mocker.Mock(raise_for_status=mocker.Mock())
+    page.json.return_value = {"data": {"result": [{"stream": {"host_name": "node001"}, "values": values}]}}
+    return page
+
+
+def test_one_failed_query_makes_the_collection_partial_and_keeps_the_rest(mocker):
+    good = _page(mocker, [["1777636800000000000", "line"]])
+    conn = _loki(mocker, [good, requests.ConnectionError("refused")], ['{{job="a"}}', '{{job="b"}}'])
+    with pytest.raises(PartialCollectionError, match="query 1: request failed: ConnectionError") as error:
+        conn.collect(_ctx())
+    assert str(error.value) == "query 1: request failed: ConnectionError"
+    assert len(error.value.observations) == 1
+
+
+def test_every_query_failing_fails_the_collection(mocker):
+    conn = _loki(mocker, [requests.Timeout("slow"), requests.Timeout("slow")], ['{{job="a"}}', '{{job="b"}}'])
+    with pytest.raises(requests.Timeout):
+        conn.collect(_ctx())
+
+
+def test_a_query_stopped_at_the_page_limit_is_truncated(mocker, monkeypatch):
+    from attribution_blueprint.connectors.logs.loki import connector
+
+    monkeypatch.setattr(connector, "MAX_PAGES", 1)
+    full = _page(mocker, [["1777637000000000000", "a"], ["1777636900000000000", "b"]])
+    conn = _loki(mocker, [full], ['{{job="a"}}'])
+    conn._limit = 2
+    with pytest.raises(PartialCollectionError) as error:
+        conn.collect(_ctx())
+    assert len(error.value.observations) == 1
+
+
+def test_a_page_limit_keeps_the_collection_truncated_when_another_query_fails(mocker, monkeypatch):
+    from attribution_blueprint.connectors.logs.loki import connector
+
+    monkeypatch.setattr(connector, "MAX_PAGES", 1)
+    full = _page(mocker, [["1777637000000000000", "a"], ["1777636900000000000", "b"]])
+    conn = _loki(mocker, [full, requests.ConnectionError("refused")], ['{{job="a"}}', '{{job="b"}}'])
+    conn._limit = 2
+    with pytest.raises(PartialCollectionError) as error:
+        conn.collect(_ctx())
+    assert str(error.value) == "a query reached MAX_PAGES=1; query 1: request failed: ConnectionError"
+    assert len(error.value.observations) == 1
+
+
+def test_a_later_page_that_fails_keeps_the_pages_already_read(mocker):
+    full = _page(mocker, [["1777637000000000000", "a"], ["1777636900000000000", "b"]])
+    conn = _loki(mocker, [full, requests.ConnectionError("refused")], ['{{job="a"}}'])
+    conn._limit = 2
+    with pytest.raises(PartialCollectionError, match="a later page request failed") as error:
+        conn.collect(_ctx())
+    assert len(error.value.observations) == 1
+
+
+def test_a_template_missing_its_argument_makes_the_collection_partial(mocker):
+    good = _page(mocker, [["1777636800000000000", "line"]])
+    conn = _loki(mocker, [good], ['{{job="a"}}', '{{job="{missing}"}}'])
+    with pytest.raises(PartialCollectionError, match="query 1 is missing 'missing'") as error:
+        conn.collect(_ctx())
+    assert len(error.value.observations) == 1
+
+
+def test_an_unexpected_error_is_not_turned_into_partial_collection(mocker):
+    good = _page(mocker, [["1777636800000000000", "line"]])
+    conn = _loki(mocker, [good, RuntimeError("bug")], ['{{job="a"}}', '{{job="b"}}'])
+    with pytest.raises(RuntimeError, match="bug"):
+        conn.collect(_ctx())
+
+
+def test_a_full_page_that_ends_mid_timestamp_reads_that_timestamp_again(mocker):
+    """Entries that share the oldest timestamp of a full page are not skipped, and the one read twice is merged."""
+    t = int(_ctx()["end_time"].timestamp() * 1e9) - 1_000
+    first = _page(mocker, [[str(t + 2), "a"], [str(t + 1), "b"], [str(t), "c1"]])
+    second = _page(mocker, [[str(t), "c1"], [str(t), "c2"], [str(t - 5), "d"]])
+    last = _page(mocker, [[str(t - 5), "d"]])  # Loki repeats the oldest entry, ending the walk below the limit
+    conn = _loki(mocker, [first, second, last], ['{{job="a"}}'])
+    conn._limit = 3
+    observations = conn.collect(_ctx())
+    post = requests.Session.post
+    assert [call.kwargs["data"]["end"] for call in post.call_args_list[1:]] == [t + 1, t - 4]
+    assert sorted(entry["body"] for entry in json.loads(observations[0]["body"])) == ["a", "b", "c1", "c2", "d"]
+
+
+def test_a_full_page_that_shares_one_timestamp_is_reported_as_a_tie(mocker):
+    t = int(_ctx()["end_time"].timestamp() * 1e9) - 1_000
+    first = _page(mocker, [[str(t + 5), "a"], [str(t), "b"]])
+    tie = _page(mocker, [[str(t), "b"], [str(t), "c"]])
+    last = _page(mocker, [])
+    conn = _loki(mocker, [first, tie, last], ['{{job="a"}}'])
+    conn._limit = 2
+    with pytest.raises(PartialCollectionError, match="a full page shares one timestamp") as error:
+        conn.collect(_ctx())
+    assert requests.Session.post.call_args_list[2].kwargs["data"]["end"] == t
+    assert len(error.value.observations) == 1
+
+
+def test_the_window_bounds_are_exact_nanoseconds_and_include_the_end(mocker):
+    """A float timestamp would be off by tens of ns at .999999 s; the end is exclusive in Loki, so it gets 1 ns."""
+    from datetime import datetime, timezone
+
+    start = datetime(2026, 5, 1, 12, 0, 0, 999_999, tzinfo=timezone.utc)
+    end = datetime(2026, 5, 1, 12, 30, 0, 999_999, tzinfo=timezone.utc)
+    conn = _loki(mocker, [_page(mocker, [])], ['{{job="a"}}'])
+    conn.collect({**_ctx(), "start_time": start, "end_time": end})
+    data = requests.Session.post.call_args.kwargs["data"]
+    assert (data["start"], data["end"]) == (1_777_636_800_999_999_000, 1_777_638_600_999_999_001)

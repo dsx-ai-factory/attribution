@@ -140,7 +140,7 @@ class _FakeKubernetesClient:
             raise AssertionError(f"_FakeKubernetesClient.get_one: unexpected kind {kind!r}")
         obj = self._by_name(items, name, namespace)
         if obj is None:
-            raise KubernetesClientError(f"{kind} {name!r} not found in {namespace!r}", status=404)
+            raise KubernetesClientError(f"{kind} {name!r} not found in {namespace!r}", status=404, object_missing=True)
         return obj
 
     def list(
@@ -1830,7 +1830,7 @@ def test_collect_pod_evidence_prefers_node_loss_over_alphabetically_smaller_exit
 
 def test_collect_pod_evidence_reports_node_failure_without_a_resolvable_node_name():
     """A verified Pod can report NodeLost with no resolvable `spec.nodeName`
-    (e.g. a retained observation that selected the failure reason but not
+    (e.g. a retained snapshot that selected the failure reason but not
     the node binding). `has_node_failure` must still be True even though
     there's no node name to add to `node_loss_nodes` or pick as
     `failed_node` — losing this signal would let a genuinely failed
@@ -2443,3 +2443,87 @@ class TestPlacementReader:
 
         with pytest.raises(RuntimeError, match="no KubernetesDaemon client"):
             eca._fetch_placement_records({"namespace": "ns", "workload_uid": "wl-uid"})
+
+
+@pytest.mark.parametrize("by_ids", [False, True])
+def test_falling_back_to_retained_history_marks_discovery_incomplete_and_logs_the_cause(mocker, by_ids):
+    from loguru import logger
+
+    _wire_failing_kind(mocker, failing_kinds={"workload", "workloads"}, error=KubernetesClientError("timed out"))
+    reader = mocker.Mock()
+    reader.find_histories.return_value = [{"snapshots": [], "coverage": {}}]
+    adapter = KueueExecutionContextAdapter(
+        namespace="team-alpha", placement_records_enabled=True, placement_reader=reader
+    )
+    start = datetime(2026, 5, 1, tzinfo=timezone.utc)
+    end = datetime(2026, 5, 2, tzinfo=timezone.utc)
+
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
+    try:
+        if by_ids:
+            adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+        else:
+            adapter.discover_by_time_range(start, end)
+    finally:
+        logger.remove(sink)
+
+    assert adapter.discovery_incomplete is True
+    assert any("timed out; using retained history" in line for line in logged)
+
+
+def test_a_complete_kueue_discovery_clears_the_incomplete_flag(mocker):
+    _wire_kubectl(mocker)
+    adapter = KueueExecutionContextAdapter()
+    adapter.discovery_incomplete = True
+
+    adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+
+    assert adapter.discovery_incomplete is False
+
+
+def test_deleted_workload_found_in_retained_history_is_a_complete_discovery(mocker):
+    _wire_failing_kind(
+        mocker,
+        failing_kinds={"workload"},
+        error=KubernetesClientError("workloads 'job-train-mnist-abc12' not found", status=404, object_missing=True),
+    )
+    reader = mocker.Mock()
+    reader.find_histories.return_value = [{"snapshots": [], "coverage": {}}]
+    adapter = KueueExecutionContextAdapter(
+        namespace="team-alpha", placement_records_enabled=True, placement_reader=reader
+    )
+
+    adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+
+    assert adapter.discovery_incomplete is False
+
+
+@pytest.mark.parametrize("status", [None, 404, 410, 500, 503])
+def test_failed_workload_lookup_with_retained_history_stays_incomplete(mocker, status):
+    _wire_failing_kind(
+        mocker,
+        failing_kinds={"workload"},
+        error=KubernetesClientError("workload lookup failed", status=status),
+    )
+    reader = mocker.Mock()
+    reader.find_histories.return_value = [{"snapshots": [], "coverage": {}}]
+    adapter = KueueExecutionContextAdapter(
+        namespace="team-alpha", placement_records_enabled=True, placement_reader=reader
+    )
+
+    adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+
+    assert adapter.discovery_incomplete is True
+
+
+def test_unknown_workload_without_retained_history_is_skipped(mocker):
+    _wire_kubectl(mocker)
+    reader = mocker.Mock()
+    reader.find_histories.return_value = []
+    adapter = KueueExecutionContextAdapter(
+        namespace="team-alpha", placement_records_enabled=True, placement_reader=reader
+    )
+
+    assert adapter.discover_by_ids(["team-alpha/no-such-workload"]) == []
+    assert adapter.discovery_incomplete is False

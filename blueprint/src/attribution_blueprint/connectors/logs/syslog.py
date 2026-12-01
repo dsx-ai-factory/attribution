@@ -10,15 +10,15 @@ which is how a stale record once passed the service-side time filter.
 """
 
 import re
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, tzinfo
 from typing import Optional
 from zoneinfo import ZoneInfo
 
 from loguru import logger
 
+from attribution_blueprint.connectors.logs import unix_ns
 from attribution_blueprint.types import ExecutionContext, TimeseriesEntry
 
-_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _RFC5424_HEADER = re.compile(r"^<\d+>\d+$")
 # RFC 3164 / journalctl default: "Sep 13 04:12:01" and space-padded "Sep  3 04:12:01".
 _RFC3164_TIME = re.compile(r"^\d{2}:\d{2}:\d{2}$")
@@ -40,21 +40,31 @@ _MONTH_ABBREVS = {
 }
 
 
-def syslog_entries_from_text(text: str, context: ExecutionContext, node: Optional[str] = None) -> list[TimeseriesEntry]:
+def syslog_entries_from_text(
+    text: str,
+    context: ExecutionContext,
+    node: Optional[str] = None,
+    window_end: Optional[datetime] = None,
+) -> list[TimeseriesEntry]:
     """One `entry_timeseries` entry per dated, non-empty syslog line.
 
     Args:
         text: Raw syslog text, one record per line.
-        context: Execution context. `end_time` supplies the year for yearless
-            lines; `timezone`, when set, is the zone of offsetless timestamps.
+        context: Execution context. `timezone`, when set, is the zone of
+            offsetless timestamps.
         node: Hostname the whole text belongs to, declared on every entry. When
             None the entry declares no resources and the service reads the
             hostname out of the line.
+        window_end: Latest time a line can carry; it supplies the year for
+            yearless lines. Defaults to `end_time`. A source read past the end
+            of the job, such as a health check that runs after it, must pass its
+            own window end, or its yearless lines are dated a year early.
 
     Raises:
         ZoneInfoNotFoundError: If `context["timezone"]` is not a known IANA key.
     """
-    window_end = context["end_time"]
+    if window_end is None:
+        window_end = context["end_time"]
     # Offsetless lines are host-local, and the window may be in another zone.
     line_tz = _line_timezone(context.get("timezone"), window_end)
     entries: list[TimeseriesEntry] = []
@@ -66,7 +76,7 @@ def syslog_entries_from_text(text: str, context: ExecutionContext, node: Optiona
         if line_time is None:
             dropped += 1
             continue
-        entry: TimeseriesEntry = {"body": line, "ts": _unix_ns(line_time)}
+        entry: TimeseriesEntry = {"body": line, "ts": unix_ns(line_time)}
         if node is not None and node != "":
             entry["resources"] = [{"kind": "node", "hostname": node}]
         entries.append(entry)
@@ -83,11 +93,6 @@ def _line_timezone(context_timezone: Optional[str], window_end: datetime) -> Opt
     if context_timezone is not None and context_timezone != "":
         return ZoneInfo(context_timezone)
     return window_end.tzinfo
-
-
-def _unix_ns(value: datetime) -> int:
-    # Integer arithmetic: `timestamp() * 1e9` loses the last few hundred nanoseconds.
-    return (value - _EPOCH) // timedelta(microseconds=1) * 1000
 
 
 def _line_datetime(line: str, window_end: datetime, line_tz: Optional[tzinfo]) -> Optional[datetime]:
