@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import argparse
+import os
 import signal
 
 from loguru import logger
 
+from attribution_blueprint import telemetry
+from attribution_blueprint.kubernetes.daemon.metrics import DaemonMetrics
 from attribution_blueprint.kubernetes.daemon.resolvers import KubernetesOwnershipResolver
 from attribution_blueprint.kubernetes.daemon.runtime import KubernetesDaemon
 from attribution_blueprint.kubernetes.daemon.server import serve_api
@@ -29,6 +32,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--watch-timeout-seconds", type=int, default=60)
     parser.add_argument("--health-port", type=int, default=8080)
+    # The API's address. The default, 0.0.0.0, is every IPv4 interface, including the pod IP the kubelet's probes use;
+    # 127.0.0.1 keeps the API off the network.
+    # The metrics listener follows ATTRIBUTION_METRICS_ADDR, so keeping it private needs a loopback address there too.
+    parser.add_argument("--health-host", default="0.0.0.0")
     parser.add_argument("--kubeconfig")
     parser.add_argument("--context")
     parser.add_argument("--watch-pods", action=argparse.BooleanOptionalAction, default=True)
@@ -66,6 +73,10 @@ def main() -> None:
     parser = _parser()
     args = parser.parse_args()
     _validate_watch_configuration(parser, args)
+    try:
+        telemetry.enable_prometheus_endpoint_from_env(os.environ)
+    except (ValueError, RuntimeError) as error:
+        parser.error(str(error))
     configuration = client.Configuration()
     if args.kubeconfig or args.context:
         config.load_kube_config(
@@ -172,12 +183,14 @@ def main() -> None:
         cluster_id=args.cluster_id,
         watch_sources=tuple(watch_sources),
     )
+    DaemonMetrics(daemon.health, placement_store, args.cluster_id, args.namespace).register()
     api_server = serve_api(
         daemon.health,
         placement_store,
         args.health_port,
         args.namespace,
         cluster_id=args.cluster_id,
+        host=args.health_host,
     )
 
     def stop(_signum, _frame):

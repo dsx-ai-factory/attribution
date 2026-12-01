@@ -109,3 +109,9 @@ def test_scheduler_integration_supplies_a_resource_watch(integration):
     )
 
     _validate_watch_configuration(parser, args)
+
+
+def test_the_api_listens_on_all_interfaces_unless_a_host_is_given():
+    assert _parser().parse_args(["--namespace", "team-a"]).health_host == "0.0.0.0"
+    args = _parser().parse_args(["--namespace", "team-a", "--health-host", "127.0.0.1"])
+    assert args.health_host == "127.0.0.1"

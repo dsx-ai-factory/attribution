@@ -255,11 +255,14 @@ uses `batch.kubernetes.io/controller-uid`. For a JobSet, the adapter uses
 
 To verify daemon recovery, query `kubernetes-daemon` with the exact Workload UID
 and name. Run `port-forward` in its own terminal (it stays in the foreground),
-then query it from another:
+with `KUBECONFIG_PATH`, `KUBE_CONTEXT`, and `NAMESPACE` set there too, then
+query it from another:
 
 ```bash
-kubectl -n "${NAMESPACE}" port-forward \
-  service/attribution-kubernetes-daemon 18080:8080
+kubectl --kubeconfig "${KUBECONFIG_PATH}" \
+  --context "${KUBE_CONTEXT}" \
+  --namespace "${NAMESPACE}" \
+  port-forward service/attribution-kubernetes-daemon 18080:8080
 ```
 
 ```bash
