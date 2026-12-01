@@ -32,18 +32,9 @@ def top_owner(metadata: dict) -> dict | None:
 
 def controller_owner(metadata: dict) -> dict | None:
     """Return the first complete Kubernetes controller owner reference."""
-    references = [
-        reference
-        for reference in metadata.get("ownerReferences") or []
-        if isinstance(reference, dict)
-    ]
+    references = [reference for reference in metadata.get("ownerReferences") or [] if isinstance(reference, dict)]
     for reference in references:
-        if (
-            reference.get("controller")
-            and reference.get("kind")
-            and reference.get("name")
-            and reference.get("uid")
-        ):
+        if reference.get("controller") and reference.get("kind") and reference.get("name") and reference.get("uid"):
             return reference
     return None
 

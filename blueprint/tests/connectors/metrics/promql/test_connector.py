@@ -670,7 +670,9 @@ def test_a_template_missing_its_argument_makes_the_collection_partial(mocker):
     assert len(error.value.observations) == 1
 
 
-def test_only_a_query_set_whose_every_template_is_skipped_is_a_configuration_error(mocker):
+@pytest.mark.parametrize("batch", [False, True])
+def test_only_a_query_set_whose_every_template_is_skipped_is_a_configuration_error(mocker, batch):
+    """A non-empty set of unrenderable templates fails before any request."""
     mocker.patch("requests.Session.post", side_effect=[])
     conn = PromQLMetricsConnector(
         endpoint="https://prom.example", cluster="c", templates={Source.NODE_METRICS: {"a": "{x}", "b": "{y}"}}
@@ -678,13 +680,17 @@ def test_only_a_query_set_whose_every_template_is_skipped_is_a_configuration_err
     with pytest.raises(
         MCAError, match="^no promql query template rendered: template 'a' is missing 'x'; template 'b' is missing 'y'$"
     ):
-        conn.collect(_ctx())
+        if batch is True:
+            conn.collect_batch([_ctx()])
+        else:
+            conn.collect(_ctx())
 
 
 def test_an_empty_query_set_runs_no_query_and_returns_no_observations(mocker):
     mocker.patch("requests.Session.post", side_effect=[])
     conn = PromQLMetricsConnector(endpoint="https://prom.example", cluster="c", templates={Source.NODE_METRICS: {}})
     assert conn.collect(_ctx()) == []
+    assert conn.collect_batch([_ctx()]) == {str(_ctx()["id"]): []}
 
 
 _NO_RESULT = "returned success without a result list"

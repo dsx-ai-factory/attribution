@@ -110,11 +110,7 @@ class KueueResourceResolver:
             "Workload",
             name=workload_name,
         )
-        matches = [
-            snapshot
-            for snapshot in named
-            if _snapshot_matches_owner(snapshot, owner)
-        ]
+        matches = [snapshot for snapshot in named if _snapshot_matches_owner(snapshot, owner)]
         if len(matches) == 1:
             return snapshot_identity(matches[0])
         if len(matches) > 1:
@@ -133,9 +129,7 @@ def _snapshot_matches_owner(
     owner: ResourceIdentity,
 ) -> bool:
     if any(
-        reference.controller
-        and reference.kind == owner.kind
-        and reference.uid == owner.uid
+        reference.controller and reference.kind == owner.kind and reference.uid == owner.uid
         for reference in snapshot.owner_references
     ):
         return True

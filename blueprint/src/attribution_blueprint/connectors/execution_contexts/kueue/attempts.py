@@ -87,8 +87,7 @@ def attempts_from_workload_history(
     )
     pod_events = _pod_events(snapshots)
     job_events = {
-        uid: timeline[-1]
-        for uid, timeline in _by_uid(item for item in snapshots if item.get("kind") == "Job").items()
+        uid: timeline[-1] for uid, timeline in _by_uid(item for item in snapshots if item.get("kind") == "Job").items()
     }
     workload_boundaries = _workload_boundaries(workloads)
     attempts = []
@@ -200,16 +199,8 @@ def attempts_from_live_resources(
     workload_name = workload_metadata.get("name")
     if not workload_name or not workload_metadata.get("uid"):
         return []
-    pods = [
-        pod
-        for pod in pods
-        if (pod.get("metadata") or {}).get("uid")
-    ]
-    jobs = [
-        job
-        for job in jobs
-        if (job.get("metadata") or {}).get("uid")
-    ]
+    pods = [pod for pod in pods if (pod.get("metadata") or {}).get("uid")]
+    jobs = [job for job in jobs if (job.get("metadata") or {}).get("uid")]
     owner = _controller_owner(workload.get("metadata") or {})
     if (
         owner is not None
@@ -503,13 +494,7 @@ def _terminal_events(
                     "kind": kind,
                     "uid": (snapshot.get("metadata") or {}).get("uid"),
                     "owner_uid": (
-                        owner["uid"]
-                        if (
-                            owner := _controller_owner(
-                                snapshot.get("metadata") or {}
-                            )
-                        )
-                        else None
+                        owner["uid"] if (owner := _controller_owner(snapshot.get("metadata") or {})) else None
                     ),
                     "type": condition_type,
                     "reason": condition.get("reason"),
@@ -550,11 +535,11 @@ def _terminal_for(
             and owner.get("kind") == "JobSet"
             and terminal["kind"] == "JobSet"
             and terminal["uid"] == owner.get("uid")
-                or owner is not None
-                and owner.get("kind") == "JobSet"
-                and terminal["kind"] == "Job"
-                and terminal["type"] == "Failed"
-                and terminal["owner_uid"] == owner.get("uid")
+            or owner is not None
+            and owner.get("kind") == "JobSet"
+            and terminal["kind"] == "Job"
+            and terminal["type"] == "Failed"
+            and terminal["owner_uid"] == owner.get("uid")
         )
         and _within(
             terminal["time"],
@@ -578,10 +563,7 @@ def _terminal_for(
     ]
     if owner is not None and owner.get("kind") == "JobSet":
         child_failures = [
-            terminal
-            for terminal in candidates
-            if terminal["kind"] == "Job"
-            and terminal["type"] == "Failed"
+            terminal for terminal in candidates if terminal["kind"] == "Job" and terminal["type"] == "Failed"
         ]
         if child_failures:
             return min(
