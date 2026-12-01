@@ -722,7 +722,9 @@ line   = "SC run started: {'train_steps': 0}"
 # details: on the error's first line from Ray 2.55 ("used" and "limit" from 2.59),
 # and through 2.54 on the line after "Task was killed ...", which names no node and
 # is not matched ("where the lease" from 2.50). The second matches the raylet's
-# periodic kill summary.
+# periodic kill summary, which is context only: it counts kills for every job on
+# the Ray cluster, Ray forwards it to every driver, and the killed task may have
+# been retried, so it never sets the verdict.
 [[extractor]]
 name     = "RayMemoryMonitorOomKill"
 match_re = 'Memory on the node \(IP: (?P<ip>\d+(?:\.\d+){3}), ID: [0-9a-fA-F]+\) (?:where the (?:task|lease) \(.*?\) was running )?was \d+(?:\.\d+)?GB (?:used )?/ \d+(?:\.\d+)?GB'
@@ -760,9 +762,9 @@ line        = "ray.exceptions.OutOfMemoryError: Task was killed due to the node 
 [[extractor]]
 name     = "RayletOomKillSummary"
 match_re = '\d+ Workers \(tasks / actors\) killed due to memory pressure \(OOM\), \d+ Workers crashed due to other reasons at node \(ID: [0-9a-fA-F]+, IP: (?P<ip>\d+(?:\.\d+){3})\b'
-emit     = { type = "bad_node", symptom = "OOM kill of user task", node_from_ip = "ip" }
+emit     = { type = "interesting_node", symptom = "OOM kill of user task", node_from_ip = "ip" }
 [[extractor.cases]]
-description = "Ray raylet OOM summary forwarded to the driver emits user task OOM kill"
-expect      = "bad"
+description = "Ray raylet OOM summary forwarded to the driver is context for a user task OOM kill"
+expect      = "interesting"
 line        = "\u001b[33m(raylet, ip=192.0.2.24)\u001b[0m [2026-03-13 10:15:42,123 E 4321 4321] (raylet) node_manager.cc:3388: 1 Workers (tasks / actors) killed due to memory pressure (OOM), 0 Workers crashed due to other reasons at node (ID: 5e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a5, IP: 192.0.2.24) over the last time period. To see more information about the Workers killed on this node, use `ray logs raylet.out -ip 192.0.2.24`"
 symptom     = "OOM kill of user task"
