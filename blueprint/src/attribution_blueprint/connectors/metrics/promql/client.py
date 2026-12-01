@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from loguru import logger
@@ -25,6 +27,24 @@ def promql_string(value: str) -> str:
     """Quote a string for use as a PromQL label-matcher value."""
     escaped = value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
     return f'"{escaped}"'
+
+
+class PromQLStatusError(RuntimeError):
+    """The API answered a query without a usable success response.
+
+    ``reason`` says how, without the query name: a status other than ``success``, or a success without a result list.
+    """
+
+    def __init__(self, name: str, *, reason: str, detail: str = "") -> None:
+        super().__init__(f"promql query {name!r} {reason}")
+        self.name = name
+        self.reason = reason
+        # The server's own error text, for the log; it stays out of the reason and the message.
+        self.detail = detail
+
+    def __reduce__(self) -> tuple[Callable[..., PromQLStatusError], tuple[str]]:
+        """Pickle with every constructor argument, passing the keyword-only ones by name."""
+        return (partial(type(self), reason=self.reason, detail=self.detail), (self.name,))
 
 
 class PrometheusClient:
@@ -76,14 +96,19 @@ class PrometheusClient:
         start: int,
         end: int,
         step: int,
+        raise_on_status: bool = False,
     ) -> list[dict[str, Any]]:
+        """Run a range query; with ``raise_on_status``, a response without usable success raises PromQLStatusError."""
         return self._post_result(
             name=name,
             path="/api/v1/query_range",
             data={"query": query, "start": start, "end": end, "step": step},
+            raise_on_status=raise_on_status,
         )
 
-    def _post_result(self, *, name: str, path: str, data: dict[str, Any]) -> list[dict[str, Any]]:
+    def _post_result(
+        self, *, name: str, path: str, data: dict[str, Any], raise_on_status: bool = False
+    ) -> list[dict[str, Any]]:
         response = self.session.post(
             f"{self.endpoint}{path}",
             data=data,
@@ -91,19 +116,28 @@ class PrometheusClient:
         )
         response.raise_for_status()
         payload = response.json() or {}
+        # A body that is not a PromQL envelope (a JSON object) has no success status either.
+        if not isinstance(payload, dict):
+            payload = {"status": None, "error": "response is not a JSON object"}
         if payload.get("status") != "success":
-            logger.warning(
-                f"promql query {name!r} returned status={payload.get('status')!r}: "
-                f"{payload.get('error') or payload.get('errorType') or '<no detail>'}"
-            )
+            detail = str(payload.get("error") or payload.get("errorType") or "<no detail>")
+            if raise_on_status:
+                # The reason keeps the errorType; the caller logs the server's error text from detail.
+                error_type = payload.get("errorType")
+                kind = f" (errorType={error_type!r})" if isinstance(error_type, str) and error_type else ""
+                raise PromQLStatusError(name, reason=f"returned status={payload.get('status')!r}{kind}", detail=detail)
+            logger.warning(f"promql query {name!r} returned status={payload.get('status')!r}: {detail}")
             return []
-        result = (payload.get("data") or {}).get("result")
-        if result is None:
-            return []
+        data = payload.get("data")
+        result = data.get("result") if isinstance(data, dict) else None
         if not isinstance(result, list):
-            logger.warning(f"promql query {name!r} returned a non-list result")
+            # A success without a result list is malformed: the query's evidence is missing, not empty.
+            if raise_on_status:
+                raise PromQLStatusError(name, reason="returned success without a result list")
+            if result is not None or not isinstance(data, dict):
+                logger.warning(f"promql query {name!r} returned a non-list result")
             return []
         # Scalar and string results are a single [timestamp, value] pair, not series.
-        if (payload.get("data") or {}).get("resultType") in ("vector", "matrix"):
+        if data.get("resultType") in ("vector", "matrix"):
             record_series("promql", path, len(result))
         return result

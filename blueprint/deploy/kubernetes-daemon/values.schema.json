@@ -34,6 +34,20 @@
         }
       }
     },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "not": {"const": 8080},
+          "description": "Must differ from 8080, the port of the daemon's health API."
+        },
+        "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
     "storage": {
       "type": "object",
       "required": ["sqlite"],
