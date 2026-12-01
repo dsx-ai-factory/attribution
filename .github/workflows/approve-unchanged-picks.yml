@@ -11,6 +11,7 @@ on:
       - synchronize
       - reopened
       - ready_for_review
+      - converted_to_draft
 
 # Serialized so a withdrawing run sees what an earlier run approved.
 concurrency:

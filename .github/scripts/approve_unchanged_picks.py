@@ -74,9 +74,6 @@ def reconcile(token: str, repo: str, number: int, head: str, *, unchanged: bool)
             )
         return
 
-    auto_merge = pr["auto_merge"]
-    if auto_merge is not None and (auto_merge["enabled_by"] or {}).get("login") == BOT_LOGIN:
-        graphql(token, DISABLE_AUTO_MERGE, id=pr["node_id"])
     for review in approvals:
         github(
             token,
@@ -84,6 +81,9 @@ def reconcile(token: str, repo: str, number: int, head: str, *, unchanged: bool)
             "PUT",
             {"event": "DISMISS", "message": "No longer only unchanged picks of the default branch."},
         )
+    auto_merge = pr["auto_merge"]
+    if auto_merge is not None and (auto_merge["enabled_by"] or {}).get("login") == BOT_LOGIN:
+        graphql(token, DISABLE_AUTO_MERGE, id=pr["node_id"])
 
 
 def main() -> int:

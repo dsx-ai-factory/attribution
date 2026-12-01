@@ -71,8 +71,8 @@ def test_withdrawal_dismisses_only_the_bots_approvals_and_auto_merge(
     fake.pr["auto_merge"] = {"enabled_by": {"login": BOT}}
     aup.reconcile("t", "o/r", 7, decided_head, unchanged=unchanged)
     assert fake.writes == [
-        ("POST", "/graphql"),
         ("PUT", "/repos/o/r/pulls/7/reviews/1/dismissals"),
+        ("POST", "/graphql"),
     ]
 
 
