@@ -143,6 +143,25 @@ def test_history_uses_an_observed_sample_time_not_wall_clock():
     assert all(call.kwargs["at"] == 999 for call in query.call_args_list)
 
 
+@pytest.mark.parametrize("kind", ["count", "bucket"])
+def test_conversion_rejects_extra_zero_histogram_series_before_summing(kind):
+    def query(url, expression, **kwargs):
+        if expression.startswith(f"http_request_duration_seconds_{kind}"):
+            return [*point(), smoke.Sample({"unexpected": "extra"}, 1000.0, 0.0)]
+        return point()
+
+    with (
+        patch.object(pipeline, "start", return_value="http://localhost"),
+        patch.object(pipeline, "wait_for", side_effect=lambda check: check()),
+        patch.object(pipeline.subprocess, "run", return_value=Mock(stdout="127.0.0.1:12345")),
+        patch.object(pipeline.urllib.request, "build_opener"),
+        patch.object(smoke, "check"),
+        patch.object(smoke, "query", side_effect=query),
+        pytest.raises(AssertionError, match=f"expected one histogram {kind} series"),
+    ):
+        pipeline.test_http_error_recovery_conversion_and_same_address_upgrade(Mock())
+
+
 @pytest.mark.parametrize(
     ("collector", "service", "version", "reason"),
     [("0", "1", "1", "Collector scrape"), ("1", "0", "1", "Service scrape"), ("1", "1", "0", "Service version")],

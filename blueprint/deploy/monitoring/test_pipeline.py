@@ -205,6 +205,8 @@ def test_http_error_recovery_conversion_and_same_address_upgrade(compose):
         counter = smoke.service_query(f"http_requests_total{{{HTTP_LABELS}}}", TARGET)
         count = smoke.service_query(f"http_request_duration_seconds_count{{{HTTP_LABELS}}}", TARGET)
         bucket = smoke.service_query(f'http_request_duration_seconds_bucket{{{HTTP_LABELS},le="+Inf"}}', TARGET)
+        assert len(smoke.query(url, count)) == 1, "expected one histogram count series"
+        assert len(smoke.query(url, bucket)) == 1, "expected one histogram bucket series"
         # Each equality uses one query's storage view, not two separately timed reads.
         assert metric(f"sum({counter}) == bool sum({count})") == 1
         assert metric(f"sum({count}) == bool sum({bucket})") == 1
