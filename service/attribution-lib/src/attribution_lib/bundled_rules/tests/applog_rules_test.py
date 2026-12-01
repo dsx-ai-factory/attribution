@@ -698,6 +698,7 @@ def test_ray_forwarded_worker_error_blames_the_worker_node_not_the_head(app_tst_
     ],
     ids=["memory-monitor-kill", "two-line-kill", "raylet-summary"],
 )
+# The raylet summary is context only (see ray_oom_verdict_test.py), so it is placed the same way but is not bad.
 @pytest.mark.parametrize(
     "nodes,ip,mapping,expected_node",
     [
@@ -732,9 +733,13 @@ def test_ray_oom_kill_blames_the_reported_job_node_not_the_logging_node(
     with hostname_mapping(mapping):
         result = app_tst_bldr(job_info, entries=entries)
     rows = result.event_stream.query_raw(
-        "SELECT e.payload FROM events e JOIN event_types et ON e.event_type = et.id "
+        "SELECT et.name, e.payload FROM events e JOIN event_types et ON e.event_type = et.id "
         "JOIN rules r ON e.source_rule = r.id "
-        "WHERE et.name = 'Attribution.node.bad' AND r.name IN ('RayMemoryMonitorOomKill', 'RayletOomKillSummary')",
+        "WHERE et.name IN ('Attribution.node.bad', 'Attribution.node.interesting') "
+        "AND r.name IN ('RayMemoryMonitorOomKill', 'RayletOomKillSummary')",
         [],
     )
-    assert [json.loads(payload) for (payload,) in rows] == [{"node": expected_node, "symptom": "OOM kill of user task"}]
+    event_type = "Attribution.node.interesting" if "Workers (tasks / actors)" in lines[0] else "Attribution.node.bad"
+    assert [(name, json.loads(payload)) for name, payload in rows] == [
+        (event_type, {"node": expected_node, "symptom": "OOM kill of user task"})
+    ]
