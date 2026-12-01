@@ -647,6 +647,30 @@ class SQLitePlacementStore:
             ).fetchall()
         return [_coverage_gap_from_row(row) for row in rows]
 
+    def count_unrecovered_coverage_gaps(self, cluster_id: str, namespace: str, *, timeout_seconds: float) -> int:
+        """Count the coverage gaps not yet recovered, waiting at most ``timeout_seconds`` for a lock.
+
+        For a metrics scrape: one COUNT query on its own connection, so a large history or a busy
+        store cannot hold the scrape for the store's own 30-second lock wait.
+
+        Raises:
+            sqlite3.Error: The store could not be read within the timeout.
+        """
+        connection = sqlite3.connect(self.path, timeout=timeout_seconds)
+        try:
+            connection.execute(f"PRAGMA busy_timeout = {int(timeout_seconds * 1000)}")
+            (count,) = connection.execute(
+                """
+                SELECT COUNT(*)
+                FROM coverage_gap
+                WHERE cluster_id = ? AND namespace = ? AND recovered_at IS NULL
+                """,
+                (cluster_id, namespace),
+            ).fetchone()
+        finally:
+            connection.close()
+        return count
+
     @staticmethod
     def _mark_watch_checkpoint(
         connection: sqlite3.Connection,

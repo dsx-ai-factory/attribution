@@ -10,15 +10,15 @@ which is how a stale record once passed the service-side time filter.
 """
 
 import re
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, tzinfo
 from typing import Optional
 from zoneinfo import ZoneInfo
 
 from loguru import logger
 
+from attribution_blueprint.connectors.logs import unix_ns
 from attribution_blueprint.types import ExecutionContext, TimeseriesEntry
 
-_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _RFC5424_HEADER = re.compile(r"^<\d+>\d+$")
 # RFC 3164 / journalctl default: "Sep 13 04:12:01" and space-padded "Sep  3 04:12:01".
 _RFC3164_TIME = re.compile(r"^\d{2}:\d{2}:\d{2}$")
@@ -76,7 +76,7 @@ def syslog_entries_from_text(
         if line_time is None:
             dropped += 1
             continue
-        entry: TimeseriesEntry = {"body": line, "ts": _unix_ns(line_time)}
+        entry: TimeseriesEntry = {"body": line, "ts": unix_ns(line_time)}
         if node is not None and node != "":
             entry["resources"] = [{"kind": "node", "hostname": node}]
         entries.append(entry)
@@ -93,11 +93,6 @@ def _line_timezone(context_timezone: Optional[str], window_end: datetime) -> Opt
     if context_timezone is not None and context_timezone != "":
         return ZoneInfo(context_timezone)
     return window_end.tzinfo
-
-
-def _unix_ns(value: datetime) -> int:
-    # Integer arithmetic: `timestamp() * 1e9` loses the last few hundred nanoseconds.
-    return (value - _EPOCH) // timedelta(microseconds=1) * 1000
 
 
 def _line_datetime(line: str, window_end: datetime, line_tz: Optional[tzinfo]) -> Optional[datetime]:

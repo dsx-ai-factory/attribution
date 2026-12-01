@@ -12,7 +12,7 @@ from attribution_blueprint.types import Observation
 
 
 class BlueprintComponentError(Exception):
-    """Base class for the MCA config layer and component registry errors."""
+    """Base class for the errors that Blueprint's own components raise."""
 
 
 class MCAError(BlueprintComponentError):

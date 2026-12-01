@@ -22,9 +22,9 @@ Attribution output quality scales with the quantity and coverage of the logs the
 
 | `evidence_status` | When |
 |---|---|
-| `complete` | At least one observation was sent, no collector reported `status: "error"`, and every ingestion report has `status: "ok"`. |
-| `partial` | Something failed, but at least one connector delivered evidence (an ingestion report with `attempted > 0` and `status` of `ok` or `partial`). |
-| `none` | No evidence reached the Service: something failed, or the collectors returned zero observations so nothing was sent. |
+| `complete` | At least one observation was sent, every collector reported `status: "ok"`, and every ingestion report has `status: "ok"`. |
+| `partial` | Some collector or ingestion report has a `status` other than `ok`, but at least one connector delivered evidence (an ingestion report with `attempted > 0` and `status` of `ok` or `partial`). |
+| `none` | No evidence was confirmed as accepted: the collectors returned no observations, or every ingestion report has `status` of `error` or `empty`. |
 
 **NOTE:** Anything other than `complete` means the verdict was issued without some of its evidence. Check `connector_reports` and `ingestion_reports` for the connector and reason.
 
