@@ -126,8 +126,14 @@ class PromQLQueryClient:
         *,
         step_seconds: int = DEFAULT_STEP_SECONDS,
         cluster: str | None = None,
+        raise_on_status: bool = False,
     ) -> list[PrometheusMetricEntry]:
-        """Return flattened samples for `query` between `start` and `end`."""
+        """Return flattened samples for `query` between `start` and `end`.
+
+        With `raise_on_status`, a response without usable success, including a
+        success without a result list, raises PromQLStatusError instead of
+        giving no samples.
+        """
         start = assert_aware(start, "start")
         end = assert_aware(end, "end")
         if end < start:
@@ -138,6 +144,7 @@ class PromQLQueryClient:
             "/api/v1/query_range",
             {"query": query, "start": int(start.timestamp()), "end": int(end.timestamp()), "step": step_seconds},
             name,
+            raise_on_status=raise_on_status,
         )
         return self._flatten(name, payload, cluster)
 
@@ -154,22 +161,32 @@ class PromQLQueryClient:
         payload = self._post("/api/v1/query", {"query": query, "time": int(at.timestamp())}, name)
         return self._flatten(name, payload, cluster)
 
-    def _post(self, path: str, data: dict[str, object], name: str) -> Mapping[str, object]:
+    def _post(
+        self, path: str, data: dict[str, object], name: str, *, raise_on_status: bool = False
+    ) -> Mapping[str, object]:
         response = self._session.post(f"{self._endpoint}{path}", data=data, timeout=self._timeout)
         response.raise_for_status()
         payload = response.json() or {}
         if not isinstance(payload, Mapping):
-            payload = {}
+            payload = {"status": None, "error": "response is not a JSON object"}
         # Prometheus/Mimir returns HTTP 200 with `{"status":"error", "error":...}`
         # for execution failures (query timeout, sample-limit, parse error).
         # `raise_for_status` doesn't catch these; verifying status=="success"
         # surfaces them as a warning instead of silently dropping data.
         if payload.get("status") != "success":
-            logger.warning(
-                f"promql query {name!r} returned status={payload.get('status')!r}: "
-                f"{payload.get('error') or payload.get('errorType') or '<no detail>'}"
-            )
+            detail = str(payload.get("error") or payload.get("errorType") or "<no detail>")
+            if raise_on_status:
+                error_type = payload.get("errorType")
+                kind = f" (errorType={error_type!r})" if isinstance(error_type, str) and error_type else ""
+                raise PromQLStatusError(name, reason=f"returned status={payload.get('status')!r}{kind}", detail=detail)
+            logger.warning(f"promql query {name!r} returned status={payload.get('status')!r}: {detail}")
             return {}
+        if raise_on_status:
+            data = payload.get("data")
+            result = data.get("result") if isinstance(data, Mapping) else None
+            if not isinstance(result, list):
+                # A success without a result list is malformed: the query's evidence is missing, not empty.
+                raise PromQLStatusError(name, reason="returned success without a result list")
         return payload
 
     def _flatten(self, name: str, payload: Mapping[str, object], cluster: str | None) -> list[PrometheusMetricEntry]:
@@ -321,6 +338,7 @@ __all__ = [
     "PrometheusClient",
     "PrometheusMetricEntry",
     "PromQLQueryClient",
+    "PromQLStatusError",
     "nodes_regex",
     "promql_string",
     "re2_escape",

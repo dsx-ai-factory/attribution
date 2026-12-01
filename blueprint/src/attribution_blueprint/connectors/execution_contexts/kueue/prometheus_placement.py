@@ -71,9 +71,7 @@ class PrometheusPlacementResolver:
             if not _PROMQL_METRIC_IDENTIFIER.fullmatch(value):
                 raise ValueError(f"{field} is not a valid PromQL metric name: {value!r}")
         if not _PROMQL_LABEL_IDENTIFIER.fullmatch(pod_controller_uid_label):
-            raise ValueError(
-                f"pod_controller_uid_label is not a valid PromQL label name: {pod_controller_uid_label!r}"
-            )
+            raise ValueError(f"pod_controller_uid_label is not a valid PromQL label name: {pod_controller_uid_label!r}")
 
         self.client = PrometheusClient(
             endpoint=endpoint,
@@ -129,10 +127,7 @@ class PrometheusPlacementResolver:
                 batch_queries = [queries_by_job_uid[job_uid][0] for job_uid in batch]
                 query_start = min(bounds_by_workload_uid[query.workload_uid][0] for query in batch_queries)
                 query_end = max(bounds_by_workload_uid[query.workload_uid][1] for query in batch_queries)
-                routes = {
-                    job_uid: {queries_by_job_uid[job_uid][0].workload_uid}
-                    for job_uid in batch
-                }
+                routes = {job_uid: {queries_by_job_uid[job_uid][0].workload_uid} for job_uid in batch}
                 batches.append((namespace, batch, query_start, query_end, routes))
 
             # A shared Job UID is interval-scoped so a Pod returned for one
@@ -171,8 +166,7 @@ class PrometheusPlacementResolver:
                 )
             except Exception as error:
                 logger.warning(
-                    f"Prometheus placement batch failed for namespace {namespace!r} "
-                    f"and {len(batch)} Job UIDs: {error}"
+                    f"Prometheus placement batch failed for namespace {namespace!r} and {len(batch)} Job UIDs: {error}"
                 )
                 continue
 
@@ -249,10 +243,7 @@ class PrometheusPlacementResolver:
         labels_deduped = f"group by (namespace,pod,uid,{self.pod_controller_uid_label}) ({labels_last})"
         pod_deduped = f"group by (namespace,pod,uid,node) ({pod_last})"
 
-        return (
-            f"{labels_deduped} * on(namespace,pod,uid) "
-            f"group_right({self.pod_controller_uid_label}) {pod_deduped}"
-        )
+        return f"{labels_deduped} * on(namespace,pod,uid) group_right({self.pod_controller_uid_label}) {pod_deduped}"
 
     def _base_matchers(self, namespace: str) -> list[str]:
         matchers = [f"namespace={promql_string(namespace)}"]
