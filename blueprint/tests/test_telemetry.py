@@ -875,10 +875,12 @@ def test_loki_query_records_truncation(reader, mocker, monkeypatch, offsets, exp
         offsets: Entry offsets from the window start in each page, newest first.
         expected: Increases in the query totals.
     """
+    from contextlib import suppress
     from datetime import UTC, datetime
 
     from attribution_blueprint.connectors.auth import TokenAuth
     from attribution_blueprint.connectors.logs.loki import LokiConnector, connector
+    from attribution_blueprint.exceptions import PartialCollectionError
     from attribution_blueprint.types import Source
 
     monkeypatch.setattr(connector, "MAX_PAGES", 2)
@@ -902,7 +904,12 @@ def test_loki_query_records_truncation(reader, mocker, monkeypatch, offsets, exp
         "start_time": datetime(2026, 5, 1, 12, 0, tzinfo=UTC),
         "end_time": datetime(2026, 5, 1, 12, 30, tzinfo=UTC),
     }
-    assert query_delta(reader, "loki", lambda: source.collect(context)) == expected
+
+    def collect():
+        with suppress(PartialCollectionError):
+            source.collect(context)
+
+    assert query_delta(reader, "loki", collect) == expected
 
 
 def promql_series(reader):

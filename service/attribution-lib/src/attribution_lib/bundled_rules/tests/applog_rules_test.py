@@ -3,16 +3,23 @@
 
 import ast
 import json
-from datetime import datetime
+from collections import Counter
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pytest
 import attribution_lib
+from attribution_lib.attributor import Attributor
+from attribution_lib.bundled_rules.tests._shared import default_job_info
 from attribution_lib.rule_types.definitions import CollectorContext
 from attribution_lib.core import process_check
 from attribution_lib.events import DemotionTypes
+from attribution_lib.ingest_summary import DropReason, IngestSummary
 from attribution_lib.job_info import JobInfoBuilder
 from attribution_lib.observation.inbound import (
+    Context as ObservationContext,
+    Format as ObservationFormat,
+    Observation as InboundObservation,
     Source as ObservationSource,
     TimeInterval,
 )
@@ -607,3 +614,39 @@ def test_multicast_skip_marker_logs_from_applog(app_tst_bldr, big_jobinfo):
         app_tst_bldr(big_jobinfo, entries=test_data)
 
     mock_info.assert_any_call("Applog marker detected: Gracefully skipping multicast initialization")
+
+
+def _ingest_applog_line(request, event_manager, line):
+    """Ingest one application log line through the prefilter. Return the attributor and the ingest summary."""
+    job_info = default_job_info()
+    attributor = Attributor.new(event_manager.create_stream(request.node.name), job_info)
+    context = ObservationContext(
+        time_interval=TimeInterval(None, None),
+        source=ObservationSource.APPLOG,
+        format=ObservationFormat.ENTRY_TIMESERIES,
+        timezone=job_info.timezone,
+    )
+    timestamp_ns = (job_info.job_start_time + timedelta(minutes=10)).timestamp() * 1e9
+    observation_id = attributor.ingest(
+        InboundObservation(context, [make_applog_entry(line, timestamp_ns, job_info.nodes[0])])
+    )
+    return attributor, attributor.ingested_observations[observation_id].summary
+
+
+def test_pytorch_cpp_extension_cuda_warning_is_prefiltered(request, event_manager):
+    """PyTorch's import-time warning on a host without a CUDA runtime is not a failure."""
+    attributor, summary = _ingest_applog_line(
+        request,
+        event_manager,
+        "/usr/local/lib/python3.12/site-packages/torch/utils/cpp_extension.py:118: UserWarning: "
+        "No CUDA runtime is found, using CUDA_HOME='/usr/local/cuda'",
+    )
+
+    assert summary == IngestSummary(accepted=0, dropped=Counter({DropReason.PRE_FILTERED: 1}))
+    assert "No CUDA runtime is found" not in attributor.attribute().symptoms
+
+
+def test_bare_no_cuda_runtime_message_is_still_attributed(request, event_manager):
+    attributor, _ = _ingest_applog_line(request, event_manager, "No CUDA runtime is found")
+
+    assert "No CUDA runtime is found" in attributor.attribute().symptoms
