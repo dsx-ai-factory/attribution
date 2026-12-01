@@ -140,6 +140,7 @@ def local_time_not_utc(monkeypatch):
     time.tzset()
 
 
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="time.tzset is POSIX-only")
 @pytest.mark.parametrize(
     ("moment", "stamp"),
     [

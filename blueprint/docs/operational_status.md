@@ -76,7 +76,7 @@ The statuses mean:
     be validated or sent.
   - `unavailable`: the connector's backend could not be reached, timed out, or
     returned an HTTP 5xx or 429 status.
-  - `rejected`: every observation was sent, but no entry was accepted.
+  - `rejected`: at least one observation was sent, and no entry was accepted.
   - `truncated`: a query may have left data in its time window unread.
   - `partial`: collection was incomplete, or the Attribution Service accepted
     entries from only some observations.
@@ -89,13 +89,13 @@ The statuses mean:
   - `failed`: the output rejected the write, the write failed, or a read-back
     did not find the result stored.
   - `uncertain`: the outcome of the write is unknown, such as after a timeout.
-- `pass_finished`:
+- `pass_finished`: a pass that raised an error is `failed`, whatever else fits.
   - `succeeded`: discovery completed, at least one workload attempt was
     attributed, and none failed.
   - `partial`: discovery completed and at least one workload attempt was
     attributed, but others failed.
-  - `failed`: the pass raised an error, discovery did not complete, or none of
-    the workload attempts it processed was attributed.
+  - `failed`: the pass raised an error, discovery did not complete, or it
+    processed workload attempts and attributed none of them.
   - `no_work`: discovery completed and found nothing to attribute.
   - `skipped`: the configuration never ran.
 - `probe`:
