@@ -559,7 +559,7 @@ def test_a_full_page_that_ends_mid_timestamp_reads_that_timestamp_again(mocker):
     t = int(_ctx()["end_time"].timestamp() * 1e9) - 1_000
     first = _page(mocker, [[str(t + 2), "a"], [str(t + 1), "b"], [str(t), "c1"]])
     second = _page(mocker, [[str(t), "c1"], [str(t), "c2"], [str(t - 5), "d"]])
-    last = _page(mocker, [])
+    last = _page(mocker, [[str(t - 5), "d"]])  # Loki repeats the oldest entry, ending the walk below the limit
     conn = _loki(mocker, [first, second, last], ['{{job="a"}}'])
     conn._limit = 3
     observations = conn.collect(_ctx())

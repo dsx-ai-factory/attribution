@@ -522,7 +522,9 @@ def test_a_success_with_an_empty_result_is_complete(mocker):
 def test_a_status_error_survives_pickling():
     import pickle
 
-    error = pickle.loads(pickle.dumps(PromQLStatusError("b", "returned status='error'", "query timed out")))
+    error = pickle.loads(
+        pickle.dumps(PromQLStatusError("b", reason="returned status='error'", detail="query timed out"))
+    )
     assert (error.name, error.reason, error.detail, str(error)) == (
         "b",
         "returned status='error'",

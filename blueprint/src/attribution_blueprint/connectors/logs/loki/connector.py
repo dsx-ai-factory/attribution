@@ -1,14 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-from datetime import UTC, datetime, timedelta
-
 from loguru import logger
 from requests import RequestException
 
 from attribution_blueprint.connectors import request_failure_reason
 from attribution_blueprint.connectors.auth import Auth
-from attribution_blueprint.connectors.logs import DEFAULT_TIME_INTERVAL, log_observation
+from attribution_blueprint.connectors.logs import DEFAULT_TIME_INTERVAL, log_observation, unix_ns
 from attribution_blueprint.connectors.logs.envelope import extract_body_and_node as _extract_body_and_node
 from attribution_blueprint.connectors.logs.loki.templates import TEMPLATES
 from attribution_blueprint.exceptions import PartialCollectionError
@@ -34,11 +32,6 @@ QUERY_PATH = "/loki/api/v1/query_range"
 _RE2_METAS = frozenset(r".\+*?()[]{}|^$")
 
 
-def _datetime_ns(value: datetime) -> int:
-    """Nanoseconds since the epoch, exactly; a float timestamp is off by up to tens of nanoseconds."""
-    return ((value - _EPOCH) // timedelta(microseconds=1)) * 1000
-
-
 def _re2_escape(s: str) -> str:
     return "".join("\\" + c if c in _RE2_METAS else c for c in s)
 
@@ -46,7 +39,6 @@ def _re2_escape(s: str) -> str:
 # Hard cap on paginated requests per template so a pathologically chatty query
 # can't run forever; at DEFAULT_LIMIT=5000 this is up to 100k entries.
 MAX_PAGES = 20
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # Why a collection is truncated, for each way a query can leave entries unread.
 _TRUNCATION_REASONS = {
     QueryTruncation.PAGE_LIMIT: "a query reached MAX_PAGES={max_pages}",
@@ -122,8 +114,8 @@ class LokiConnector:
             end = DEFAULT_TIME_INTERVAL[Source.HEALTH_CHECK](context)["end"]
         # Exact nanoseconds; Loki's end is exclusive, so end_time plus 1 ns keeps an entry at end_time, as
         # VictoriaLogs does.
-        start_ns = _datetime_ns(start)
-        end_ns = _datetime_ns(end) + 1
+        start_ns = unix_ns(start)
+        end_ns = unix_ns(end) + 1
         nodes = context.get("nodes") or []
 
         all_streams: list[dict] = []

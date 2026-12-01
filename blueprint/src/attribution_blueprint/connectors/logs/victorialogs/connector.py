@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Mapping
 
 from loguru import logger
@@ -16,7 +16,7 @@ from urllib3.util.retry import Retry
 from attribution_blueprint.connectors import request_failure_reason
 from attribution_blueprint.connectors.auth import Auth
 from attribution_blueprint.connectors.cluster import query_cluster
-from attribution_blueprint.connectors.logs import log_observation
+from attribution_blueprint.connectors.logs import log_observation, unix_ns
 from attribution_blueprint.connectors.logs.envelope import extract_body_and_node
 from attribution_blueprint.connectors.logs.victorialogs.templates import TEMPLATES
 from attribution_blueprint.exceptions import PartialCollectionError
@@ -58,11 +58,6 @@ def _timestamp_ns(value: object) -> int | None:
     seconds = delta.days * 86400 + delta.seconds
     fractional_ns = int((fraction or "").ljust(9, "0") or "0")
     return seconds * 1_000_000_000 + fractional_ns
-
-
-def _datetime_ns(value: datetime) -> int:
-    delta = value - _EPOCH
-    return (delta // timedelta(microseconds=1)) * 1000
 
 
 class VictoriaLogsConnector:
@@ -142,8 +137,8 @@ class VictoriaLogsConnector:
         """
         start = assert_aware(context["start_time"], "start_time")
         end = assert_aware(context["end_time"], "end_time")
-        start_ns = _datetime_ns(start)
-        end_ns = _datetime_ns(end) + 1
+        start_ns = unix_ns(start)
+        end_ns = unix_ns(end) + 1
         rows, issues = self._collect_queries(context, start_ns, end_ns)
         entries, skipped = _rows_to_entries(rows, self._node_field)
         if skipped:

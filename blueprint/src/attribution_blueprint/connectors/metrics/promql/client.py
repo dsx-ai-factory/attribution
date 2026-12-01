@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from loguru import logger
@@ -33,16 +34,21 @@ class PromQLStatusError(RuntimeError):
     ``reason`` says how, without the query name: a status other than ``success``, or a success without a result list.
     """
 
-    def __init__(self, name: str, reason: str, detail: str = "") -> None:
+    def __init__(self, name: str, *, reason: str, detail: str = "") -> None:
         super().__init__(f"promql query {name!r} {reason}")
         self.name = name
         self.reason = reason
         # The server's own error text, for the log; it stays out of the reason and the message.
         self.detail = detail
 
-    def __reduce__(self) -> tuple[type, tuple[str, str, str]]:
+    def __reduce__(self) -> tuple[Callable[[str, str, str], PromQLStatusError], tuple[str, str, str]]:
         """Pickle with every constructor argument, so the error survives a process boundary."""
-        return (type(self), (self.name, self.reason, self.detail))
+        return (_rebuild_status_error, (self.name, self.reason, self.detail))
+
+
+def _rebuild_status_error(name: str, reason: str, detail: str) -> PromQLStatusError:
+    """Rebuild a pickled PromQLStatusError, whose reason and detail are keyword-only."""
+    return PromQLStatusError(name, reason=reason, detail=detail)
 
 
 class PrometheusClient:
@@ -123,7 +129,7 @@ class PrometheusClient:
                 # The reason keeps the errorType; the caller logs the server's error text from detail.
                 error_type = payload.get("errorType")
                 kind = f" (errorType={error_type!r})" if isinstance(error_type, str) and error_type else ""
-                raise PromQLStatusError(name, f"returned status={payload.get('status')!r}{kind}", detail)
+                raise PromQLStatusError(name, reason=f"returned status={payload.get('status')!r}{kind}", detail=detail)
             logger.warning(f"promql query {name!r} returned status={payload.get('status')!r}: {detail}")
             return []
         data = payload.get("data")
@@ -131,7 +137,7 @@ class PrometheusClient:
         if not isinstance(result, list):
             # A success without a result list is malformed: the query's evidence is missing, not empty.
             if raise_on_status:
-                raise PromQLStatusError(name, "returned success without a result list")
+                raise PromQLStatusError(name, reason="returned success without a result list")
             if result is not None or not isinstance(data, dict):
                 logger.warning(f"promql query {name!r} returned a non-list result")
             return []
