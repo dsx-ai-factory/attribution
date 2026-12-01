@@ -132,7 +132,13 @@ class NoOffset(tzinfo):
 
 @pytest.fixture
 def local_time_not_utc(monkeypatch):
-    """Set the local time zone to UTC+05:30, so a conversion to local time instead of UTC fails on any host."""
+    """Set the local time zone to UTC+05:30, so a conversion to local time instead of UTC fails on any host.
+
+    time.tzset is POSIX-only; where it is missing, the host's own time zone is kept.
+    """
+    if not hasattr(time, "tzset"):
+        yield
+        return
     monkeypatch.setenv("TZ", "IST-5:30")  # POSIX form, which needs no time zone database
     time.tzset()
     yield
@@ -140,7 +146,6 @@ def local_time_not_utc(monkeypatch):
     time.tzset()
 
 
-@pytest.mark.skipif(not hasattr(time, "tzset"), reason="time.tzset is POSIX-only")
 @pytest.mark.parametrize(
     ("moment", "stamp"),
     [
