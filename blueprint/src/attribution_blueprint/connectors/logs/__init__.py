@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional, Protocol
 
 from attribution_blueprint import mca_registry as _registry
@@ -20,6 +20,21 @@ class LogConnector(Protocol):
     def source(self) -> Source: ...
 
     def collect(self, context: ExecutionContext) -> list[Observation]: ...
+
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def unix_ns(value: datetime) -> int:
+    """Return nanoseconds since the Unix epoch, exactly; ``timestamp() * 1e9`` loses the last few hundred.
+
+    Args:
+        value: An aware moment.
+
+    Returns:
+        Whole nanoseconds since 1970-01-01T00:00:00Z.
+    """
+    return (value - _EPOCH) // timedelta(microseconds=1) * 1000
 
 
 def entries_from_text(text: str, node: Optional[str] = None) -> list[TimeseriesEntry]:
@@ -91,4 +106,11 @@ if "log" not in _registry._FRAMEWORKS:
     _registry.register_framework(name="log", aliases=("logs",), sources=("applog", "syslog", "health_check"))
 
 
-__all__ = ["DEFAULT_TIME_INTERVAL", "HEALTH_CHECK_GRACE", "LogConnector", "entries_from_text", "log_observation"]
+__all__ = [
+    "DEFAULT_TIME_INTERVAL",
+    "HEALTH_CHECK_GRACE",
+    "LogConnector",
+    "entries_from_text",
+    "log_observation",
+    "unix_ns",
+]
