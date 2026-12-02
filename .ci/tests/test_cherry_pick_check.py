@@ -33,6 +33,11 @@ class Repo:
         )
         return [v.sha for v in found]
 
+    def unchanged(self) -> bool:
+        return cherry_pick_check.only_unchanged_picks(
+            self.path, base="release", head="HEAD", main_ref="main"
+        )
+
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Repo:
@@ -109,3 +114,65 @@ def test_merge_commit_fails(repo: Repo) -> None:
 def test_commit_already_on_main_fails(repo: Repo) -> None:
     on_main = repo.commit("b.txt", "x\n", "fix: b")
     assert repo.violations() == [on_main]
+
+
+def test_clean_picks_are_accepted_as_unchanged(repo: Repo) -> None:
+    repo.git("switch", "release")
+    repo.commit("c.txt", "y\n", "release-only change")
+    repo.git("switch", "main")
+    first = repo.commit("b.txt", "fix\n", "fix: b")
+    second = repo.commit("a.txt", "one\ntwo\n", "fix: a")
+    repo.git("switch", "-c", "pr", "release")
+    repo.git("cherry-pick", "-x", first, second)
+    assert repo.unchanged()
+
+
+def test_conflict_resolved_pick_is_rejected(repo: Repo) -> None:
+    repo.git("switch", "release")
+    repo.commit("a.txt", "release\n", "release-only change")
+    repo.git("switch", "main")
+    fix = repo.commit("a.txt", "fixed\n", "fix: a")
+    repo.git("switch", "-c", "pr", "release")
+    repo.git("cherry-pick", "-x", fix, check=False)
+    (repo.path / "a.txt").write_text("resolved\n")
+    repo.git("add", "-A")
+    repo.git("-c", "core.editor=true", "cherry-pick", "--continue")
+    assert not repo.unchanged()
+
+
+def test_pick_with_a_whitespace_edit_is_rejected(repo: Repo) -> None:
+    fix = repo.commit("a.txt", "one\nfix\n", "fix: a")
+    repo.git("switch", "-c", "pr", "release")
+    repo.git("cherry-pick", fix)
+    (repo.path / "a.txt").write_text("one\n    fix\n")
+    repo.git("commit", "-a", "--amend", "--no-edit")
+    assert not repo.unchanged()
+
+
+def test_pick_followed_by_a_release_commit_is_rejected(repo: Repo) -> None:
+    fix = repo.commit("b.txt", "fix\n", "fix: b")
+    repo.git("switch", "-c", "pr", "release")
+    repo.git("cherry-pick", "-x", fix)
+    repo.commit("v.py", '__version__ = "1.1.0"\n', "chore: release")
+    assert not repo.unchanged()
+
+
+def test_merge_of_picks_is_rejected(repo: Repo) -> None:
+    first = repo.commit("b.txt", "x\n", "fix: b")
+    second = repo.commit("c.txt", "y\n", "fix: c")
+    repo.git("switch", "-c", "other", "release")
+    repo.git("cherry-pick", second)
+    repo.git("switch", "-c", "pr", "release")
+    repo.git("cherry-pick", first)
+    repo.git("merge", "--no-ff", "-m", "Merge other", "other")
+    assert not repo.unchanged()
+
+
+def test_pull_request_with_no_commits_is_rejected(repo: Repo) -> None:
+    repo.git("switch", "release")
+    assert not repo.unchanged()
+
+
+def test_commit_on_main_itself_is_rejected(repo: Repo) -> None:
+    repo.commit("b.txt", "x\n", "fix: b")
+    assert not repo.unchanged()
