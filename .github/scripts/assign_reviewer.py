@@ -35,6 +35,8 @@ Environment:
     SLACK_USER_IDS: Optional JSON object that maps GitHub logins to Slack user IDs.
     ONCALL_SLACK: Optional JSON object with the on-call Slack ``channel`` ID and
         user ``group`` ID.
+    UNCHANGED: "true" when the pull request holds only unchanged picks. It gets
+        no reviewer and no Slack message, since approve-unchanged-picks.yml approves it.
     GITHUB_REPOSITORY, GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_OUTPUT: Set by Actions.
 """
 
@@ -462,7 +464,9 @@ def approval_comment(pr: dict[str, Any], timeline: list[dict[str, Any]]) -> str 
     return f"{marker}\nApproved by @{primary}. A maintainer will merge this or explain the next step."
 
 
-def assign(token: str, team_token: str, repo: str, event: dict[str, Any]) -> list[dict[str, str]]:
+def assign(
+    token: str, team_token: str, repo: str, event: dict[str, Any], *, unchanged: bool = False
+) -> list[dict[str, str]]:
     """Record a primary reviewer if needed and drop the team request.
 
     Args:
@@ -470,6 +474,7 @@ def assign(token: str, team_token: str, repo: str, event: dict[str, Any]) -> lis
         team_token: Token that can read the reviewer team.
         repo: owner/name.
         event: Pull request event payload.
+        unchanged: The PR holds only unchanged picks, which the bot approves without a person.
 
     Returns:
         Slack messages for the workflow to send.
@@ -478,6 +483,9 @@ def assign(token: str, team_token: str, repo: str, event: dict[str, Any]) -> lis
     number = event["pull_request"]["number"]
     pr = github(token, f"/repos/{repo}/pulls/{number}")
     if pr["state"] != "open":
+        return messages
+    if unchanged is True:
+        drop_team_request(team_token, repo, pr)
         return messages
     team = github_pages(team_token, f"/orgs/{repo.split('/')[0]}/teams/{MAINTAINER_TEAM}/members")
     # Drafts included: on-call owns the PR before automated reviews finish.
@@ -535,15 +543,20 @@ def assign(token: str, team_token: str, repo: str, event: dict[str, Any]) -> lis
                 current[0],
                 f"Review re-requested: {pr['title']}\n{pr['html_url']}\nReview due: {current[2]:%Y-%m-%d %H:%M %Z}.",
             )
+    drop_team_request(team_token, repo, pr)
+    return messages
+
+
+def drop_team_request(team_token: str, repo: str, pr: dict[str, Any]) -> None:
+    """Remove the reviewer team's CODEOWNERS request, if the PR has one."""
     if REVIEWER_TEAM in {team["slug"] for team in pr["requested_teams"]}:
         # The workflow token cannot see org teams, so it cannot edit a team request.
         github(
             team_token,
-            f"/repos/{repo}/pulls/{number}/requested_reviewers",
+            f"/repos/{repo}/pulls/{pr['number']}/requested_reviewers",
             "DELETE",
             {"reviewers": [], "team_reviewers": [REVIEWER_TEAM]},
         )
-    return messages
 
 
 def triage_issue(token: str, team_token: str, repo: str, event: dict[str, Any]) -> None:
@@ -627,7 +640,7 @@ def main() -> int:
             triage_issue(token, os.environ["TEAM_TOKEN"], repo, event)
             messages = []
         else:
-            messages = assign(token, os.environ["TEAM_TOKEN"], repo, event)
+            messages = assign(token, os.environ["TEAM_TOKEN"], repo, event, unchanged=os.environ["UNCHANGED"] == "true")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write(f"messages={json.dumps(messages)}\n")
     return int(failed)
