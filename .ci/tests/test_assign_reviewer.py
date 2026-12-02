@@ -402,6 +402,28 @@ def test_maintainer_team_sets_outside_authors_and_primaries(monkeypatch: pytest.
     ]
 
 
+@pytest.mark.parametrize(
+    ("unchanged", "comment_count", "message_count"), [(True, 0, 0), (False, 1, 2)], ids=["unchanged", "changed"]
+)
+def test_unchanged_pick_gets_no_primary_or_slack_message(
+    monkeypatch: pytest.MonkeyPatch, unchanged: bool, comment_count: int, message_count: int
+) -> None:
+    """The bot approves an unchanged pick, so nobody is picked or told. Either way the team request goes."""
+    opened = {"action": "opened", "pull_request": {"number": 7}, "sender": {"login": "outsider"}}
+    comments = fake_github(monkeypatch, pr(author="outsider") | {"requested_teams": [{"slug": ar.REVIEWER_TEAM}]}, [])
+    serve = ar.github
+    calls: list[tuple[str, str]] = []
+
+    def github(token: str, path: str, method: str = "GET", payload: dict | None = None) -> dict:
+        calls.append((method, path))
+        return serve(token, path, method, payload)
+
+    monkeypatch.setattr(ar, "github", github)
+    messages = ar.assign("t", "t", "o/r", opened, unchanged=unchanged)
+    assert (len(comments), len(messages)) == (comment_count, message_count)
+    assert calls[-1] == ("DELETE", "/repos/o/r/pulls/7/requested_reviewers")
+
+
 def test_no_eligible_reviewer_asks_oncall(monkeypatch: pytest.MonkeyPatch) -> None:
     """When nobody is left, on-call arranges coverage and the run does not fail."""
     timeline = [
