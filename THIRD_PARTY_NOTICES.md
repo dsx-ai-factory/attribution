@@ -163,13 +163,17 @@ Versions come from `blueprint/uv.lock`.
 
 | Package | Version | License | Source and license reference | Distribution |
 | --- | --- | --- | --- | --- |
-| aws-msk-iam-sasl-signer-python | 1.0.2 | Apache-2.0 | [Source](https://github.com/aws/aws-msk-iam-sasl-signer-python), [PyPI release](https://pypi.org/project/aws-msk-iam-sasl-signer-python/1.0.2/) | Installed separately (`kafka-aws` extra); included in the Blueprint container image |
+| kubernetes | 36.0.3 | Apache-2.0 | [Source](https://github.com/kubernetes-client/python), [PyPI release](https://pypi.org/project/kubernetes/36.0.3/) | Installed separately |
 | loguru | 0.7.3 | MIT | [Source](https://github.com/Delgan/loguru), [PyPI release](https://pypi.org/project/loguru/0.7.3/) | Installed separately |
+| opentelemetry-api | 1.45.2 | Apache-2.0 | [Source](https://github.com/open-telemetry/opentelemetry-python), [PyPI release](https://pypi.org/project/opentelemetry-api/1.45.2/) | Installed separately |
+| PyYAML | 6.0.3 | MIT | [Source](https://github.com/yaml/pyyaml), [PyPI release](https://pypi.org/project/PyYAML/6.0.3/) | Installed separately |
 | requests | 2.33.1 | Apache-2.0 | [Source](https://github.com/psf/requests), [PyPI release](https://pypi.org/project/requests/2.33.1/) | Installed separately |
-| fastapi | 0.139.0 | MIT | [Source](https://github.com/fastapi/fastapi), [PyPI release](https://pypi.org/project/fastapi/0.139.0/) | Installed separately (`web` extra) |
-| kubernetes | 36.0.3 | Apache-2.0 | [Source](https://github.com/kubernetes-client/python), [PyPI release](https://pypi.org/project/kubernetes/36.0.3/) | Installed separately (`pod-placement-recorder` extra) |
-| PyYAML | 6.0.3 | MIT | [Source](https://github.com/yaml/pyyaml), [PyPI release](https://pypi.org/project/PyYAML/6.0.3/) | Installed separately (`web` extra) |
-| uvicorn | 0.46.0 | BSD-3-Clause | [Source](https://github.com/Kludex/uvicorn), [PyPI release](https://pypi.org/project/uvicorn/0.46.0/) | Installed separately (`web` extra) |
+| aws-msk-iam-sasl-signer-python | 1.0.2 | Apache-2.0 | [Source](https://github.com/aws/aws-msk-iam-sasl-signer-python), [PyPI release](https://pypi.org/project/aws-msk-iam-sasl-signer-python/1.0.2/) | Installed separately (`kafka-aws` extra); included in the Blueprint container image |
+| confluent-kafka | 2.16.1 | Apache-2.0; binary wheels also include librdkafka, OpenSSL, zlib, zstd, and libcurl under their own licenses | [Source](https://github.com/confluentinc/confluent-kafka-python), [PyPI release](https://pypi.org/project/confluent-kafka/2.16.1/) | Installed separately (`kafka` or `kafka-aws` extra); included in the Blueprint container image |
+| fastapi | 0.139.0 | MIT | [Source](https://github.com/fastapi/fastapi), [PyPI release](https://pypi.org/project/fastapi/0.139.0/) | Installed separately (`web` extra); included in the Blueprint container image |
+| opentelemetry-exporter-prometheus | 0.66b2 | Apache-2.0 | [Source](https://github.com/open-telemetry/opentelemetry-python), [PyPI release](https://pypi.org/project/opentelemetry-exporter-prometheus/0.66b2/) | Installed separately (`metrics` or `dev` extra); included in the Blueprint container image |
+| opentelemetry-sdk | 1.45.2 | Apache-2.0 | [Source](https://github.com/open-telemetry/opentelemetry-python), [PyPI release](https://pypi.org/project/opentelemetry-sdk/1.45.2/) | Installed separately (`metrics` or `dev` extra); included in the Blueprint container image |
+| uvicorn | 0.46.0 | BSD-3-Clause | [Source](https://github.com/Kludex/uvicorn), [PyPI release](https://pypi.org/project/uvicorn/0.46.0/) | Installed separately (`web` extra); included in the Blueprint container image |
 | httpx | 0.28.1 | BSD-3-Clause | [Source](https://github.com/encode/httpx), [PyPI release](https://pypi.org/project/httpx/0.28.1/) | Build/test only |
 | pytest | 9.0.3 | MIT | [Source](https://github.com/pytest-dev/pytest), [PyPI release](https://pypi.org/project/pytest/9.0.3/) | Build/test only |
 | pytest-cov | 7.1.0 | MIT | [Source](https://github.com/pytest-dev/pytest-cov), [PyPI release](https://pypi.org/project/pytest-cov/7.1.0/) | Build/test only |
