@@ -1,6 +1,7 @@
 # Output Schemas
 
-This guide describes SQLite persistence and [Kafka result events](#kafka-result-events).
+This guide describes SQLite persistence, [Kafka result events](#kafka-result-events),
+and [what a successful write means](#what-a-successful-write-means) for each output.
 
 The Blueprint SQLite output stores execution contexts and attribution runs in a
 local database. This document records schema version `1`, implemented by the
@@ -221,3 +222,40 @@ succeeds; SQLite success can therefore coexist with Kafka failure. This sink
 does not change input offset commits or provide durable application retries.
 Required-output policy, acknowledgement, and recovery belong to the application
 that runs Blueprint.
+
+## What a successful write means
+
+Each output's `write()` returns only after the step in this table. No output
+reads the result back from its destination after it writes it.
+
+| Output component | A successful write means |
+| --- | --- |
+| `stdout` | `print()` wrote the JSON line to Python's `sys.stdout`. |
+| `sqlite` | The transaction that holds the `execution_context` upsert and the new `attribution_run` row committed. |
+| `kafka` | The broker acknowledged the record under `acks=all` within `delivery_timeout_seconds`. |
+
+None of these acknowledgements shows that a downstream reader, such as a Kafka
+consumer, has read or processed the result. What each one means for storage
+depends on the destination:
+
+- **stdout:** When stdout is not a terminal, for example a pipe or a file,
+  Python [block-buffers it](https://docs.python.org/3/library/sys.html#sys.stdout).
+  A line can stay in the buffer until the buffer fills or the process exits
+  normally, so a process that ends without a normal exit, for example on
+  `SIGKILL`, loses the lines still in its buffer. Set `PYTHONUNBUFFERED=1` to
+  make Python write each line before `print()` returns.
+- **sqlite:** A committed transaction survives a crash of the Blueprint
+  process. The SQLite output requests the write-ahead log (WAL) journal mode
+  and does not set `PRAGMA synchronous`, so the SQLite library's default for
+  that setting applies. Whether a committed transaction also survives an
+  operating-system crash or a power loss depends on that setting, on the
+  journal mode in effect, and on the underlying filesystem and storage. Refer
+  to [`PRAGMA synchronous`](https://www.sqlite.org/pragma.html#pragma_synchronous)
+  for what each setting means.
+- **kafka:** Under
+  [`acks=all`](https://kafka.apache.org/44/configuration/producer-configs/#producerconfigs_acks),
+  the partition leader waits for the full set of in-sync replicas before it
+  acknowledges the record, and the topic's
+  [`min.insync.replicas`](https://kafka.apache.org/44/configuration/topic-configs/#topicconfigs_min.insync.replicas)
+  sets the minimum number of replicas that must acknowledge. Refer to
+  [Delivery behavior](#delivery-behavior) for timeouts and duplicate results.
