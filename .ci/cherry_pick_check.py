@@ -11,12 +11,16 @@ A commit passes when its `(cherry picked from commit <sha>)` trailer names a
 commit reachable from `--main`, or when `git cherry` finds a patch-identical
 commit there, or when it makes only release edits. Merge commits fail.
 Exit 1 on any violation. See RELEASE.md.
+
+With `--unchanged`, pass only when every commit replays a commit on `--main`
+exactly, with no release-commit exemption.
 """
 
 from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 from collections.abc import Container, Sequence
 from pathlib import Path
@@ -28,6 +32,8 @@ PICK_TRAILER = re.compile(
     r"^\(cherry picked from commit ([0-9a-f]{40})\)$", re.MULTILINE
 )
 """The line `git cherry-pick -x` appends to the message."""
+MERGE_TREE_CONFLICT = 1
+"""`git merge-tree --write-tree` exit status for a merge with conflicts."""
 
 
 class Violation(NamedTuple):
@@ -88,6 +94,68 @@ def _reason(
     return None
 
 
+def only_unchanged_picks(repo: Path, *, base: str, head: str, main_ref: str) -> bool:
+    """Whether `base..head` has commits and each one is an unchanged pick of a commit on `main_ref`.
+
+    A pick is unchanged when it has the patch-id of a commit on `main_ref` and
+    replaying that commit onto the pick's parent reproduces the pick's tree.
+    The replay catches the whitespace edits a patch-id ignores.
+    """
+    commits = git(repo, "rev-list", "--parents", f"{base}..{head}").splitlines()
+    if not commits:
+        return False
+
+    originals: dict[str, list[str]] = {}
+    for sha, patch_id in _patch_ids(repo, main_ref, "--not", base).items():
+        originals.setdefault(patch_id, []).append(sha)
+    pick_ids = _patch_ids(repo, f"{base}..{head}")
+    for line in commits:
+        sha, *parents = line.split()
+        if len(parents) != 1 or sha not in pick_ids or _on(repo, sha, main_ref):
+            return False
+        tree = git(repo, "rev-parse", f"{sha}^{{tree}}").strip()
+        candidates = originals.get(pick_ids[sha], [])
+        if not any(_replay(repo, c, onto=parents[0]) == tree for c in candidates):
+            return False
+    return True
+
+
+def _patch_ids(repo: Path, *revs: str) -> dict[str, str]:
+    """Patch-id of each non-merge commit in `revs`; a commit with no change has none."""
+    log = _git_bytes(repo, "log", "--no-merges", "-p", "--format=commit %H", *revs)
+    out = _git_bytes(repo, "patch-id", "--stable", stdin=log).decode()
+    return {commit: patch_id for patch_id, commit in map(str.split, out.splitlines())}
+
+
+def _replay(repo: Path, original: str, *, onto: str) -> str | None:
+    """Tree of `git cherry-pick original` onto `onto`, or None when it conflicts."""
+    args = ["merge-tree", "--write-tree", "--no-messages", f"--merge-base={original}^"]
+    result = _run_git(repo, *args, onto, original)
+    if result.returncode == MERGE_TREE_CONFLICT:
+        return None
+    if result.returncode != 0:
+        raise ReleaseError(
+            f"git merge-tree {original}: {result.stderr.decode(errors='replace')}"
+        )
+    return result.stdout.split()[0].decode()
+
+
+def _git_bytes(repo: Path, *args: str, stdin: bytes = b"") -> bytes:
+    result = _run_git(repo, *args, stdin=stdin)
+    if result.returncode != 0:
+        raise ReleaseError(f"git {args[0]}: {result.stderr.decode(errors='replace')}")
+    return result.stdout
+
+
+def _run_git(
+    repo: Path, *args: str, stdin: bytes = b""
+) -> subprocess.CompletedProcess[bytes]:
+    # Bytes, not text: diffs of the picked files need not be UTF-8.
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], input=stdin, capture_output=True
+    )
+
+
 def _on(repo: Path, sha: str, ref: str) -> bool:
     return not git(repo, "rev-list", "-1", sha, "--not", ref).strip()
 
@@ -98,9 +166,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--base", required=True, help="tip of the release branch")
     parser.add_argument("--head", required=True, help="tip of the pull request branch")
     parser.add_argument("--main", required=True, help="ref the picks must be on")
+    parser.add_argument(
+        "--unchanged",
+        action="store_true",
+        help="pass only when every commit is an unchanged pick",
+    )
     args = parser.parse_args(argv)
 
     try:
+        if args.unchanged:
+            unchanged = only_unchanged_picks(
+                default_repo(), base=args.base, head=args.head, main_ref=args.main
+            )
+            print(f"unchanged picks of {args.main} only: {unchanged}")
+            return 0 if unchanged else 1
         violations = find_violations(
             default_repo(), base=args.base, head=args.head, main_ref=args.main
         )
