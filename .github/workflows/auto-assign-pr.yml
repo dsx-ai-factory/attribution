@@ -7,6 +7,9 @@ on:
   pull_request_target:
     types:
       - opened
+      - edited
+      - synchronize
+      - reopened
       - ready_for_review
       - review_requested
       - review_request_removed
@@ -38,16 +41,30 @@ jobs:
               assignees: [pullRequest.user.login],
             });
 
+  unchanged-picks:
+    # Review-request events need it too: GitHub's CODEOWNERS request on an unchanged pick must not pick a primary.
+    if: ${{ github.event_name == 'pull_request_target' && (github.event.action != 'edited' || github.event.changes.base) }}
+    uses: ./.github/workflows/unchanged-picks.yml
+    permissions:
+      contents: read
+
   primary-reviewer:
     name: Assign Primary Reviewer
+    needs: unchanged-picks
     # Run on the schedule and on every reviewer request. Anyone with write
     # access can hand the review over by removing the primary. Removing the
-    # team request is the bot's own cleanup and needs no action.
+    # team request is the bot's own cleanup and needs no action. A push to,
+    # reopen of, or retarget of a release pull request can end its unchanged
+    # picks, so it needs a primary then. Also runs when the check fails.
     if: >-
       ${{
-        github.event_name == 'schedule' ||
-        contains(fromJSON('["opened", "ready_for_review", "review_requested"]'), github.event.action) ||
-        (github.event.action == 'review_request_removed' && !github.event.requested_team)
+        !cancelled() && (
+          github.event_name == 'schedule' ||
+          contains(fromJSON('["opened", "ready_for_review", "review_requested"]'), github.event.action) ||
+          (github.event.action == 'review_request_removed' && !github.event.requested_team) ||
+          (contains(fromJSON('["synchronize", "reopened"]'), github.event.action) && startsWith(github.base_ref, 'release/')) ||
+          (github.event.action == 'edited' && github.event.changes.base)
+        )
       }}
     runs-on: ubuntu-latest
     outputs:
@@ -71,6 +88,7 @@ jobs:
           TEAM_TOKEN: ${{ secrets.PR_ASSIGNER_TOKEN }}
           SLACK_USER_IDS: ${{ vars.REVIEWER_SLACK_IDS }}
           ONCALL_SLACK: ${{ vars.REVIEWER_ONCALL_SLACK }}
+          UNCHANGED: ${{ needs.unchanged-picks.outputs.unchanged }}
         run: python3 .github/scripts/assign_reviewer.py
 
   slack-dm:

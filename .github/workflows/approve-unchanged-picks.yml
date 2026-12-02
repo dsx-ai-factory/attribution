@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Approve unchanged picks
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - edited  # A change of base branch fires only "edited"; an approval must not survive it.
+      - synchronize
+      - reopened
+      - ready_for_review
+      - converted_to_draft
+
+# Serialized so a withdrawing run sees what an earlier run approved.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  decide:
+    uses: ./.github/workflows/unchanged-picks.yml
+    permissions:
+      contents: read
+
+  review:
+    needs: decide
+    # Also runs when decide is skipped or fails, to withdraw an earlier approval.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Approve and auto-merge, or withdraw
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          UNCHANGED: ${{ needs.decide.outputs.unchanged }}
+        run: python3 .github/scripts/approve_unchanged_picks.py
