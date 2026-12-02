@@ -234,7 +234,7 @@ def test_discover_by_time_range_converts_to_cluster_tz(mocker):
     assert "--endtime=2026-05-01T09:00:00" in cmd
 
 
-@pytest.mark.parametrize("by_ids", [False, True])
+@pytest.mark.parametrize("by_ids", [False, True], ids=["time-range", "job-ids"])
 def test_a_failed_sacct_query_returns_no_contexts_marks_discovery_incomplete_and_logs_the_cause(mocker, by_ids):
     from datetime import timezone
 
@@ -261,7 +261,7 @@ def test_a_failed_sacct_query_returns_no_contexts_marks_discovery_incomplete_and
     assert any("sacct exited 1: sacct: error: Problem talking to the database" in line for line in logged)
 
 
-@pytest.mark.parametrize("by_ids", [False, True])
+@pytest.mark.parametrize("by_ids", [False, True], ids=["time-range", "job-ids"])
 def test_a_complete_slurm_discovery_clears_the_incomplete_flag(mocker, by_ids):
     from datetime import timezone
 
