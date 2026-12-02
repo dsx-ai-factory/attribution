@@ -9,6 +9,7 @@ payload format but has no consumer, offset, or rebalance state.
 data must supply id, nodes, and timezone-aware start_time/end_time. job_id
 falls back to id; attempt_id to "0"; scheduler to the configured default;
 state to UNKNOWN. Other supported fields retain their ExecutionContext names.
+Fields the context does not declare are kept unchanged under their own names.
 CloudEvent id and source are retained as event_id and event_source. Kubernetes
 namespace, pod_names, and pod_nodes remain extensions, as in the Kueue adapter.
 failed_nodes keeps the full list and supplies the lexicographically first
@@ -52,6 +53,12 @@ class KafkaExecutionContext(ExecutionContext):
     namespace: NotRequired[str]
     pod_names: NotRequired[list[str]]
     pod_nodes: NotRequired[dict[str, str]]
+
+
+# The connector validates or derives every field the context declares, and may
+# drop one on purpose, such as a zero time_limit. Only other `data` fields pass
+# through unchanged, so an event field never overrides that handling.
+_DECLARED_FIELDS = KafkaExecutionContext.__required_keys__ | KafkaExecutionContext.__optional_keys__
 
 
 class EventError(ValueError):
@@ -146,6 +153,7 @@ def _context_from_data(
 
     _validate_timezone(ctx, data.get("timezone"), event_id)
     _copy_optional_fields(ctx, data, event_id)
+    _copy_undeclared_fields(ctx, data)
     return ctx
 
 
@@ -182,6 +190,13 @@ def _copy_optional_fields(ctx: KafkaExecutionContext, data: dict, event_id: str)
         ):
             raise EventError(f"CloudEvent {event_id} pod_nodes must map non-empty pod names to node names")
         ctx["pod_nodes"] = dict(pod_nodes)
+
+
+def _copy_undeclared_fields(ctx: KafkaExecutionContext, data: dict) -> None:
+    """Keep the event fields the context does not declare, unchanged, for outputs."""
+    for key, value in data.items():
+        if key not in _DECLARED_FIELDS and value is not None:
+            ctx[key] = value
 
 
 def _validate_timezone(ctx: KafkaExecutionContext, timezone: object, event_id: str) -> None:

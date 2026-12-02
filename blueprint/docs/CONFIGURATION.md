@@ -577,7 +577,11 @@ The event `data` object uses ExecutionContext field names: `id`, `start_time`,
 `pod_nodes`, and `cluster` are optional. `failed_node` is used when `failed_nodes`
 is absent or empty; otherwise, the lexicographically first entry in
 `failed_nodes` supplies `failed_node`. A `time_limit` of 0 means no limit, and
-the context omits it.
+the context omits it. Any other `data` field, one that the ExecutionContext does
+not declare, is copied into the context unchanged under its own name, so
+outputs can read it: for example, the scheduling domain an attempt ran in, or
+why it ended. A null value counts as absent. The connector does not validate or
+interpret these fields, and they never replace a field it sets.
 CloudEvent `subject`, when it is a non-empty string, is retained as
 `event_subject`; any other value is ignored without skipping the event. `cluster`
 is retained unchanged; the VictoriaLogs and PromQL connectors query it when
