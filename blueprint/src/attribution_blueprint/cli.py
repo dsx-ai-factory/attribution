@@ -378,10 +378,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
-        telemetry.enable_prometheus_endpoint_from_env(os.environ)
+        push = telemetry.enable_metrics_from_env(os.environ)
     except (ValueError, RuntimeError) as e:
         parser.error(str(e))
+    try:
+        return _run(args, parser)
+    finally:
+        if push is not None:
+            push.shutdown()
 
+
+def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """Run the parsed command."""
     for tokens in args.connector or []:
         if is_help_request(tokens):
             try:
