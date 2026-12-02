@@ -4,21 +4,27 @@
 import contextlib
 import errno
 import io
+import json
 import os
+import re
 import signal
 import time
 from functools import partial
 from io import FileIO
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 from loguru import logger
 
-from attribution_blueprint import reporting
+from attribution_blueprint import cli, reporting
 from attribution_blueprint.operations import OperationalRecord
 from attribution_blueprint.reporting import RecordLog, RecordLogs
+from attribution_blueprint.types import Source
 
 from .test_operations_credentials import PASSWORD
+from .test_operations_records import TOKEN
+from .test_orchestrator import _ListOutput, _make_attribution_mock, _make_ctx, _make_obs, _make_pipeline
 
 RECORD: OperationalRecord = {
     "schema_version": "1",
@@ -41,6 +47,19 @@ SECOND_LINE = (
 )
 FIRST_DROP = "operational reporting failed, records are dropped: "
 UNLESS_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root can read a file without read permission")
+LABEL_RULE = (
+    "a label of 1 to 64 ASCII letters, digits, '.', '_' and '-' that starts with a letter or digit "
+    "and contains no credential-like text"
+)
+NO_CONFIG_WARNING = (
+    f"the configuration file name without .toml is not {LABEL_RULE}, "
+    "so the operational records of its pass carry no config"
+)
+NO_INSTALLATION_ID = "reporting.installation_id is required when any reporting setting is set"
+BAD_INSTALLATION_ID = f"reporting.installation_id must be {LABEL_RULE}"
+BAD_PATH = f"reporting.path must be {LABEL_RULE}"
+BAD_LOG_FILE = "reporting.log_file must be a non-empty file path; leave it out to report to stderr"
+WINDOW = '[eca.slurm]\nstart_time = "2026-05-01T00:00:00Z"\nend_time = "2026-05-01T01:00:00Z"\n'
 # logger.add, but no LOGURU_* variable in the shell changes what a sink keeps once the caller gives level and filter
 _add_sink = partial(
     logger.add, format="{message}", colorize=False, serialize=False, backtrace=True, diagnose=True, enqueue=False
@@ -117,12 +136,6 @@ def test_each_record_is_in_the_file_at_once_as_one_compact_json_line_and_nothing
 
     log.close()
     assert warnings_logged == []
-
-
-def test_records_go_to_stderr_without_a_log_file(capsys):
-    RecordLog(None).write(RECORD)
-
-    assert capsys.readouterr().err == LINE
 
 
 @pytest.mark.parametrize(
@@ -361,3 +374,211 @@ def test_record_logs_close_every_log(tmp_path, warnings_logged):
         "operational reporting dropped records: 1",
         "operational reporting dropped records: 1",
     ]
+
+
+# Reporting passes
+
+
+class _Logged:
+    """What the CLI logs: its WARNING messages, and the text of every message at every level, with any traceback."""
+
+    def __init__(self) -> None:
+        self.warnings: list[str] = []
+        self.texts: list[str] = []
+
+    def keep(self, message) -> None:
+        self.texts.append(str(message))
+        if message.record["level"].name == "WARNING":
+            self.warnings.append(message.record["message"])
+
+    def mention(self, text: str) -> bool:
+        return any(text in logged for logged in self.texts)
+
+
+@pytest.fixture
+def cli_env(monkeypatch, tmp_path, mocker):
+    """Run the CLI in ``tmp_path`` on a stub pipeline whose pass succeeds, without NVAB_ or ATTRIBUTION_ variables.
+
+    Yield what the CLI logs, kept by an ``_add_sink`` sink with its own level and filter, added after the CLI's logging
+    setup, so no LOGURU_* variable changes what it keeps. The CLI's next logging setup removes the sink, and the end
+    of the test removes the last one.
+    """
+    monkeypatch.chdir(tmp_path)
+    for name in [name for name in os.environ if name.startswith(("NVAB_", "ATTRIBUTION_"))]:
+        monkeypatch.delenv(name)
+    mocker.patch.object(cli, "AttributionOrchestrator").return_value.last_run_stats = {"attempted": 1, "succeeded": 1}
+    configure = cli._configure_logging
+    logged = _Logged()
+    sinks: list[int] = []
+
+    def configure_and_keep_the_logs() -> None:
+        configure()
+        sinks.append(_add_sink(logged.keep, level=0, filter=None))
+
+    mocker.patch.object(cli, "_configure_logging", side_effect=configure_and_keep_the_logs)
+    yield logged
+    for sink in sinks:
+        with contextlib.suppress(ValueError):  # the CLI's next logging setup removed it
+            logger.remove(sink)
+
+
+def _reporting_section(log_file, *lines: str) -> str:
+    return "\n".join(["[reporting]", 'installation_id = "site-a"', f'log_file = "{log_file}"', *lines])
+
+
+def _records(path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_the_mca_help_lists_reporting_and_its_settings(cli_env, capsys):
+    assert cli.main(["--connector", "help"]) == 0
+    assert "  - reporting\n" in capsys.readouterr().out
+
+    assert cli.main(["--connector", "reporting", "help"]) == 0
+
+    assert capsys.readouterr().out == (
+        "MCA help: reporting\n\nKeys (--connector reporting <key> <value>):\n  - installation_id\n  - path\n  - log_file\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("section", "problem"),
+    [
+        pytest.param('path = "test"', NO_INSTALLATION_ID, id="no-installation-id"),
+        pytest.param('installation_id = ""', BAD_INSTALLATION_ID, id="empty"),
+        pytest.param(f'installation_id = "{"a" * 65}"', BAD_INSTALLATION_ID, id="65-characters"),
+        pytest.param("installation_id = 123", BAD_INSTALLATION_ID, id="number"),
+        pytest.param(f'installation_id = "{TOKEN}"', BAD_INSTALLATION_ID, id="credential-like"),
+        pytest.param('installation_id = "a"\npath = ""', BAD_PATH, id="empty-path"),
+        pytest.param(f'installation_id = "a"\npath = "{TOKEN}"', BAD_PATH, id="credential-like-path"),
+        pytest.param('installation_id = "a"\nlog_file = ""', BAD_LOG_FILE, id="empty-log-file"),
+        pytest.param('installation_id = "a"\nlog_file = 1', BAD_LOG_FILE, id="number-log-file"),
+    ],
+)
+def test_an_invalid_setting_stops_the_cli_with_exit_2_unquoted_after_closing_the_logs(
+    cli_env, tmp_path, capsys, section, problem
+):
+    configs = tmp_path / "configs"
+    configs.mkdir()
+    (configs / "a.toml").write_text(_reporting_section(tmp_path / "missing-dir" / "records.jsonl"))  # drops a record
+    (configs / "b.toml").write_text(f"[reporting]\n{section}\n")
+
+    with pytest.raises(SystemExit) as raised:
+        cli.main(["--configs", str(configs)])
+
+    error = capsys.readouterr().err
+    assert raised.value.code == 2
+    assert f"error: {problem}\n" in error
+    assert TOKEN not in error
+    assert cli_env.warnings[-1] == "operational reporting dropped records: 1"
+    assert not cli_env.mention(TOKEN)
+
+
+def test_a_setting_comes_from_the_cli_then_the_environment_then_the_toml_file(cli_env, tmp_path, monkeypatch):
+    (tmp_path / "hourly.toml").write_text(_reporting_section(tmp_path / "records.jsonl", 'path = "toml"'))
+    monkeypatch.setenv("NVAB_REPORTING_INSTALLATION_ID", "site-b")
+    monkeypatch.setenv("NVAB_REPORTING_PATH", "environment")
+
+    assert cli.main(["--config", "hourly.toml", "--connector", "reporting", "path", "cli"]) == 0
+
+    [record] = _records(tmp_path / "records.jsonl")
+    assert (record["installation_id"], record["path"]) == ("site-b", "cli")
+
+
+def test_each_pass_reports_its_start_with_its_own_identity_before_it_discovers_work(cli_env, tmp_path):
+    log_file = tmp_path / "records.jsonl"
+    (tmp_path / "daily.toml").write_text(_reporting_section(log_file, 'path = "test"'))
+    (tmp_path / "hourly.conf").write_text(_reporting_section(log_file))
+    lines_at_discovery: list[int] = []
+    analyze = cli.AttributionOrchestrator.return_value.analyze
+    analyze.side_effect = lambda **_: lines_at_discovery.append(len(_records(log_file)))
+
+    assert cli.main(["--config", "daily.toml", "--config", "hourly.conf"]) == 0
+
+    daily, hourly = _records(log_file)
+    assert lines_at_discovery == [1, 2]
+    assert (daily["kind"], daily["installation_id"], daily["component"]) == ("pass_started", "site-a", "blueprint")
+    assert (daily["path"], daily["seq"], daily["config"]) == ("test", 0, "daily")
+    assert (hourly["seq"], hourly["config"], "path" in hourly) == (0, "hourly.conf", False)
+    assert re.fullmatch(r"[0-9a-f]{32}", daily["pass_id"])
+    assert daily["pass_id"] != hourly["pass_id"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "warnings"),
+    [
+        pytest.param(["--config", "nightly run.toml"], [NO_CONFIG_WARNING], id="name-that-is-not-a-label"),
+        pytest.param(["--config", f"{TOKEN}.toml"], [NO_CONFIG_WARNING], id="credential-like-name"),
+        pytest.param([], [], id="no-configuration-file"),
+    ],
+)
+def test_a_pass_without_a_label_for_its_configuration_reports_no_config_and_warns_only_about_a_name(
+    cli_env, tmp_path, monkeypatch, capsys, arguments, warnings
+):
+    (tmp_path / "nightly run.toml").write_text("")
+    (tmp_path / f"{TOKEN}.toml").write_text("")
+    monkeypatch.setenv("NVAB_REPORTING_INSTALLATION_ID", "site-a")
+
+    assert cli.main(arguments) == 0
+
+    [line] = [line for line in capsys.readouterr().err.splitlines() if line.startswith('{"schema_version":')]
+    record = json.loads(line)
+    assert (record["kind"], "config" in record) == ("pass_started", False)
+    assert TOKEN not in line
+    assert cli_env.warnings == warnings
+    assert not cli_env.mention(TOKEN)
+
+
+@pytest.mark.parametrize("section", ["", "[reporting]\n"], ids=["no-section", "empty-section"])
+def test_reporting_off_writes_no_record_and_logs_nothing_about_reporting(cli_env, tmp_path, capsys, section):
+    (tmp_path / "nightly run.toml").write_text(section)  # not a label, which reporting would warn about
+
+    assert cli.main(["--config", "nightly run.toml"]) == 0
+
+    assert '"kind":' not in capsys.readouterr().err
+    assert not cli_env.mention("operational")
+
+
+def test_a_record_that_fails_to_build_is_warned_once_by_its_class_and_counted_when_the_cli_ends(cli_env, mocker):
+    mocker.patch.object(reporting, "new_record", side_effect=RuntimeError("reporting bug"))
+
+    assert cli.main(["--connector", "reporting", "installation_id", "site-a"]) == 0
+
+    assert cli_env.warnings == [FIRST_DROP + "RuntimeError", "operational reporting dropped records: 1"]
+    assert not cli_env.mention("reporting bug")
+
+
+def _attribute(mocker, config, toml: str) -> tuple:
+    """Run the CLI on a real orchestrator with stub connectors: two workload attempts, and the second verdict fails."""
+    config.write_text(toml)
+    eca = MagicMock()
+    eca.discover_by_time_range.return_value = [_make_ctx("1"), _make_ctx("2")]
+    collector = MagicMock(source=Source.APPLOG)
+    collector.collect.return_value = [_make_obs(Source.APPLOG)]
+    attribution = _make_attribution_mock()
+    attribution.get_attribution.side_effect = [{"verdict": {}}, RuntimeError("verdict failed")]
+    output = _ListOutput()
+    pipeline = _make_pipeline(eca, [collector], attribution=attribution, output=output)
+    mocker.patch.object(cli, "AttributionOrchestrator", return_value=pipeline)
+    code = cli.main(["--config", str(config)])
+    return code, pipeline.last_run_stats, pipeline.last_run_summaries, output.entries
+
+
+@pytest.mark.parametrize("log_file", ["records.jsonl", "missing-dir/records.jsonl"], ids=["writable", "unwritable"])
+def test_verdicts_outputs_counters_and_the_exit_code_are_the_same_with_reporting_on_or_off(
+    cli_env, tmp_path, mocker, log_file
+):
+    with_reporting = _attribute(mocker, tmp_path / "on.toml", _reporting_section(tmp_path / log_file, WINDOW))
+
+    assert with_reporting == _attribute(mocker, tmp_path / "off.toml", WINDOW)
+    assert with_reporting[:2] == (0, {"attempted": 2, "succeeded": 1, "conflicted": 0})
+
+
+def test_the_logs_close_before_the_final_metrics_push(cli_env, mocker):
+    push = mocker.patch.object(cli.telemetry, "enable_metrics_from_env").return_value
+    close = mocker.spy(reporting.RecordLogs, "close")
+    push.shutdown.side_effect = lambda: close.assert_called_once()
+
+    assert cli.main([]) == 0
+
+    push.shutdown.assert_called_once()

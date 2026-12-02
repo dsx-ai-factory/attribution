@@ -296,7 +296,8 @@ def test_prometheus_endpoint():
             """
 import os
 import socket
-from urllib.request import urlopen
+from urllib.request import ProxyHandler, build_opener
+from attribution_blueprint.reporting import RecordLog
 from attribution_blueprint.telemetry import (
     QueryTruncation,
     enable_prometheus_endpoint_from_env,
@@ -319,7 +320,8 @@ except ValueError:
     pass
 record_paginated_query("scrape_test", "read", entries=3, pages=1, truncations={QueryTruncation.PAGE_LIMIT})
 record_series("scrape_test", "read", 2)
-with urlopen(f"http://127.0.0.1:{port}/metrics", timeout=5) as response:
+RecordLog(None).drop(RuntimeError())
+with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/metrics", timeout=5) as response:
     print(response.read().decode())
 """,
         ],
@@ -340,8 +342,12 @@ with urlopen(f"http://127.0.0.1:{port}/metrics", timeout=5) as response:
         "attribution_connector_query_pages_bucket",
         "attribution_connector_query_series_bucket",
         "attribution_connector_query_truncations_total",
+        "attribution_reporting_dropped_total",
+        "attribution_reporting_last_dropped_timestamp_seconds",
     ):
         assert name in result.stdout
+    # the drop counter's HELP text
+    assert "Operational records that were invalid or could not be built or written." in result.stdout
     assert 'connector="scrape_test"' in result.stdout
     assert 'operation="read"' in result.stdout
     assert 'error_type="ValueError"' in result.stdout

@@ -34,6 +34,7 @@ from attribution_blueprint.connectors.metrics import MetricsConnector
 from attribution_blueprint.connectors.outputs import OutputConnector
 from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.mca_registry import _PARAM
+from attribution_blueprint.reporting import ReportingSettings
 from attribution_blueprint.types import Source
 
 # --- Schema ------------------------------------------------------------------
@@ -51,6 +52,11 @@ if "attribution" not in _registry._FRAMEWORKS:
     )
 if "workload" not in _registry._FRAMEWORKS:
     _registry.register_framework(name="workload", direct_params={"gpus_per_node": _PARAM})
+if "reporting" not in _registry._FRAMEWORKS:
+    _registry.register_framework(
+        name="reporting",
+        direct_params={"installation_id": _PARAM, "path": _PARAM, "log_file": _PARAM},
+    )
 
 # Auto-discover every connector package under attribution_blueprint.connectors.
 # Each package registers its framework and/or component via side-effect imports
@@ -559,6 +565,7 @@ class Config:
     log_connectors: list[LogConnector]
     metrics_connectors: list[MetricsConnector]
     gpus_per_node: int | None = None
+    reporting: ReportingSettings | None = None
 
 
 def _coerce_int(value: Any, field: str) -> int:
@@ -616,6 +623,8 @@ def _component_or_raise(framework: str, name: str):
 
 
 def build_config(merged: dict) -> Config:
+    reporting = ReportingSettings.from_section(merged.get("reporting"))
+
     attr = merged.get("attribution") or {}
     service_url = attr.get("service_url", "http://localhost:8080")
     timeout = _coerce_float(attr.get("timeout_seconds", 60.0), "attribution.timeout_seconds")
@@ -648,6 +657,7 @@ def build_config(merged: dict) -> Config:
         log_connectors=log_connectors,
         metrics_connectors=metrics_connectors,
         gpus_per_node=gpus_per_node,
+        reporting=reporting,
     )
 
 
