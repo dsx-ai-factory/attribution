@@ -6,15 +6,18 @@ import re
 from typing import NotRequired, TypedDict
 
 from loguru import logger
+from requests import RequestException
 
+from attribution_blueprint.connectors import request_failure_reason
 from attribution_blueprint.connectors.auth import Auth
 from attribution_blueprint.connectors.cluster import query_cluster
 from attribution_blueprint.connectors.metrics.promql.client import (
     PrometheusClient,
+    PromQLStatusError,
     re2_escape,
 )
 from attribution_blueprint.connectors.metrics.promql.templates import TEMPLATES
-from attribution_blueprint.exceptions import MCAError
+from attribution_blueprint.exceptions import MCAError, PartialCollectionError
 from attribution_blueprint.types import (
     ExecutionContext,
     Observation,
@@ -157,6 +160,9 @@ class PromQLMetricsConnector:
         # Escape RE2 metacharacters without escaping hyphens. Bundled templates
         # place this regex in a backtick raw string to preserve its backslashes.
         nodes_regex = "|".join(re2_escape(n) for n in nodes)
+        issues: list[str] = []
+        first_error: Exception | None = None
+        answered = 0
         for name, tmpl in self._templates.items():
             try:
                 query = tmpl.format(
@@ -168,9 +174,28 @@ class PromQLMetricsConnector:
                 )
             except KeyError as e:
                 logger.warning(f"promql template {name!r} missing kwarg {e}; skipping")
+                issues.append(f"template {name!r} is missing {e}")
                 continue
-            samples.extend(self._query_range(name, query, start_s, end_s, cluster))
+            # One failed query leaves the others' evidence usable; the collection is then partial, not ok.
+            try:
+                samples.extend(self._query_range(name, query, start_s, end_s, cluster))
+            except (RequestException, PromQLStatusError) as e:
+                reason = request_failure_reason(e) if isinstance(e, RequestException) else e.reason
+                detail = f": {e.detail}" if isinstance(e, PromQLStatusError) and e.detail else ""
+                logger.warning(f"promql query {name!r} failed: {reason}{detail}")
+                issues.append(f"query {name!r}: {reason}")
+                first_error = first_error or e
+                continue
+            answered += 1
 
+        if first_error is not None and answered == 0:
+            raise first_error
+        observations = self._observations(context, samples)
+        if issues:
+            raise PartialCollectionError("; ".join(issues), observations)
+        return observations
+
+    def _observations(self, context: ExecutionContext, samples: list[PrometheusMetricEntry]) -> list[Observation]:
         if not samples:
             return []
         return [
@@ -188,8 +213,9 @@ class PromQLMetricsConnector:
     ) -> list[PrometheusMetricEntry]:
         """Fetch and map range samples, skipping missing node labels and invalid timestamps.
 
-        API error statuses and non-list results are logged and skipped by the
-        client; transport, HTTP, JSON and other malformed-data exceptions propagate.
+        A response without usable success, including a success without a result list, raises PromQLStatusError;
+        transport, HTTP and JSON failures raise RequestException. Series without a node label and points with invalid
+        timestamps are skipped.
         """
         result = self._client.query_range(
             name=name,
@@ -197,6 +223,7 @@ class PromQLMetricsConnector:
             start=start_s,
             end=end_s,
             step=self._step,
+            raise_on_status=True,
         )
         out: list[PrometheusMetricEntry] = []
         for series in result:

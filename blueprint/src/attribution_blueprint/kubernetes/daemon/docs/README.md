@@ -178,6 +178,28 @@ resource `kind`, accepts an optional `name`, and returns matching retained
 controller histories with resource snapshots, Pod placements, and watch
 coverage. Each history item exposes snapshots under the `snapshots` key.
 
+### Metrics
+
+Set `metrics.enabled=true` in the chart to serve a Prometheus scrape endpoint on
+`metrics.port`, 9464 by default. When you run the daemon yourself, set
+`ATTRIBUTION_METRICS_ADDR` to the `host:port` to listen on, and install
+`nvidia-attribution-blueprint[metrics]`, which the endpoint needs.
+The image includes the `metrics` extra. Each
+gauge carries `cluster_id`, from `--cluster-id`, and `watch_namespace`, the
+namespace the daemon watches. They are not named `cluster` and `namespace`,
+which a scraper attaches itself and would otherwise rename to
+`exported_cluster` and `exported_namespace`. The names are as Prometheus shows
+them:
+
+| Metric | Meaning |
+| --- | --- |
+| `attribution_daemon_ready` | 1 while `/readyz` would report ready, otherwise 0. |
+| `attribution_daemon_watches_disabled` | Optional watches the daemon has disabled, such as for a missing API. |
+| `attribution_daemon_coverage_gaps` | History gaps detected and not yet recovered. Left out of a scrape when the store cannot be read. |
+
+Set `metrics.podAnnotations` to the annotations your scraper uses to discover
+the endpoint.
+
 ## Troubleshooting
 
 **The daemon is not ready**
