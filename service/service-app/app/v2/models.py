@@ -71,9 +71,15 @@ class AttributorWorkloadInfoV2(HashableModel):
     username: str
     last_tflops_time: Optional[datetime] = None
     framework: str
-    # Addresses of the job's processes, such as pod IPs, mapped to the node each runs on.
-    # Rules that find an address in a log line use it to name the node.
-    address_nodes: dict[str, str] | None = None
+    address_nodes: dict[str, str] | None = Field(
+        default=None,
+        description=(
+            "Addresses the job's log lines may name, such as pod or node IPs, mapped to the node each "
+            "belongs to. Rules that find an address in a line's text, such as the `ip=` of a Ray prefix "
+            "or an NCCL peer, use it to name the node. Declared `resources` hostnames are not resolved "
+            "through it."
+        ),
+    )
 
 
 class AttributorInfoV2(HashableModel):

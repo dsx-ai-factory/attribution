@@ -30,7 +30,7 @@ from attribution_lib.observation.inbound import (
     Observation as LibObservation,
 )
 from attribution_lib.rules import CollectorRule, RuleId, RuleParameters
-from attribution_lib.utils import hostname_mapping
+from attribution_lib.utils import extended_hostname_mapping
 from loguru import logger
 from pydantic import ConfigDict, Field, field_validator
 
@@ -297,7 +297,9 @@ class AttributorWrapper:
             try:
                 logger.debug(f"Ingesting observation for attributor {self.id}")
                 # Rules resolve addresses while extracting events at ingest, and again when attributing.
-                with hostname_mapping(self._address_nodes):
+                # The workload's map is layered over any mapping the caller set, such as an embedding
+                # runtime's reverse-DNS snapshot, and wins where both name an address.
+                with extended_hostname_mapping(self._address_nodes):
                     _id = self.attributor.ingest(observation.to_lib_observation(self.attributor.job_info))
                 self.last_access_time = datetime.now()
                 logger.debug(f"Successfully ingested observation for attributor {self.id}, returned ingest_id: {_id}")
@@ -337,7 +339,7 @@ class AttributorWrapper:
             logger.debug(f"Starting attribution for attributor {self.id}")
             try:
                 recorder = _GuardedRecorder(str(self.attributor.job_info.id)) if include_decision_graph else None
-                with hostname_mapping(self._address_nodes):
+                with extended_hostname_mapping(self._address_nodes):
                     result = self.attributor.attribute(
                         self._checkpoint_backend,
                         recorder=recorder,

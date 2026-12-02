@@ -1626,7 +1626,8 @@
                 "type": "null"
               }
             ],
-            "title": "Address Nodes"
+            "title": "Address Nodes",
+            "description": "Addresses the job's log lines may name, such as pod or node IPs, mapped to the node each belongs to. Rules that find an address in a line's text, such as the `ip=` of a Ray prefix or an NCCL peer, use it to name the node. Declared `resources` hostnames are not resolved through it."
           }
         },
         "type": "object",
