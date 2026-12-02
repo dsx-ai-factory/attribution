@@ -156,13 +156,3 @@ def test_deserialization():
 
     assert model.resources == AllJobResources
     assert Node(hostname="host_x") in model.resources
-
-
-def test_replica_address_serializes_only_when_set():
-    assert Replica(name="pod_a").model_dump() == {"kind": "replica", "key": "pod_a", "name": "pod_a"}
-    assert Replica(name="pod_a", address="192.0.2.1").model_dump() == {
-        "kind": "replica",
-        "key": "pod_a",
-        "name": "pod_a",
-        "address": "192.0.2.1",
-    }

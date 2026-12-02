@@ -71,6 +71,9 @@ class AttributorWorkloadInfoV2(HashableModel):
     username: str
     last_tflops_time: Optional[datetime] = None
     framework: str
+    # Addresses of the job's processes, such as pod IPs, mapped to the node each runs on.
+    # Rules that find an address in a log line use it to name the node.
+    address_nodes: dict[str, str] | None = None
 
 
 class AttributorInfoV2(HashableModel):
@@ -79,6 +82,10 @@ class AttributorInfoV2(HashableModel):
     workload: AttributorWorkloadInfoV2
     metadata: AttributorMetadata
     parameters: AttributionParameters = Field(default_factory=AttributionParameters)
+
+    def address_nodes(self) -> dict[str, str]:
+        """Return the workload's address-to-node map, empty when none was sent."""
+        return self.workload.address_nodes or {}
 
     def to_lib_jobinfo(self) -> JobInfo:
         """Translate the V2 wire payload into a lib ``JobInfo`` for attribution."""

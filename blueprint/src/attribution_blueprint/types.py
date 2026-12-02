@@ -54,6 +54,9 @@ class ExecutionContext(TypedDict):
     # Per-Pod scheduler placement with source provenance. Kueue populates
     # this from live Pods and durable PlacementRecords when available.
     pod_placements: NotRequired[list[dict]]
+    # Process addresses (such as pod IPs) mapped to their nodes. Log connectors
+    # with an `ip_field` fill this during collection.
+    address_nodes: NotRequired[dict[str, str]]
     # True only when every scheduler-required Kubernetes watch continuously
     # covered this reconstructed attempt's full time interval.
     history_complete: NotRequired[bool]
@@ -95,9 +98,6 @@ class NodeResource(TypedDict):
 class ReplicaResource(TypedDict):
     kind: Literal["replica"]
     name: str
-    # Address of the process that wrote the entry, such as a pod IP. The service maps it
-    # to the entry's node so rules can resolve the address when a log line names it.
-    address: NotRequired[str]
 
 
 ResourceSet = Literal["AllJobResources"] | list[NodeResource | ReplicaResource]

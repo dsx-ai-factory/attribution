@@ -57,18 +57,13 @@ Omitted or null means no resources are declared. Otherwise either the exact stri
 ```json
 "resources": [{"kind": "node", "hostname": "node-a"}]
 "resources": [{"kind": "node", "hostname": "node-a"}, {"kind": "replica", "name": "worker-0"}]
-"resources": [{"kind": "node", "hostname": "node-a"}, {"kind": "replica", "name": "worker-0", "address": "198.51.100.21"}]
 "resources": "AllJobResources"
 ```
 
-* The only valid kinds are `node` (key `hostname`) and `replica` (key `name`, optional `address`), and no other kinds or keys are supported
+* The only valid kinds are `node` (key `hostname`) and `replica` (key `name`), and no other kinds or keys are supported
 * Exactly one `node` per entry is honored; more than one is handled as the Node table says
   * Replicas are recorded alongside it but are not attributed on
   * An array with replicas and no node counts as declaring no node
-* A replica's `address` is the address of the process that wrote the entry, such as a pod IP.
-  The service maps it to the entry's declared node, and rules that find that address in a log
-  line of the same observation resolve it to the node. Only entries inside the observation's
-  `time_interval` count, and an address declared on more than one node names neither.
 * The hostname is compared in lowercase against the workload's node list, and a
   fully qualified name matches its short form. **IP addresses are not resolved.**
 * `"AllJobResources"` counts the entry against every node of the workload and

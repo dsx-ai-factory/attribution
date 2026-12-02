@@ -312,13 +312,16 @@ def test_custom_node_field_and_replica_resource(mocker):
     ]
 
 
-def test_ip_field_puts_each_rows_address_on_its_replica(mocker):
+def test_ip_field_maps_each_address_to_the_node_of_its_rows(mocker):
     text = _ndjson(
         [
-            _row("2026-01-15T05:00:00Z", "a", host_name="node-11", pod="worker-0", pod_ip="192.0.2.1"),
-            _row("2026-01-15T05:00:01Z", "b", host_name="node-12", pod="worker-1"),
-            # Without a pod there is no replica to carry the address.
+            _row("2026-01-15T05:00:00Z", "a", host_name="node-11", pod_ip="192.0.2.1"),
+            _row("2026-01-15T05:00:01Z", "b", host_name="node-11", pod_ip="192.0.2.1"),
             _row("2026-01-15T05:00:02Z", "c", host_name="node-12", pod_ip="192.0.2.2"),
+            # The same address on two nodes names neither.
+            _row("2026-01-15T05:00:03Z", "d", host_name="node-11", pod_ip="192.0.2.3"),
+            _row("2026-01-15T05:00:04Z", "e", host_name="node-12", pod_ip="192.0.2.3"),
+            _row("2026-01-15T05:00:05Z", "f", host_name="node-12"),
         ]
     )
     mocker.patch("requests.Session.post", return_value=_response(text, mocker))
@@ -326,23 +329,8 @@ def test_ip_field_puts_each_rows_address_on_its_replica(mocker):
 
     observations = _connector(ip_field="pod_ip").collect(context)
 
-    assert [entry["resources"] for entry in json.loads(observations[0]["body"])] == [
-        [{"kind": "node", "hostname": "node-11"}, {"kind": "replica", "name": "worker-0", "address": "192.0.2.1"}],
-        [{"kind": "node", "hostname": "node-12"}, {"kind": "replica", "name": "worker-1"}],
-        [{"kind": "node", "hostname": "node-12"}],
-    ]
-
-
-def test_without_ip_field_replicas_carry_no_address(mocker):
-    text = _ndjson([_row("2026-01-15T05:00:00Z", "a", host_name="node-11", pod="worker-0", pod_ip="192.0.2.1")])
-    mocker.patch("requests.Session.post", return_value=_response(text, mocker))
-
-    observations = _connector().collect(_context())
-
-    assert json.loads(observations[0]["body"])[0]["resources"] == [
-        {"kind": "node", "hostname": "node-11"},
-        {"kind": "replica", "name": "worker-0"},
-    ]
+    assert context["address_nodes"] == {"192.0.2.1": "node-11", "192.0.2.2": "node-12"}
+    assert [entry["body"] for entry in json.loads(observations[0]["body"])] == ["a", "b", "c", "d", "e", "f"]
 
 
 def test_message_and_cloud_event_envelopes(mocker):
