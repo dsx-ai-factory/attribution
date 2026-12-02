@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.1.0rc2] - 2026-12-02
+
+### Bug Fixes
+- Reject a rank listed under more than one node (#462)
+
 ## [2.1.0rc1] - 2026-11-20
 
 ### Features
