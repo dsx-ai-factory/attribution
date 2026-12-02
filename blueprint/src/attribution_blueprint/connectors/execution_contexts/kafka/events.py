@@ -154,8 +154,12 @@ def _context_from_data(
     default_scheduler: str,
     workload_type: str,
     event_subject: str | None = None,
-) -> KafkaExecutionContext:
-    """Validate an event `data` object and build an ExecutionContext from it."""
+) -> tuple[KafkaExecutionContext, list[str]]:
+    """Validate an event `data` object and build an ExecutionContext from it.
+
+    Also returns the names of the event fields that could not be copied, so the
+    caller can report them.
+    """
     allocations, dropped_ips = None, 0
     if data.get("allocations") is not None:
         # The derived flat fields replace any sent alongside and validate as usual.
@@ -192,8 +196,8 @@ def _context_from_data(
         logger.warning(
             f"kafka ECA: dropped {dropped_ips} invalid replica IP(s) from CloudEvent {event_id} (context {ctx_id})"
         )
-    _copy_undeclared_fields(ctx, data)
-    return ctx
+    dropped = _copy_undeclared_fields(ctx, data)
+    return ctx, dropped
 
 
 def _allocations(raw: object, event_id: str) -> tuple[list[NodeAllocation], int]:
@@ -306,19 +310,22 @@ def _copy_optional_fields(ctx: KafkaExecutionContext, data: dict, event_id: str)
         ctx["pod_nodes"] = dict(pod_nodes)
 
 
-def _copy_undeclared_fields(ctx: KafkaExecutionContext, data: dict) -> None:
+def _copy_undeclared_fields(ctx: KafkaExecutionContext, data: dict) -> list[str]:
     """Copy the other event fields for outputs, which write the context as JSON.
 
     The context shares no list or object with the event. A value that strict
-    JSON cannot hold, such as NaN, or one nested too deeply to copy, is left out.
+    JSON cannot hold, such as NaN, or one nested too deeply to copy, is left out,
+    and its field name is returned.
     """
+    dropped = []
     for key, value in data.items():
         if key in _NOT_COPIED or value is None:
             continue
         try:
             ctx[key] = json.loads(json.dumps(value, allow_nan=False))
         except (ValueError, RecursionError):
-            continue
+            dropped.append(key)
+    return dropped
 
 
 def _validate_timezone(ctx: KafkaExecutionContext, timezone: object, event_id: str) -> None:

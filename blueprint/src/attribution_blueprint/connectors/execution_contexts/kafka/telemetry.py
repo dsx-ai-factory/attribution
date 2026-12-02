@@ -55,6 +55,11 @@ _raw_delivered = _meter.create_counter(
 _skipped = _meter.create_counter(
     "attribution.kafka.consumer.skipped", unit="{record}", description="Records skipped as filtered or malformed."
 )
+_fields_dropped = _meter.create_counter(
+    "attribution.kafka.consumer.fields.dropped",
+    unit="{field}",
+    description="Event data fields left out of an accepted record's context because strict JSON cannot hold them.",
+)
 _acknowledged = _meter.create_counter(
     "attribution.kafka.consumer.acknowledged", unit="{record}", description="Receipts acknowledged for the first time."
 )
@@ -137,6 +142,10 @@ class ConsumerMetrics:
     def skipped(self, key: PartitionKey, reason: SkipReason) -> None:
         """Count one record that produced no context."""
         _skipped.add(1, {**self._labels(key), "reason": reason})
+
+    def fields_dropped(self, key: PartitionKey, count: int) -> None:
+        """Count event fields left out of an accepted record's context."""
+        _fields_dropped.add(count, self._labels(key))
 
     def acknowledged(self, key: PartitionKey) -> None:
         """Count one first-time acknowledgement."""

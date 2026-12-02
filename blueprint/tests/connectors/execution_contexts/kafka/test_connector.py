@@ -9,6 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
+from loguru import logger
 
 from attribution_blueprint.connectors.execution_contexts.kafka import (
     KafkaExecutionContextAdapter,
@@ -989,6 +990,21 @@ def test_event_fields_that_strict_json_cannot_hold_are_left_out():
     assert {"nan", "metrics"}.isdisjoint(context)
     assert context["kept"] == [1.5]
     json.dumps(context, default=str, allow_nan=False)
+
+
+def test_left_out_event_fields_are_counted_and_logged():
+    event = _events()[0]
+    event["data"] |= {"nan": float("nan"), "metrics": {"loss": float("inf")}}
+    eca, _ = _make_eca(_structured([event]))
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
+    try:
+        eca.discover()
+    finally:
+        logger.remove(sink)
+    assert eca.last_discovery_stats["dropped_fields"] == 2
+    assert eca.last_discovery_stats["accepted"] == 1
+    assert sum("left out event fields ['nan', 'metrics']" in line for line in logged) == 1
 
 
 @pytest.mark.parametrize(
