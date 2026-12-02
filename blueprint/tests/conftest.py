@@ -3,10 +3,64 @@
 
 """Fixtures shared by the Blueprint test modules."""
 
+import os
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
+
 import pytest
+from loguru import logger
 from opentelemetry import metrics
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _shell_settings_cleared() -> Iterator[None]:
+    """Remove proxy variables and OTEL_SDK_DISABLED from the environment for the session.
+
+    A proxy variable sends requests for the loopback servers that tests start
+    to the proxy, and OTEL_SDK_DISABLED=true makes each SDK meter provider
+    hand out meters that record nothing. Child processes that tests start
+    inherit the cleared environment.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        for name in list(os.environ):
+            if name.lower().endswith("_proxy") or name == "OTEL_SDK_DISABLED":
+                patch.delenv(name)
+        yield
+
+
+@pytest.fixture
+def captured_logs() -> Callable[[str], AbstractContextManager[list[str]]]:
+    """Return a function that takes a level and returns a log-collecting context manager.
+
+    The context manager yields a list of the text of each log message at that
+    level or above. loguru takes the defaults of `logger.add` from LOGURU_*
+    variables when it is imported, so the sink sets every one of those options.
+    """
+
+    @contextmanager
+    def capture(level: str) -> Iterator[list[str]]:
+        messages: list[str] = []
+        sink = logger.add(
+            messages.append,
+            level=level,
+            format="{message}",
+            filter=None,
+            colorize=False,
+            serialize=False,
+            backtrace=False,
+            diagnose=False,
+            enqueue=False,
+            context=None,
+            catch=False,
+        )
+        try:
+            yield messages
+        finally:
+            logger.remove(sink)
+
+    return capture
 
 
 @pytest.fixture(scope="session")
