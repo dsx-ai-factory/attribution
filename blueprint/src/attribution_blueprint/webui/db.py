@@ -246,6 +246,9 @@ def _connect(path: str) -> sqlite3.Connection:
 # more headroom is needed.
 DEFAULT_RUN_LIMIT = 5000
 
+# julianday() rounds to the millisecond: same-offset end times .0001 s and .0004 s tie on it; the text key orders them.
+_NEWEST_END_TIME_FIRST = "julianday(c.end_time) DESC, c.end_time DESC"
+
 
 def _escape_like(value: str) -> str:
     """Escape SQLite LIKE wildcard characters.
@@ -475,7 +478,7 @@ def list_runs(
             job_query=job_query,
         )
         sql = _append_where(sql, clauses)
-        sql += " ORDER BY c.end_time DESC LIMIT ?"
+        sql += f" ORDER BY {_NEWEST_END_TIME_FIRST} LIMIT ?"
         params.append(limit)
         rows = conn.execute(sql, tuple(params)).fetchall()
     return [_row_to_run(r) for r in rows]
@@ -560,7 +563,7 @@ def list_runs_page(
             clauses,
         )
         list_sql = _append_where(_run_select_sql(conn), clauses)
-        list_sql += " ORDER BY c.end_time DESC LIMIT ? OFFSET ?"
+        list_sql += f" ORDER BY {_NEWEST_END_TIME_FIRST} LIMIT ? OFFSET ?"
         total = conn.execute(count_sql, tuple(params)).fetchone()["n"]
         rows = conn.execute(
             list_sql,
