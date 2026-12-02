@@ -26,6 +26,9 @@ class IngestionReport(TypedDict):
     status: Literal["ok", "partial", "error", "empty"]
     attempted: int
     failed: int
+    rejected: int
+    duplicates: int
+    invalid: int
     empty: int
     accepted: int
     dropped: dict[str, int]

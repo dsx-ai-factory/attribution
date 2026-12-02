@@ -10,12 +10,15 @@ from pathlib import Path
 
 import pytest
 from nvidia_attribution_client import ApiException, AttributorInfoV2, DuplicateAttributorError, ObservationV2
+from urllib3.exceptions import ProtocolError
 
 from attribution_blueprint.connectors.attribution import (
     AttributionConnector,
     AttributorConflictError,
     ObservationConflictError,
+    ObservationRejectedError,
 )
+from attribution_blueprint.exceptions import BlueprintComponentError
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.webui.attribution_detail import _validate_graph
 
@@ -23,13 +26,16 @@ FIXTURES = json.loads((Path(__file__).parents[2] / "fixtures" / "service_respons
 
 _TRANSPORT = "nvidia_attribution_client.rest.RESTClientObject.request"
 
+# Evidence text that a Service error body can carry back; it must never reach logs or results.
+_EVIDENCE = "NVRM: Xid 79, GPU has fallen off the bus"
+
 
 class _FakeResponse:
     """Stand-in for the client's RESTResponse: `read()` first, then `.data`."""
 
     def __init__(self, status: int, body: dict | None):
         self.status = status
-        self.reason = ""
+        self.reason = HTTPStatus(status).phrase
         self.data = b"" if body is None else json.dumps(body).encode()
         self.headers = {"content-type": "application/json"}
 
@@ -37,9 +43,11 @@ class _FakeResponse:
         return self.data
 
 
-def _transport(mocker, *responses: _FakeResponse):
-    if len(responses) == 1:
-        return mocker.patch(_TRANSPORT, return_value=responses[0])
+# The Service's library-error handler answers with the exception's repr, which can carry evidence.
+_LIBRARY_ERROR = _FakeResponse(HTTPStatus.INTERNAL_SERVER_ERROR, {"body": f"AttributionError({_EVIDENCE!r})"})
+
+
+def _transport(mocker, *responses: _FakeResponse | Exception):
     return mocker.patch(_TRANSPORT, side_effect=list(responses))
 
 
@@ -99,6 +107,26 @@ def test_create_attributor_posts_and_returns_id(mocker):
     assert kwargs["headers"]["Content-Type"] == "application/json"
 
 
+def _orchestrator(mocker, collectors: list, output) -> AttributionOrchestrator:
+    """Return an orchestrator over one discovered context with a real connector; tests stub only its HTTP transport."""
+    eca = mocker.Mock()
+    eca.discover.return_value = [
+        {
+            "id": "ctx-1",
+            "nodes": ["node-001"],
+            "start_time": datetime(2026, 5, 1, 12, tzinfo=timezone.utc),
+            "end_time": datetime(2026, 5, 1, 12, 30, tzinfo=timezone.utc),
+        }
+    ]
+    return AttributionOrchestrator(
+        execution_context_adapters=[eca],
+        log_connectors=collectors,
+        metrics_connectors=[],
+        attribution=AttributionConnector("http://svc:8000"),
+        outputs=[output],
+    )
+
+
 def test_duplicate_blueprint_run_does_not_claim_or_delete_existing_session(mocker):
     """A 409 identifies another caller's session; it does not transfer ownership."""
     warning = mocker.patch("loguru.logger.warning")
@@ -111,25 +139,10 @@ def test_duplicate_blueprint_run_does_not_claim_or_delete_existing_session(mocke
         _FakeResponse(HTTPStatus.OK, FIXTURES["attribution_response"]),
         _FakeResponse(HTTPStatus.NO_CONTENT, None),
     )
-    eca = mocker.Mock()
-    eca.discover.return_value = [
-        {
-            "id": "ctx-1",
-            "nodes": ["node-001"],
-            "start_time": datetime(2026, 5, 1, 12, tzinfo=timezone.utc),
-            "end_time": datetime(2026, 5, 1, 12, 30, tzinfo=timezone.utc),
-        }
-    ]
     collector = mocker.Mock(source="syslog")
     collector.collect.return_value = [json.loads(_observation().to_json())]
     output = mocker.Mock()
-    pipeline = AttributionOrchestrator(
-        execution_context_adapters=[eca],
-        log_connectors=[collector],
-        metrics_connectors=[],
-        attribution=AttributionConnector("http://svc:8000"),
-        outputs=[output],
-    )
+    pipeline = _orchestrator(mocker, [collector], output)
 
     assert pipeline.analyze() == []
 
@@ -165,15 +178,118 @@ def test_ingest_observation_posts_and_returns_response(mocker):
     assert kwargs["body"]["context"]["source"] == "syslog"
 
 
-def test_ingest_observation_http_error_raises_bounded_message(mocker):
-    _transport(mocker, _FakeResponse(HTTPStatus.UNPROCESSABLE_ENTITY, {"detail": "x" * 10000}))
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (HTTPStatus.BAD_REQUEST, "Service rejected the observation with HTTP 400"),
+        (HTTPStatus.NOT_FOUND, "Service rejected the observation with HTTP 404"),
+        (HTTPStatus.CONFLICT, "Service rejected the observation with HTTP 409"),
+    ],
+    ids=["bad-request", "expired-attributor", "unrecognized-conflict"],
+)
+def test_ingest_observation_4xx_raises_rejection_naming_only_the_status(mocker, status, message):
+    _transport(mocker, _FakeResponse(status, {"detail": _EVIDENCE}))
 
-    conn = AttributionConnector("http://svc:8000")
+    # Callers that caught the RuntimeError raised before this error existed still catch it.
     with pytest.raises(RuntimeError) as excinfo:
-        conn.ingest_observation("attr-7", _observation())
+        AttributionConnector("http://svc:8000").ingest_observation("attr-7", _observation())
 
-    assert str(excinfo.value).startswith("HTTP 422")
-    assert len(str(excinfo.value)) < 400
+    assert type(excinfo.value) is ObservationRejectedError
+    assert isinstance(excinfo.value, BlueprintComponentError)
+    assert (excinfo.value.status, str(excinfo.value)) == (status, message)
+    assert isinstance(excinfo.value.__cause__, ApiException)
+    assert str(pickle.loads(pickle.dumps(excinfo.value))) == message
+
+
+def test_ingest_observation_5xx_keeps_runtime_error(mocker):
+    """An HTTP 5xx still raises a plain RuntimeError, so callers handle it as before."""
+    _transport(mocker, _LIBRARY_ERROR)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        AttributionConnector("http://svc:8000").ingest_observation("attr-7", _observation())
+
+    assert type(excinfo.value) is RuntimeError
+
+
+def test_ingestion_report_counts_each_service_outcome_without_response_bodies(mocker):
+    """Through the real connector, each outcome has its own count, and no response body is logged or stored."""
+    warning = mocker.patch("loguru.logger.warning")
+    _transport(
+        mocker,
+        _FakeResponse(HTTPStatus.CREATED, FIXTURES["create_response"]),
+        _FakeResponse(HTTPStatus.OK, FIXTURES["ingest_response"]),
+        _FakeResponse(HTTPStatus.CONFLICT, {"model_type": "DuplicateObservationError", "obs_id": 42}),
+        _FakeResponse(HTTPStatus.UNPROCESSABLE_ENTITY, {"body": {"body": _EVIDENCE}}),  # echoes the request
+        _LIBRARY_ERROR,
+        _FakeResponse(HTTPStatus.OK, FIXTURES["attribution_response"]),
+        _FakeResponse(HTTPStatus.NO_CONTENT, None),
+    )
+    observation = json.loads(_observation().to_json())
+    sending = mocker.Mock(source="syslog")
+    # The first observation fails validation on a nested field and on its body, which is not a string.
+    invalid = {**observation, "context": {**observation["context"], "is_prefiltered": _EVIDENCE}, "body": [_EVIDENCE]}
+    sending.collect.return_value = [invalid] + [observation] * 4
+    output = mocker.Mock()
+
+    _orchestrator(mocker, [sending], output).analyze()
+
+    _, result = output.write.call_args.args
+    reason = "observation failed validation and was not sent: context.is_prefiltered (bool_type), body (string_type)"
+    assert result["ingestion_reports"] == [
+        {
+            "connector": "Mock",
+            "source": "syslog",
+            "status": "partial",
+            "attempted": 5,
+            "failed": 3,
+            "rejected": 1,
+            "duplicates": 1,
+            "invalid": 1,
+            "empty": 0,
+            "accepted": 1,
+            "dropped": {},
+            "reason": reason,
+        }
+    ]
+    assert [call.args for call in warning.call_args_list] == [
+        (f"ingest_observation failed for ctx ctx-1 source=syslog: {reason}",),
+        ("ingest_observation failed for ctx ctx-1 source=syslog: Service rejected the observation with HTTP 422",),
+        ("ingest_observation failed for ctx ctx-1 source=syslog: HTTP 500 Internal Server Error",),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("call", "failure", "message"),
+    [
+        ("create", _LIBRARY_ERROR, "processing failed for ctx ctx-1: ServiceException HTTP 500 Internal Server Error"),
+        ("create", ProtocolError("Connection aborted"), "processing failed for ctx ctx-1: Connection aborted"),
+        (
+            "read",
+            _LIBRARY_ERROR,
+            "get_attribution failed for ctx ctx-1: ServiceException HTTP 500 Internal Server Error",
+        ),
+        (
+            "delete",
+            _LIBRARY_ERROR,
+            "delete_attributor failed for 12345678901234567890: ServiceException HTTP 500 Internal Server Error",
+        ),
+    ],
+    ids=["create-http-error", "create-transport-error", "read-http-error", "delete-http-error"],
+)
+def test_failed_attributor_call_is_logged_without_the_response_body(mocker, call, failure, message):
+    """A warning names an HTTP error by class, status and reason, never its body; a transport error keeps its text."""
+    warning = mocker.patch("loguru.logger.warning")
+    answers = {
+        "create": _FakeResponse(HTTPStatus.CREATED, FIXTURES["create_response"]),
+        "read": _FakeResponse(HTTPStatus.OK, FIXTURES["attribution_response"]),
+        "delete": _FakeResponse(HTTPStatus.NO_CONTENT, None),
+    }
+    answers[call] = failure
+    _transport(mocker, *answers.values())
+
+    _orchestrator(mocker, [], mocker.Mock()).analyze()
+
+    warning.assert_called_once_with(message)
 
 
 def test_ingest_observation_duplicate_conflict_raises_observation_conflict(mocker):
