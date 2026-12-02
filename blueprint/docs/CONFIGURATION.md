@@ -714,11 +714,8 @@ Slurm ingestion and service requests are unchanged.
 
 Use the fabric cluster UUID, or a consistent inventory identifier for the
 physical NVLink domain. Keep logical clique IDs separate: the same clique ID
-can occur in different domains. Suitable inventory sources include
-[BCM's NVLink domain endpoint](https://docs.nvidia.com/base-command-manager/product-manuals/developer/restapi),
-[DCGM fabric identity fields](https://docs.nvidia.com/datacenter/dcgm/latest/dcgm-api/dcgm-api-field-ids.html),
-or Slurm topology blocks explicitly configured to match physical domains.
-This setting consumes an exported snapshot; it does not query those systems.
+can occur in different domains. This setting consumes an exported snapshot;
+it does not discover topology or query an inventory service.
 Use one cluster's inventory per configured pipeline. For mixed-cluster input,
 supply membership in each context instead of a shared inventory.
 
@@ -748,6 +745,67 @@ Upgrade the Attribution Service before enabling this setting, then use the
 regenerated client shipped with the updated Blueprint. Older services may
 silently ignore this optional field. Existing clients can continue using the
 new service without sending topology.
+
+##### Inventory provenance and refresh
+
+The cluster administrator or the owner of the cluster's inventory automation
+produces and maintains the file. Blueprint supplies the consumer contract; it
+does not include an exporter. Access to the inventory source and its supported
+export mechanism depend on the deployment.
+
+Use an authoritative source that associates scheduler hostnames with physical
+NVLink domains. For example, [BCM's NVLink domain
+endpoint](https://docs.nvidia.com/base-command-manager/product-manuals/developer/restapi)
+at `/rest/v1/network/nvdomain` reports per-GPU `hostname` and `cluster_uuid`
+values. Group those records by hostname and emit one `hostname: cluster_uuid`
+entry only when the host's GPU records consistently identify one known domain.
+The GPU UUID and logical clique ID identify different objects. A DCGM-based
+exporter can obtain the fabric identity through
+[`DCGM_FI_DEV_FABRIC_CLUSTER_UUID`](https://docs.nvidia.com/datacenter/dcgm/latest/dcgm-api/dcgm-api-field-ids.html).
+Slurm topology blocks are suitable only when the administrator explicitly
+maintains them as physical NVLink boundaries; `sacct` node names alone do not
+establish that relationship.
+
+Use the following workflow for each cluster:
+
+1. Export host membership from the authoritative source. Use allocation
+   hostnames and physical domain identifiers, and omit hosts with unknown or
+   conflicting membership. The flat mapping represents one domain per host;
+   leave out hosts whose GPUs span multiple physical domains.
+2. Validate the export before publishing it. Record the source, cluster,
+   collection time, effective time interval and inventory revision alongside
+   the snapshot in your inventory system. Keep that provenance outside the
+   flat JSON mapping; Blueprint does not read or validate it.
+3. Publish the complete file atomically, then reload configuration and create
+   a new pipeline. An existing pipeline retains its loaded copy; replacing
+   the file on disk does not refresh that pipeline.
+4. Refresh after node replacement, hostname changes or changes to physical
+   domain membership. Also reconcile against the source on a schedule owned
+   by the inventory operator, and check the submitted `node_to_nvl_domain` in
+   saved results against the selected snapshot.
+5. Retain versioned snapshots and select one valid for the workload's entire
+   time window when processing historical jobs. Blueprint does not check
+   snapshot age or select a historical revision automatically. If no trusted
+   mapping covers the workload, supply `{}` for that context to disable
+   cross-node domain pruning instead of submitting stale membership.
+
+##### Integration with a topology service
+
+In an environment with an authoritative topology service, an execution-context
+adapter or an external enrichment step can resolve membership before submitting
+each context. Identify the cluster, allocated hosts and workload time window
+in that lookup, then populate the existing `node_to_nvl_domain` context field.
+That field overrides the file inventory and is already passed through the V2
+API and retained with the result; the source can change without adding another
+`JobInfo` field or changing the API shape.
+
+The integration owns source access, refresh policy and historical lookup.
+It should submit only verified membership, using a partial map or `{}` when
+the service cannot establish the requested topology. Leave the field absent
+only when the configured inventory or legacy resolver behavior is intended.
+The built-in Slurm adapter continues to discover workloads through `sacct`;
+Blueprint has no built-in topology-service client. The attribution library
+uses the supplied snapshot without making network calls.
 
 ### `[output.<name>]`
 

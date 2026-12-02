@@ -218,6 +218,7 @@ class JobInfo(NamedTuple):
     # observations scoped to non-job cluster resources, where rules can consume
     # it through normal event, scrub, and cascade processing. Remove this field then.
     cluster_incident_context: Optional[ClusterIncidentContext] = None
+    # Callers own acquisition and freshness of this physical-topology snapshot.
     # None retains the configured library resolver. An explicit map (including
     # {}) is authoritative; omitted nodes have unknown domain membership.
     node_to_nvl_domain: Optional[dict[str, str]] = None
@@ -685,7 +686,11 @@ class JobInfoBuilder:
         return self
 
     def node_to_nvl_domain(self, mapping: Mapping[str, str]) -> "JobInfoBuilder":
-        """Set an authoritative snapshot of the allocation's NVL membership."""
+        """Set caller-supplied physical topology valid for this workload's time window.
+
+        This copies and validates the mapping. The caller owns discovery and
+        refresh of domain membership.
+        """
         if self._node_to_nvl_domain is not None:
             raise JobInfoDuplicateFieldError("node_to_nvl_domain")
         self._node_to_nvl_domain = normalize_node_to_nvl_domain(mapping, list(self._node_to_ranks))
