@@ -215,8 +215,12 @@ def test_build_attributor_info_sends_collected_address_nodes():
     pipeline = _make_pipeline(eca=MagicMock(), log_collectors=[])
     assert "address_nodes" not in _wire(pipeline._build_attributor_info(ctx))["workload"]
 
-    ctx["address_nodes"] = {"192.0.2.1": "node-11"}
+    # An address seen on several nodes (None) is not sent.
+    ctx["address_nodes"] = {"192.0.2.1": "node-11", "192.0.2.2": None}
     assert _wire(pipeline._build_attributor_info(ctx))["workload"]["address_nodes"] == {"192.0.2.1": "node-11"}
+
+    ctx["address_nodes"] = {"192.0.2.2": None}
+    assert "address_nodes" not in _wire(pipeline._build_attributor_info(ctx))["workload"]
 
 
 def test_build_attributor_info_omits_legacy_straggler_parameters():

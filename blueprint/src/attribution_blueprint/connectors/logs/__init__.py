@@ -3,7 +3,7 @@
 
 import json
 from datetime import timedelta
-from typing import Callable, Optional, Protocol
+from typing import Callable, Mapping, Optional, Protocol
 
 from attribution_blueprint import mca_registry as _registry
 from attribution_blueprint.types import (
@@ -33,6 +33,23 @@ def entries_from_text(text: str, node: Optional[str] = None) -> list[TimeseriesE
         for entry in entries:
             entry["resources"] = [{"kind": "node", "hostname": node}]
     return entries
+
+
+def merge_address_nodes(context: ExecutionContext, found: Mapping[str, set[str]]) -> None:
+    """Merge one source's address-to-node pairs into the job's map in *context*.
+
+    The map is per job, so an address one source names resolves through pairs
+    another source found. An address seen on more than one node, in one source
+    or across sources, is kept as None so that no later source can name it.
+
+    Args:
+        context: The execution context whose ``address_nodes`` is updated in place.
+        found: Each address the source saw, mapped to every node it was seen on.
+    """
+    merged = context.setdefault("address_nodes", {})
+    for address, nodes in found.items():
+        node = next(iter(nodes)) if len(nodes) == 1 else None
+        merged[address] = node if merged.get(address, node) == node else None
 
 
 def _unbounded(context: ExecutionContext) -> TimeInterval:

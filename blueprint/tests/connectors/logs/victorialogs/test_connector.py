@@ -329,8 +329,33 @@ def test_ip_field_maps_each_address_to_the_node_of_its_rows(mocker):
 
     observations = _connector(ip_field="pod_ip").collect(context)
 
-    assert context["address_nodes"] == {"192.0.2.1": "node-11", "192.0.2.2": "node-12"}
+    assert context["address_nodes"] == {"192.0.2.1": "node-11", "192.0.2.2": "node-12", "192.0.2.3": None}
     assert [entry["body"] for entry in json.loads(observations[0]["body"])] == ["a", "b", "c", "d", "e", "f"]
+
+
+def test_ip_field_builds_one_map_for_the_job_across_sources(mocker):
+    first = _ndjson(
+        [
+            _row("2026-01-15T05:00:00Z", "a", host_name="node-11", pod_ip="192.0.2.1"),
+            _row("2026-01-15T05:00:01Z", "b", host_name="node-11", pod_ip="192.0.2.2"),
+        ]
+    )
+    second = _ndjson(
+        [
+            # Agrees with the first source, adds an address, and contradicts one.
+            _row("2026-01-15T05:00:02Z", "c", host_name="node-11", pod_ip="192.0.2.1"),
+            _row("2026-01-15T05:00:03Z", "d", host_name="node-12", pod_ip="192.0.2.3"),
+            _row("2026-01-15T05:00:04Z", "e", host_name="node-12", pod_ip="192.0.2.2"),
+        ]
+    )
+    context = _context()
+
+    mocker.patch("requests.Session.post", return_value=_response(first, mocker))
+    _connector(ip_field="pod_ip").collect(context)
+    mocker.patch("requests.Session.post", return_value=_response(second, mocker))
+    _connector(ip_field="pod_ip").collect(context)
+
+    assert context["address_nodes"] == {"192.0.2.1": "node-11", "192.0.2.2": None, "192.0.2.3": "node-12"}
 
 
 def test_message_and_cloud_event_envelopes(mocker):
