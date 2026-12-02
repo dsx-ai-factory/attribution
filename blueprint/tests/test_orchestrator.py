@@ -8,11 +8,12 @@ from unittest.mock import MagicMock, call
 from zoneinfo import ZoneInfo
 
 import pytest
+from nvidia_attribution_client import ApiException, AttributorInfoV2, IngestSummaryV2, ObservationResponseV2
+
 from attribution_blueprint.connectors.attribution import AttributorConflictError, ObservationConflictError
 from attribution_blueprint.exceptions import PartialCollectionError
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.types import Source
-from nvidia_attribution_client import ApiException, AttributorInfoV2, IngestSummaryV2, ObservationResponseV2
 
 
 def _wire(info: AttributorInfoV2) -> dict:
@@ -1001,126 +1002,123 @@ def test_missing_nvl_membership_preserves_legacy_wire_payload():
     assert "node_to_nvl_domain" not in _wire(pipeline._build_attributor_info(_make_ctx("1")))["workload"]
 
 
+class _FabricMetrics:
+    source = Source.NODE_METRICS
+    nvl_domain_discovery_enabled = True
+
+    def __init__(self, evidence):
+        self.evidence = evidence
+
+    def collect(self, context):
+        return []
+
+    def collect_nvl_domain_evidence(self, context):
+        return self.evidence[context["id"]]
+
+
 @pytest.mark.parametrize(
-    "override, expected",
+    "present, override, expected",
     [
-        (None, {"node-1-1": "fabric-a", "node-1-2": "fabric-a"}),
-        ({}, {}),
-        ({"node-1-1": "workload-domain"}, {"node-1-1": "workload-domain"}),
+        (False, None, {"node-1-1": "fabric-a", "node-1-2": "fabric-a"}),
+        (True, None, None),
+        (True, {}, {}),
+        (True, {"node-1-1": "explicit-domain"}, {"node-1-1": "explicit-domain"}),
     ],
 )
-def test_nvl_inventory_enriches_only_allocated_hosts_and_preserves_snapshots(override, expected):
+def test_discovery_preserves_context_authority_and_submitted_snapshots(present, override, expected):
+    from attribution_blueprint.topology import DomainEvidence
+
     ctx = _make_ctx("1")
-    ctx["nodes"] = ["NODE-1-1", "node-1-2"]
-    if override is not None:
+    if present:
         ctx["node_to_nvl_domain"] = override
-    eca = MagicMock()
-    eca.discover.return_value = [ctx]
-    output = _ListOutput()
-    inventory = {"NODE-1-1.example.test": "fabric-a", "node-1-2": "fabric-a", "outside": "fabric-b"}
-    pipeline = AttributionOrchestrator(
-        execution_context_adapters=[eca],
-        log_connectors=[],
-        metrics_connectors=[],
-        attribution=_make_attribution_mock(),
-        outputs=[output],
-        node_to_nvl_domain=inventory,
-    )
-    pipeline.analyze()
-    saved_context, result = output.entries[0]
-    assert saved_context["nodes"] == ["NODE-1-1", "node-1-2"]
-    assert saved_context["node_to_nvl_domain"] == expected
-    assert result["node_to_nvl_domain"] == expected
-    if override is None:
-        assert "node_to_nvl_domain" not in ctx
-    inventory.clear()
-    assert result["node_to_nvl_domain"] == expected
-
-
-def test_explicit_null_membership_bypasses_inventory_and_preserves_legacy_wire_payload():
-    ctx = _make_ctx("1")
-    ctx["node_to_nvl_domain"] = None
     eca = MagicMock()
     eca.discover.return_value = [ctx]
     output = _ListOutput()
     attribution = _make_attribution_mock()
     pipeline = AttributionOrchestrator(
-        execution_context_adapters=[eca],
-        log_connectors=[],
-        metrics_connectors=[],
-        attribution=attribution,
-        outputs=[output],
-        node_to_nvl_domain={"node-1-1": "fabric-a", "node-1-2": "fabric-a"},
+        execution_context_adapters=[eca], log_connectors=[],
+        metrics_connectors=[_FabricMetrics({"1": [
+            DomainEvidence("NODE-1-1.example.test", "fabric-a", "GPU-a"),
+            DomainEvidence("node-1-2", "fabric-a", "GPU-b"),
+            DomainEvidence("outside", "fabric-b", "GPU-c"),
+        ]})],
+        attribution=attribution, outputs=[output], gpus_per_node=1,
     )
 
     pipeline.analyze()
 
     saved_context, result = output.entries[0]
-    assert saved_context["node_to_nvl_domain"] is None
-    assert "node_to_nvl_domain" not in result
-    wire = _wire(attribution.create_attributor.call_args.args[0])
-    assert "node_to_nvl_domain" not in wire["workload"]
+    wire = _wire(attribution.create_attributor.call_args.args[0])["workload"]
+    assert saved_context["node_to_nvl_domain"] == expected
+    assert saved_context["nodes"] == ["node-1-1", "node-1-2"]
+    if expected is None:
+        assert "node_to_nvl_domain" not in wire
+        assert "node_to_nvl_domain" not in result
+    else:
+        assert wire["node_to_nvl_domain"] == expected
+        assert result["node_to_nvl_domain"] == expected
+    if not present:
+        assert "node_to_nvl_domain" not in ctx
 
 
-def test_nvl_inventory_rejects_conflicting_fqdn_aliases():
+def test_topology_lookup_failure_keeps_attribution_running_with_unknown_membership():
+    class BrokenMetrics(_FabricMetrics):
+        def collect_nvl_domain_evidence(self, context):
+            raise TimeoutError("synthetic topology timeout")
+
     eca = MagicMock()
     eca.discover.return_value = [_make_ctx("1")]
-    pipeline = AttributionOrchestrator(
-        execution_context_adapters=[eca],
-        log_connectors=[],
-        metrics_connectors=[],
-        attribution=_make_attribution_mock(),
-        outputs=[_ListOutput()],
-        node_to_nvl_domain={"node-1-1": "fabric-a", "node-1-1.example.test": "fabric-b"},
-    )
-    assert pipeline.analyze() == []
-    assert pipeline.last_run_stats == {"attempted": 1, "succeeded": 0, "conflicted": 0}
-
-
-def test_nvl_inventory_does_not_shorten_ip_addresses_into_hostnames():
-    ctx = _make_ctx("1")
-    ctx["nodes"] = ["192"]
-    eca = MagicMock()
-    eca.discover.return_value = [ctx]
     output = _ListOutput()
     pipeline = AttributionOrchestrator(
-        execution_context_adapters=[eca],
-        log_connectors=[],
-        metrics_connectors=[],
-        attribution=_make_attribution_mock(),
-        outputs=[output],
-        node_to_nvl_domain={"192.0.2.1": "fabric-a"},
-    )
-    pipeline.analyze()
-    assert output.entries[0][0]["node_to_nvl_domain"] == {}
-
-
-
-def test_nvl_inventory_matches_unique_short_name_to_fqdn_allocation():
-    ctx = _make_ctx("1")
-    ctx["nodes"] = ["node-a.example.test"]
-    eca = MagicMock()
-    eca.discover.return_value = [ctx]
-    output = _ListOutput()
-    pipeline = AttributionOrchestrator(
-        execution_context_adapters=[eca], log_connectors=[], metrics_connectors=[],
+        execution_context_adapters=[eca], log_connectors=[], metrics_connectors=[BrokenMetrics({})],
         attribution=_make_attribution_mock(), outputs=[output],
-        node_to_nvl_domain={"node-a": "fabric-a"},
     )
-    pipeline.analyze()
-    assert output.entries[0][0]["node_to_nvl_domain"] == {"node-a.example.test": "fabric-a"}
+    assert len(pipeline.analyze()) == 1
+    assert output.entries[0][1]["node_to_nvl_domain"] == {}
 
 
-
-def test_nvl_inventory_rejects_ambiguous_short_name_for_fqdn_allocation():
+def test_log_hints_discover_topology_before_the_attributor_is_created():
     ctx = _make_ctx("1")
-    ctx["nodes"] = ["node-a.one.test", "node-a.two.test"]
     eca = MagicMock()
     eca.discover.return_value = [ctx]
+    collector = MagicMock(source=Source.APPLOG)
+    collector.collect.return_value = [{
+        "context": {"source": Source.APPLOG, "time_interval": {"start": ctx["start_time"], "end": ctx["end_time"]}},
+        "body": json.dumps([{
+            "ts": int(ctx["start_time"].timestamp() * 10**9),
+            "resources": [{"kind": "node", "hostname": "node-1-1"}],
+            "body": "fabric_id=dynamic-fabric",
+        }]),
+    }]
+    attribution = _make_attribution_mock()
+    output = _ListOutput()
     pipeline = AttributionOrchestrator(
-        execution_context_adapters=[eca], log_connectors=[], metrics_connectors=[],
-        attribution=_make_attribution_mock(), outputs=[_ListOutput()],
-        node_to_nvl_domain={"node-a": "fabric-a"},
+        execution_context_adapters=[eca], log_connectors=[collector], metrics_connectors=[],
+        attribution=attribution, outputs=[output], nvl_domain_log_pattern=r"fabric_id=(?P<domain>\S+)",
     )
-    assert pipeline.analyze() == []
-    assert pipeline.last_run_stats == {"attempted": 1, "succeeded": 0, "conflicted": 0}
+    pipeline.analyze()
+    assert _wire(attribution.create_attributor.call_args.args[0])["workload"]["node_to_nvl_domain"] == {
+        "node-1-1": "dynamic-fabric",
+    }
+
+
+def test_topology_is_resolved_independently_for_jobs_reusing_hostnames():
+    from attribution_blueprint.topology import DomainEvidence
+
+    first = _make_ctx("1")
+    second = {**first, "id": "2"}
+    eca = MagicMock()
+    eca.discover.return_value = [first, second]
+    output = _ListOutput()
+    pipeline = AttributionOrchestrator(
+        execution_context_adapters=[eca], log_connectors=[],
+        metrics_connectors=[_FabricMetrics({
+            "1": [DomainEvidence("node-1-1", "fabric-a", "gpu-a")],
+            "2": [DomainEvidence("node-1-1", "fabric-b", "gpu-b")],
+        })],
+        attribution=_make_attribution_mock(), outputs=[output], gpus_per_node=1,
+    )
+    pipeline.analyze()
+    assert [result["node_to_nvl_domain"] for _, result in output.entries] == [
+        {"node-1-1": "fabric-a"}, {"node-1-1": "fabric-b"},
+    ]

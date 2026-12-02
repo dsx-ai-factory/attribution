@@ -3,7 +3,6 @@
 
 import json
 from datetime import datetime
-from ipaddress import ip_address
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -22,6 +21,12 @@ from attribution_blueprint.connectors.outputs import OutputConnector
 from attribution_blueprint.exceptions import PartialCollectionError
 from attribution_blueprint.result import ConnectorReport, IngestionReport, enrich_attribution_result, service_outcome
 from attribution_blueprint.taxonomy import taxonomy_for_service_value
+from attribution_blueprint.topology import (
+    NvlDomainCollector,
+    compile_domain_pattern,
+    log_domain_evidence,
+    resolve_domains,
+)
 
 # Scheduler identities the service accepts on `workload.scheduler`, taken from
 # the generated client so the values are not retyped here.
@@ -29,15 +34,6 @@ _SUPPORTED_WORKLOAD_SCHEDULERS = frozenset(s.value for s in Scheduler if s is no
 
 # Bounds persisted ingestion reasons; non-HTTP errors such as validation failures can be long.
 _MAX_REASON_CHARS = 500
-
-
-def _short_hostname(hostname: str) -> str:
-    """Shorten DNS names while preserving IP literals."""
-    try:
-        ip_address(hostname)
-    except ValueError:
-        return hostname.split(".", 1)[0]
-    return hostname
 
 
 def _service_timezone_name(start: datetime, end: datetime, configured: str | None = None) -> str:
@@ -109,7 +105,8 @@ class AttributionOrchestrator:
         outputs: list[OutputConnector],
         dump_observations_dir: Path | None = None,
         gpus_per_node: int | None = None,
-        node_to_nvl_domain: dict[str, str] | None = None,
+        nvl_domain_log_pattern: str | None = None,
+        nvl_domain_trust_nccl: bool = False,
     ):
         self.execution_context_adapters = execution_context_adapters
         self.log_connectors = log_connectors
@@ -118,7 +115,9 @@ class AttributionOrchestrator:
         self.outputs = outputs
         self.dump_observations_dir = dump_observations_dir
         self.gpus_per_node = gpus_per_node
-        self.node_to_nvl_domain = dict(node_to_nvl_domain) if node_to_nvl_domain is not None else None
+        compile_domain_pattern(nvl_domain_log_pattern)
+        self.nvl_domain_log_pattern = nvl_domain_log_pattern
+        self.nvl_domain_trust_nccl = nvl_domain_trust_nccl
         # Per-run counters surfaced via `last_run_stats` so callers can decide
         # whether to exit non-zero. `succeeded` counts contexts whose verdict
         # reached at least one output sink. `conflicted` counts contexts rejected
@@ -185,32 +184,6 @@ class AttributionOrchestrator:
         # Collect before opening a session so collection/dump failures cannot
         # strand a newly created handle. A duplicate may still do this work.
         ctx = dict(ctx)
-        if "node_to_nvl_domain" not in ctx and self.node_to_nvl_domain is not None:
-            nodes = {node.lower() for node in ctx.get("nodes", [])}
-            qualified_nodes: dict[str, list[str]] = {}
-            for allocated in nodes:
-                short_node = _short_hostname(allocated)
-                if short_node != allocated:
-                    qualified_nodes.setdefault(short_node, []).append(allocated)
-            membership: dict[str, str] = {}
-            for hostname, domain in self.node_to_nvl_domain.items():
-                node = hostname.lower()
-                if node not in nodes:
-                    short_node = _short_hostname(node)
-                    if short_node in nodes:
-                        node = short_node
-                    elif short_node == node:
-                        matches = qualified_nodes.get(short_node, [])
-                        if len(matches) > 1:
-                            raise ValueError(f"NVL inventory hostname matches multiple allocated nodes: {node!r}")
-                        if len(matches) == 1:
-                            node = matches[0]
-                if node not in nodes:
-                    continue
-                if node in membership and membership[node] != domain:
-                    raise ValueError(f"NVL inventory contains conflicting domains for {node!r}")
-                membership[node] = domain
-            ctx["node_to_nvl_domain"] = membership
         connector_reports: list[ConnectorReport] = []
         batches: list[tuple[ConnectorReport, list[dict]]] = []
         for collector in collectors:
@@ -229,6 +202,28 @@ class AttributionOrchestrator:
             connector_reports.append(_connector_report(collector, status, reason, len(collected)))
             batches.append((connector_reports[-1], collected))
         observations = [obs for _, collected in batches for obs in collected]
+
+        if "node_to_nvl_domain" not in ctx:
+            discoverers = [
+                collector for collector in self.metrics_connectors
+                if isinstance(collector, NvlDomainCollector) and collector.nvl_domain_discovery_enabled
+            ]
+            if discoverers or self.nvl_domain_log_pattern is not None or self.nvl_domain_trust_nccl:
+                evidence = []
+                for collector in discoverers:
+                    try:
+                        evidence.extend(collector.collect_nvl_domain_evidence(ctx))
+                    except Exception as exc:
+                        logger.warning("NVLink identity lookup failed for ctx {}: {}", ctx["id"], exc)
+                trust_nccl = self.nvl_domain_trust_nccl and "NCCL_MNNVL_UUID" not in str(ctx.get("job_script_content", ""))
+                evidence.extend(log_domain_evidence(
+                    observations, start=ctx["start_time"], end=ctx["end_time"],
+                    pattern=self.nvl_domain_log_pattern, trust_nccl=trust_nccl,
+                ))
+                ctx["node_to_nvl_domain"] = resolve_domains(
+                    ctx.get("nodes", []), evidence,
+                    devices_per_node=4 if self.gpus_per_node is None else self.gpus_per_node,
+                )
 
         if self.dump_observations_dir is not None:
             self._dump_observations(ctx, observations)

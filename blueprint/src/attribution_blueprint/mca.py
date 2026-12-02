@@ -18,14 +18,13 @@ Precedence: CLI > env > TOML > built-in defaults.
 
 from __future__ import annotations
 
-import json
 import os
+import re
 import tomllib
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
-from uuid import UUID
 
 from loguru import logger
 
@@ -36,6 +35,7 @@ from attribution_blueprint.connectors.metrics import MetricsConnector
 from attribution_blueprint.connectors.outputs import OutputConnector
 from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.mca_registry import _PARAM
+from attribution_blueprint.topology import compile_domain_pattern
 from attribution_blueprint.types import Source
 
 # --- Schema ------------------------------------------------------------------
@@ -53,7 +53,9 @@ if "attribution" not in _registry._FRAMEWORKS:
     )
 if "workload" not in _registry._FRAMEWORKS:
     _registry.register_framework(
-        name="workload", direct_params={"gpus_per_node": _PARAM, "nvl_domain_mapping_path": _PARAM}
+        name="workload", direct_params={
+            "gpus_per_node": _PARAM, "nvl_domain_log_pattern": _PARAM, "nvl_domain_trust_nccl": _PARAM,
+        }
     )
 
 # Auto-discover every connector package under attribution_blueprint.connectors.
@@ -563,7 +565,8 @@ class Config:
     log_connectors: list[LogConnector]
     metrics_connectors: list[MetricsConnector]
     gpus_per_node: int | None = None
-    node_to_nvl_domain: dict[str, str] | None = None
+    nvl_domain_log_pattern: str | None = None
+    nvl_domain_trust_nccl: bool = False
 
 
 def _coerce_int(value: Any, field: str) -> int:
@@ -620,45 +623,6 @@ def _component_or_raise(framework: str, name: str):
         raise MCAError(f"unknown {framework} component: {name!r}")
 
 
-def _load_nvl_domain_mapping(path: Any) -> dict[str, str] | None:
-    """Load an optional inventory snapshot; unknown hosts should be omitted."""
-    if path is None:
-        return None
-    field = "workload.nvl_domain_mapping_path"
-    if not isinstance(path, str) or not path:
-        raise MCAError(f"{field} must be a non-empty path")
-
-    def unique_domains(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        inventory: dict[str, Any] = {}
-        for hostname, domain in pairs:
-            if hostname in inventory and inventory[hostname] != domain:
-                raise ValueError(f"conflicting domains for {hostname!r}")
-            inventory[hostname] = domain
-        return inventory
-
-    try:
-        raw = json.loads(Path(path).expanduser().read_text(encoding="utf-8"), object_pairs_hook=unique_domains)
-    except (OSError, ValueError) as exc:
-        raise MCAError(f"{field} could not load a JSON mapping: {path}") from exc
-    if not isinstance(raw, dict):
-        raise MCAError(f"{field} must contain a hostname-to-domain JSON object")
-    normalized: dict[str, str] = {}
-    for hostname, domain in raw.items():
-        domain_id = domain.strip() if isinstance(domain, str) else ""
-        try:
-            nil_uuid = UUID(domain_id).int == 0
-        except ValueError:
-            nil_uuid = False
-        if not hostname or not domain_id.strip("0") or nil_uuid:
-            raise MCAError(f"{field} requires non-empty hostnames and non-empty, non-zero domain IDs")
-        node = hostname.lower()
-        domain = domain_id
-        if node in normalized and normalized[node] != domain:
-            raise MCAError(f"{field} contains conflicting domains for {node!r}")
-        normalized[node] = domain
-    return normalized
-
-
 def build_config(merged: dict) -> Config:
     attr = merged.get("attribution") or {}
     service_url = attr.get("service_url", "http://localhost:8080")
@@ -685,6 +649,12 @@ def build_config(merged: dict) -> Config:
         if gpus_per_node <= 0:
             raise MCAError(f"workload.gpus_per_node must be positive, got {gpus_per_node}")
 
+    log_pattern = workload.get("nvl_domain_log_pattern")
+    try:
+        compile_domain_pattern(log_pattern)
+    except (TypeError, ValueError, re.error) as exc:
+        raise MCAError(f"workload.nvl_domain_log_pattern is invalid: {exc}") from exc
+
     return Config(
         attribution=attribution,
         execution_context_adapters=[eca],
@@ -692,7 +662,8 @@ def build_config(merged: dict) -> Config:
         log_connectors=log_connectors,
         metrics_connectors=metrics_connectors,
         gpus_per_node=gpus_per_node,
-        node_to_nvl_domain=_load_nvl_domain_mapping(workload.get("nvl_domain_mapping_path")),
+        nvl_domain_log_pattern=log_pattern,
+        nvl_domain_trust_nccl=_coerce_bool(workload.get("nvl_domain_trust_nccl", False), "workload.nvl_domain_trust_nccl"),
     )
 
 

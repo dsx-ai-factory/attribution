@@ -674,7 +674,8 @@ cluster before deploying; mismatches silently break rank-to-node attribution.
 | --------------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `gpus_per_node` | No       | `4`     | GPUs per node (ranks per node). The blueprint uses this to build the service v2 node-to-ranks payload. Default: `4`, applied when this key is unset. **You should review and override this for your cluster.** Clusters with a different GPU count per node will produce incorrect rank-to-node attribution if this is left at the default. |
 
-| `nvl_domain_mapping_path` | No | none | Path to a JSON hostname-to-physical-NVLink-domain inventory. Relative paths resolve from the Blueprint working directory. Loaded once per configuration. |
+| `nvl_domain_log_pattern` | No | none | Optional log extraction hint with a named `domain` group and optional `node` and `device` groups. |
+| `nvl_domain_trust_nccl` | No | `false` | Decode standard NCCL MNNVL fabric identity only when the deployment rules out application UUID overrides. |
 
 
 Example:
@@ -687,125 +688,114 @@ gpus_per_node = 8
 For `nodes = ["node-a", "node-b"]`, the service v2 payload contains
 `{"node-a": [0, 1, 2, 3, 4, 5, 6, 7], "node-b": [8, 9, 10, 11, 12, 13, 14, 15]}`.
 
-#### Optional NVLink domain membership
+#### Automatic NVLink domain discovery
 
-Keep Slurm discovery configured as usual and supply an inventory snapshot:
+Blueprint resolves physical NVLink membership separately for each workload
+from its metrics and logs. Operators configure telemetry sources and optional
+extraction hints; no hostname-to-domain inventory file is required or supported.
+Slurm discovery, node/rank payloads and failure-metric selectors retain their
+existing behavior.
+
+With a PromQL metrics connector configured, discovery makes an additional query
+through that connector's existing endpoint, authentication, cluster selection
+and node-label configuration. The default selector finds GPU series carrying
+`DCGM_FI_DEV_FABRIC_CLUSTER_UUID`, independent of the metric family name, and
+uses the `UUID` label to distinguish GPUs. The UUID identifies the physical
+fabric; a logical clique ID alone cannot identify it.
+
+The [DCGM field reference](https://docs.nvidia.com/datacenter/dcgm/latest/dcgm-api/dcgm-api-field-ids.html)
+identifies the fabric field. The exporter must actually expose that identity:
+a compatible [DCGM Exporter custom collector](https://docs.nvidia.com/datacenter/dcgm/latest/reference/dcgm-exporter-metrics.html)
+can attach the string field as a label. Blueprint does not change exporter
+configuration, and enabling collection cannot recover missing historical data.
+
+If the deployment uses different names, supply source hints alongside the
+existing metrics connection, for example:
+
+```toml
+[metrics.node_metrics.promql]
+endpoint = "https://mimir.example/prometheus"
+cluster = "example-cluster"
+nvl_domain_label = "physical_fabric"
+nvl_domain_device_label = "gpu_uuid"
+nvl_domain_query = 'gpu_identity{{{cluster_label}="{cluster}",{node_label}=~`{nodes}`}}'
+```
+
+The query hint is a raw instant-vector selector, not an aggregation or other
+expression. Blueprint always adds the configured cluster and allocated-node
+matchers, including when the hint omits them. It reads the selector's raw range
+vector through `/api/v1/query` at the exact workload end time, then filters
+storage sample timestamps to the inclusive workload interval. This handles
+short jobs and fractional boundaries without Prometheus lookback or expression
+retiming. Metric names remain distinct until equivalent identity evidence is
+deduplicated. GPU samples must have overlapping freshness intervals of at most
+twice `step_seconds`; coverage cannot be assembled from disjoint times. Preserve
+the node, device and domain labels in custom queries; aggregations that remove
+them cannot establish membership. Discovery checks returned cluster labels
+when present. A narrower carrier selector can reduce the cost when an exporter
+attaches identity to many metric families. Set `nvl_domain_enabled = false` on
+the connector to disable its discovery query.
+
+For a log source that reports physical fabric identity, an optional pattern
+extracts it from the already collected APPLOG or SYSLOG records:
 
 ```toml
 [workload]
-gpus_per_node = 4
-nvl_domain_mapping_path = "/etc/attribution/nvl-domains.json"
+nvl_domain_log_pattern = 'node=(?P<node>\S+) gpu=(?P<device>\S+) fabric=(?P<domain>\S+)'
 ```
 
-The file contains a flat hostname-to-domain object:
+The pattern describes source fields, not topology assignments. `domain` is
+required. If `node` is absent, the record must bind exactly one node through
+its observation resources. `device` distinguishes GPUs. Omit `device` only
+when each matching record explicitly asserts membership for the entire host.
+Only timestamped records inside the workload interval participate. This works
+with configured log backends and local-file collectors without prescribing a
+site's log layout.
 
-```json
-{
-  "node-a": "fabric-domain-1",
-  "node-b": "fabric-domain-1",
-  "node-c": "fabric-domain-2"
-}
+Standard NCCL MNNVL initialization records have an optional decoder:
+
+```toml
+[workload]
+nvl_domain_trust_nccl = true
 ```
 
-The same setting is available as
-`--connector workload nvl_domain_mapping_path /etc/attribution/nvl-domains.json`
-or `NVAB_WORKLOAD_NVL_DOMAIN_MAPPING_PATH`. Without this setting, existing
-Slurm ingestion and service requests are unchanged.
+Enable it only when the deployment rules out
+[`NCCL_MNNVL_UUID` overrides](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html#nccl-mnnvl-uuid).
+NCCL can report an application-assigned UUID, so this decoder is off by default.
+Known override mentions in collected logs or a supplied job script disable it
+for that workload. Absence of a mention does not prove that no override exists.
+The decoder handles the two UUID words emitted by NCCL on Linux x86/ARM,
+requires completed fabric registration, and keeps clique IDs separate from
+physical domain identity. A custom pattern should likewise describe an
+explicit physical identity, rather than infer it from traffic or node naming.
 
-Use the fabric cluster UUID, or a consistent inventory identifier for the
-physical NVLink domain. Keep logical clique IDs separate: the same clique ID
-can occur in different domains. This setting consumes an exported snapshot;
-it does not discover topology or query an inventory service.
-Use one cluster's inventory per configured pipeline. For mixed-cluster input,
-supply membership in each context instead of a shared inventory.
+Discovery uses allocation hostnames with case and unambiguous short/FQDN
+matching; IP literals remain intact. GPU evidence must cover at least the
+configured `gpus_per_node` count, default `4`, in one collector/device-ID namespace.
+Two source names for one GPU cannot satisfy that count. Conflicting identities,
+zero/unknown UUIDs, insufficient GPU evidence and unallocated hosts cannot
+create domain membership. Different identities observed during a job leave
+the affected node unknown; discovery does not choose a majority or latest value.
+Sampling cannot detect a transition absent from the retained telemetry.
 
-Blueprint filters the inventory to allocated nodes and adds the optional V2
-`workload.node_to_nvl_domain` field. Hostname case and unambiguous short/FQDN allocation names are normalized;
-ambiguous short names are rejected. The scheduler node list, ranks,
-Loki selectors and PromQL selectors retain their existing behavior. If Slurm
-node names differ from telemetry hostnames, export inventory keys matching the
-allocation; this setting does not introduce a hostname alias registry.
+A failed or empty discovery produces an authoritative empty or partial mapping,
+so missing nodes do not inherit membership from a global resolver. Attribution
+continues, with cross-node domain pruning limited to established membership.
+The discovered snapshot is submitted before attributor creation and retained
+with that run's result, including SQLite's `raw_result_json`. No additional
+service API field is needed beyond `workload.node_to_nvl_domain`.
 
-A context supplied by an adapter or static `contexts_path` can carry its own
-`node_to_nvl_domain` object. That object overrides the configured inventory as a
-whole. `{}` explicitly means no known membership. Missing entries stay unknown
-and do not participate in cross-node domain pruning. A context field set to
-`null` bypasses the inventory and retains the service's default resolver behavior.
-Blank/all-zero domain IDs and conflicting aliases are rejected; omit unknown
-nodes instead. A configured file that cannot be read or parsed fails configuration.
+Adapters can still supply that field directly from an authoritative service.
+An explicit context value, including `{}` or `null`, bypasses discovery; its
+[V2 semantics](../../service/service-app/docs/api/v2.md#workload-optional-physical-nvlink-domain-membership)
+remain unchanged. With every discovery source disabled and no explicit value,
+legacy requests remain unchanged. For CSP partitions, distinguish physical
+fabric identity from the job's logical clique or tenant partition; this field
+represents the physical domain.
 
-The submitted mapping is saved as `node_to_nvl_domain` in each enriched result,
-including SQLite's `raw_result_json`, so a later inventory update cannot replace
-the record of an earlier run. Inventory files must describe the workload's time
-window. For historical jobs after topology changes, supply the corresponding
-historical snapshot or a per-context mapping; automatic temporal lookup is not
-implemented.
-
-Upgrade the Attribution Service before enabling this setting, then use the
-regenerated client shipped with the updated Blueprint. Older services may
-silently ignore this optional field. Existing clients can continue using the
-new service without sending topology.
-
-##### Inventory provenance and refresh
-
-The cluster administrator or the owner of the cluster's inventory automation
-produces and maintains the file. Blueprint supplies the consumer contract; it
-does not include an exporter. Access to the inventory source and its supported
-export mechanism depend on the deployment.
-
-Use an authoritative source that associates scheduler hostnames with physical
-NVLink domains. For example, [BCM's NVLink domain
-endpoint](https://docs.nvidia.com/base-command-manager/product-manuals/developer/restapi)
-at `/rest/v1/network/nvdomain` reports per-GPU `hostname` and `cluster_uuid`
-values. Group those records by hostname and emit one `hostname: cluster_uuid`
-entry only when the host's GPU records consistently identify one known domain.
-The GPU UUID and logical clique ID identify different objects. A DCGM-based
-exporter can obtain the fabric identity through
-[`DCGM_FI_DEV_FABRIC_CLUSTER_UUID`](https://docs.nvidia.com/datacenter/dcgm/latest/dcgm-api/dcgm-api-field-ids.html).
-Slurm topology blocks are suitable only when the administrator explicitly
-maintains them as physical NVLink boundaries; `sacct` node names alone do not
-establish that relationship.
-
-Use the following workflow for each cluster:
-
-1. Export host membership from the authoritative source. Use allocation
-   hostnames and physical domain identifiers, and omit hosts with unknown or
-   conflicting membership. The flat mapping represents one domain per host;
-   leave out hosts whose GPUs span multiple physical domains.
-2. Validate the export before publishing it. Record the source, cluster,
-   collection time, effective time interval and inventory revision alongside
-   the snapshot in your inventory system. Keep that provenance outside the
-   flat JSON mapping; Blueprint does not read or validate it.
-3. Publish the complete file atomically, then reload configuration and create
-   a new pipeline. An existing pipeline retains its loaded copy; replacing
-   the file on disk does not refresh that pipeline.
-4. Refresh after node replacement, hostname changes or changes to physical
-   domain membership. Also reconcile against the source on a schedule owned
-   by the inventory operator, and check the submitted `node_to_nvl_domain` in
-   saved results against the selected snapshot.
-5. Retain versioned snapshots and select one valid for the workload's entire
-   time window when processing historical jobs. Blueprint does not check
-   snapshot age or select a historical revision automatically. If no trusted
-   mapping covers the workload, supply `{}` for that context to disable
-   cross-node domain pruning instead of submitting stale membership.
-
-##### Integration with a topology service
-
-In an environment with an authoritative topology service, an execution-context
-adapter or an external enrichment step can resolve membership before submitting
-each context. Identify the cluster, allocated hosts and workload time window
-in that lookup, then populate the existing `node_to_nvl_domain` context field.
-That field overrides the file inventory and is already passed through the V2
-API and retained with the result; the source can change without adding another
-`JobInfo` field or changing the API shape.
-
-The integration owns source access, refresh policy and historical lookup.
-It should submit only verified membership, using a partial map or `{}` when
-the service cannot establish the requested topology. Leave the field absent
-only when the configured inventory or legacy resolver behavior is intended.
-The built-in Slurm adapter continues to discover workloads through `sacct`;
-Blueprint has no built-in topology-service client. The attribution library
-uses the supplied snapshot without making network calls.
+Upgrade the Attribution Service before enabling discovery in Blueprint. Older
+services may silently ignore the optional membership field. The attribution
+library consumes the submitted snapshot without making network calls.
 
 ### `[output.<name>]`
 
@@ -1277,6 +1267,10 @@ Fields:
 | `step_seconds`    | No       | Query step size. Defaults to `60`.                                                                                      |
 | `timeout_seconds` | No       | HTTP timeout. Defaults to `60.0`.                                                                                       |
 | `queries`         | No       | Custom named PromQL templates. These extend the bundled templates and override bundled templates with the same name.    |
+| `nvl_domain_enabled` | No | Enable per-workload fabric identity lookup. Defaults to `true`. |
+| `nvl_domain_query` | No | Optional raw identity selector. Supports `{cluster}`, `{nodes}`, `{node_label}` and `{cluster_label}`; literal braces must be doubled as in other templates. |
+| `nvl_domain_label` | No | Physical domain label. Defaults to `DCGM_FI_DEV_FABRIC_CLUSTER_UUID`. |
+| `nvl_domain_device_label` | No | GPU identity label. Defaults to `UUID`. |
 
 
 Both `node_label` and `cluster_label` must match `^[a-zA-Z_][a-zA-Z0-9_]*$` (unquoted PromQL label names).

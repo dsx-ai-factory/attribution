@@ -4,6 +4,7 @@
 import sys
 
 import pytest
+
 from attribution_blueprint import mca_registry as reg
 from attribution_blueprint.exceptions import RegistryError
 
@@ -256,4 +257,4 @@ def test_built_schema_has_expected_shape():
     assert set(schema["output"]["_instances"]) == {"stdout", "sqlite", "kafka"}
     assert set(schema["output"]["_instances"]["sqlite"]) == {"path"}
     assert set(schema["attribution"]) == {"service_url", "timeout_seconds"}
-    assert set(schema["workload"]) == {"gpus_per_node", "nvl_domain_mapping_path"}
+    assert set(schema["workload"]) == {"gpus_per_node", "nvl_domain_log_pattern", "nvl_domain_trust_nccl"}

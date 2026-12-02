@@ -81,7 +81,7 @@ class PrometheusClient:
             if "verify" in kwargs:
                 self.session.verify = kwargs["verify"]
 
-    def query(self, *, name: str, query: str, timestamp: int) -> list[dict[str, Any]]:
+    def query(self, *, name: str, query: str, timestamp: int | float) -> list[dict[str, Any]]:
         return self._post_result(
             name=name,
             path="/api/v1/query",
