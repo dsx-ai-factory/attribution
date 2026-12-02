@@ -5,6 +5,8 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 
+import pytest
+
 from attribution_blueprint.connectors.outputs.sqlite import SCHEMA_VERSION, SQLiteOutput
 
 
@@ -225,6 +227,38 @@ def test_duplicate_started_at_appends_both_verdicts(tmp_path, mocker):
         conn.close()
     assert run_count == 2
     assert outcomes == ["Fail User", "Fail InfraHW"]
+
+
+def test_failed_write_is_rolled_back(tmp_path):
+    """A write that fails after its context upsert releases the write lock and leaves no rows for the next write."""
+    db = tmp_path / "out.db"
+    out = SQLiteOutput(str(db))
+    # SQLite cannot bind a dict, so the attribution_run insert fails after the upsert.
+    with pytest.raises(sqlite3.ProgrammingError):
+        out.write(
+            _make_context(job_id="job-failed", sluid="sluid-failed"),
+            {"verdict": {"attribution_outcome": "Fail User"}, "model_type": {"name": "unexpected"}},
+        )
+    other = sqlite3.connect(str(db), timeout=0)
+    try:
+        # Raises "database is locked" while the failed write still holds the write lock.
+        other.execute("BEGIN IMMEDIATE")
+    finally:
+        other.close()
+    out.write(
+        _make_context(job_id="job-good", sluid="sluid-good"), {"verdict": {"attribution_outcome": "Fail InfraHW"}}
+    )
+    out.close()
+
+    conn = _connect(db)
+    try:
+        rows = conn.execute(
+            "SELECT ec.job_id, run.outcome FROM execution_context ec "
+            "LEFT JOIN attribution_run run ON run.execution_context_id = ec.id ORDER BY ec.job_id"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert rows == [("job-good", "Fail InfraHW")]
 
 
 def test_responsible_nodes_collected_from_populated_symptoms(tmp_path):
