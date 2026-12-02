@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.0rc2] - 2026-12-02
+
+### Bug Fixes
+- List web UI runs newest first across UTC offsets (#461)
+
 ## [0.2.0rc1] - 2026-11-20
 
 ### BREAKING CHANGES
