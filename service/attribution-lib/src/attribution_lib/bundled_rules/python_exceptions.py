@@ -3,39 +3,53 @@
 
 """Capture traceback summaries without assigning a new failure category."""
 
-import re
 from typing import NamedTuple
 
+from attribution_lib.bundled_rules.common.python_tracebacks import (
+    EXCEPTION_SUMMARY,
+    PYTHON_EXCEPTION_EVENT,
+    TRACEBACK_FRAME,
+)
+from attribution_lib.job_info import JobInfo
 from attribution_lib.observation.inbound import Source as ObservationSource
-from attribution_lib.resources.resource_set import ResourceSet
-from attribution_lib.rules import EventTriple, ExtractorAccumulator, extractor_accumulator_def
+from attribution_lib.observation.processing import EntryBase
+from attribution_lib.rules import (
+    EventTriple,
+    ExtractorAccumulator,
+    PreFilterSpec,
+    extractor_accumulator_def,
+    register_pre_filter,
+)
 from attribution_lib.sources import Source
 
 
-_PREFIX = r"^\s*(?:(?P<slurm_rank>\d+):\s*)?(?:\[default\d+\]:\s*)?(?:\[rank\s*:?\s*(?P<rank>\d+)\]:\s*)?"
-_FRAME = re.compile(_PREFIX + r'File "[^"]+", line \d+(?:, in .*)?\s*$')
-_SUMMARY = re.compile(
-    _PREFIX
-    + r"(?:\w+\.)*(?:\w*(?:Error|Exception)|KeyboardInterrupt|SystemExit|StopIteration|StopAsyncIteration|GeneratorExit)"
-    + r"(?::[^\r\n]*)?\s*$"
-)
-_SUMMARY_EVENT = "Application.python.exception"
+def _exclude_escaped_output(entry: EntryBase, job_info: JobInfo) -> bool:
+    """Keep traceback-shaped lines when excluding escaped log output."""
+    body = entry.body()
+    if "\\n" not in body and "\\'" not in body:
+        return False
+    return TRACEBACK_FRAME.match(body) is None and EXCEPTION_SUMMARY.match(body) is None
+
+
+register_pre_filter(ObservationSource.APPLOG, PreFilterSpec(callables=[_exclude_escaped_output]))
 
 
 class _Producer(NamedTuple):
-    resources: ResourceSet
+    declared_node: str | None
+    slurm_rank: str | None
+    local_rank: str | None
     rank: str | None
 
 
 @extractor_accumulator_def(
     name="PythonExceptionSummary",
     author="Ethan Wang",
-    match_re=_FRAME.pattern,
+    match_re=TRACEBACK_FRAME.pattern,
     source_filters={ObservationSource.APPLOG},
-    derived_event_types=[_SUMMARY_EVENT],
+    derived_event_types=[PYTHON_EXCEPTION_EVENT],
 )
 class PythonExceptionSummary(ExtractorAccumulator):
-    """Retain the last complete exception summary for each producer in an observation."""
+    """Collect summaries until every pending producer has completed its traceback."""
 
     def __init__(self) -> None:
         self._pending: set[_Producer] = set()
@@ -43,16 +57,21 @@ class PythonExceptionSummary(ExtractorAccumulator):
 
     @property
     def is_consuming(self) -> bool:
-        """Consume through the observation to handle interleaved and chained tracebacks."""
-        return True
+        """Stop after completed tracebacks; a later frame starts a fresh accumulator."""
+        return bool(self._pending)
 
     def process_line(self, source: Source) -> None:
         """Match summaries only after a traceback frame from the same producer."""
-        frame = _FRAME.match(source.datum)
-        match = frame or _SUMMARY.match(source.datum)
+        frame = TRACEBACK_FRAME.match(source.datum)
+        match = frame or EXCEPTION_SUMMARY.match(source.datum)
         if match is None:
             return
-        producer = _Producer(source.resources, match.group("rank") or match.group("slurm_rank"))
+        # Body fallback parsing can invent different nodes for an unlabelled
+        # frame and summary. Only declared nodes and explicit labels identify
+        # their producer; local torchrun ranks also need the outer srun label.
+        producer = _Producer(
+            source.declared_node, match.group("slurm_rank"), match.group("local_rank"), match.group("rank")
+        )
         if frame is not None:
             self._pending.add(producer)
         elif producer in self._pending:
@@ -63,6 +82,6 @@ class PythonExceptionSummary(ExtractorAccumulator):
     def finalize(self) -> list[EventTriple]:
         """Emit summary evidence without introducing a bad-node symptom."""
         return [
-            EventTriple(_SUMMARY_EVENT, {}, source.derived(rule="PythonExceptionSummary"))
-            for source in self._summaries.values()
+            EventTriple(PYTHON_EXCEPTION_EVENT, {}, source.derived(rule="PythonExceptionSummary"))
+            for source in sorted(self._summaries.values(), key=lambda source: source.line_num or 0)
         ]

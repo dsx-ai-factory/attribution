@@ -42,7 +42,7 @@ from attribution_lib.observation.inbound import (
     Source as ObservationSource,
 )
 from attribution_lib.observation.processing import EntrySourceBase
-from attribution_lib.rule_types.definitions import RuleId, RuleParameters
+from attribution_lib.rule_types.definitions import ExtractorAccumulatorRule, RuleId, RuleParameters
 from attribution_lib.rules_engine import SOURCE_CONFIGS, body_fallbacks_for, process_observation_source
 
 
@@ -342,7 +342,14 @@ class Attributor:
             ):
                 raise RuntimeError("Cache reported valid but returned incomplete checkpoint state")
             event_manager = cache_result.event_manager
+            event_stream = event_manager.create_stream(job_id_str)
             self._batch_raw_keywords = set(cache_result.metadata.raw_keywords)
+            accumulator_sources = {
+                source
+                for rule in rules_engine.rules.values()
+                if isinstance(rule, ExtractorAccumulatorRule)
+                for source in rule.source_filters
+            }
             incremental_observations = []
             for source_name, diff in cache_result.data_diffs.items():
                 if diff.result == DataDiffResult.NEW_SOURCE:
@@ -353,6 +360,13 @@ class Attributor:
                 elif diff.result == DataDiffResult.APPENDED:
                     source_observation = observations_by_source.get(source_name)
                     if source_observation is not None:
+                        if source_observation.context.source in accumulator_sources:
+                            # Checkpoints contain emitted events, not unfinished
+                            # accumulator state. Replay this source to preserve
+                            # cross-boundary matches and original line numbers.
+                            event_stream.remove_observation_events(source_observation.context.source)
+                            incremental_observations.append(source_observation)
+                            continue
                         sliced_lines = source_observation.lines[diff.cached_count :]
                         if sliced_lines:
                             logger.debug(
