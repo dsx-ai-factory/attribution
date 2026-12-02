@@ -15,7 +15,7 @@ from attribution_blueprint.connectors.logs.victorialogs import (
     _build,
     connector as victorialogs,
 )
-from attribution_blueprint.exceptions import PartialCollectionError
+from attribution_blueprint.exceptions import MCAError, PartialCollectionError
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.types import Source
 
@@ -108,23 +108,28 @@ def test_processing_id_preserves_provider_job_query(mocker: MockerFixture) -> No
     assert "processing-1" not in post.call_args.kwargs["data"]["query"]
 
 
-def test_missing_template_kwarg_warns_and_skips(mocker):
-    """A skipped query records incomplete coverage even when it provides no observations."""
-    post = mocker.patch("requests.Session.post")
+def test_only_a_query_set_whose_every_template_is_skipped_reports_an_error(mocker):
+    """No query ran, so the collector reports an error, not partial evidence; an empty set runs no query."""
+    mocker.patch("requests.Session.post", side_effect=[])
     warning = mocker.patch.object(victorialogs.logger, "warning")
     conn = VictoriaLogsConnector(
         endpoint="http://victorialogs.example",
         source=Source.SYSLOG,
         query_kwargs={},
-        templates={Source.SYSLOG: ['service_name:="{missing}"']},
+        templates={Source.SYSLOG: ['service_name:="{missing}"', "{other}"]},
+    )
+    pipeline, _, _ = _reporting_pipeline(mocker)
+    reason = (
+        "no victorialogs query template rendered: query 1: template missing kwarg 'missing'; skipped; "
+        "query 2: template missing kwarg 'other'; skipped"
     )
 
-    with pytest.raises(PartialCollectionError, match="query 1: template missing kwarg 'missing'") as raised:
-        conn.collect(_context())
-    assert raised.value.observations == []
-    post.assert_not_called()
-    warning.assert_called_once()
-    assert "missing" in warning.call_args.args[0]
+    result, _ = pipeline._process_one(_context(), [conn])
+    [report] = result["connector_reports"]
+    assert (report["status"], report["reason"]) == ("error", reason)
+    assert warning.call_args.args[0] == f"collector Source.SYSLOG failed for ctx 1000001: {reason}"
+    conn = VictoriaLogsConnector(endpoint="http://logs.example", source=Source.SYSLOG, templates={Source.SYSLOG: []})
+    assert conn.collect(_context()) == []
 
 
 @pytest.mark.parametrize("missing_first", [True, False])
@@ -638,7 +643,7 @@ def test_all_query_requests_fail_after_attempting_every_query_and_preserve_first
     first = requests.Timeout("first failure")
     post = mocker.patch("requests.Session.post", side_effect=[first, requests.HTTPError("second failure")])
     connector = VictoriaLogsConnector(
-        endpoint="http://logs.example", source=Source.SYSLOG, templates={Source.SYSLOG: ["first", "last"]}
+        endpoint="http://logs.example", source=Source.SYSLOG, templates={Source.SYSLOG: ["first", "{missing}", "last"]}
     )
 
     with pytest.raises(requests.Timeout) as raised:
@@ -758,9 +763,8 @@ def test_cluster_from_context_supplies_cluster_missing_from_query_kwargs(mocker)
     conn.collect({**_context(), "cluster": "cluster-b"})
     assert _queried(post) == ['cluster:="cluster-b" service_name:="example-service"']
 
-    with pytest.raises(PartialCollectionError, match="template missing kwarg 'cluster'") as raised:
+    with pytest.raises(MCAError, match="template missing kwarg 'cluster'"):
         conn.collect(_context())
-    assert raised.value.observations == []
     assert post.call_count == 1
     assert "cluster" in warning.call_args.args[0]
 

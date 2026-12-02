@@ -11,7 +11,7 @@ from pytest_mock import MockerFixture
 from attribution_blueprint.connectors.auth import MTLSAuth, TokenAuth
 from attribution_blueprint.connectors.logs import HEALTH_CHECK_GRACE
 from attribution_blueprint.connectors.logs.loki import LokiConnector
-from attribution_blueprint.exceptions import PartialCollectionError
+from attribution_blueprint.exceptions import MCAError, PartialCollectionError
 from attribution_blueprint.types import Source
 
 
@@ -506,7 +506,7 @@ def test_one_failed_query_makes_the_collection_partial_and_keeps_the_rest(mocker
 
 
 def test_every_query_failing_fails_the_collection(mocker):
-    conn = _loki(mocker, [requests.Timeout("slow"), requests.Timeout("slow")], ['{{job="a"}}', '{{job="b"}}'])
+    conn = _loki(mocker, [requests.Timeout("slow"), requests.Timeout("slow")], ['{{job="a"}}', "{x}", '{{job="b"}}'])
     with pytest.raises(requests.Timeout):
         conn.collect(_ctx())
 
@@ -578,6 +578,15 @@ def test_a_template_missing_its_argument_makes_the_collection_partial(mocker):
     with pytest.raises(PartialCollectionError, match="query 1 is missing 'missing'") as error:
         conn.collect(_ctx())
     assert len(error.value.observations) == 1
+
+
+def test_only_a_query_set_whose_every_template_is_skipped_is_a_configuration_error(mocker):
+    conn = _loki(mocker, [], ['{{job="{a}"}}', '{{job="{b}"}}'])
+    with pytest.raises(
+        MCAError, match="^no loki query template rendered: query 0 is missing 'a'; query 1 is missing 'b'$"
+    ):
+        conn.collect(_ctx())
+    assert _loki(mocker, [], []).collect(_ctx()) == []
 
 
 def test_an_unexpected_error_is_not_turned_into_partial_collection(mocker):
