@@ -16,7 +16,7 @@ from urllib3.util.retry import Retry
 from attribution_blueprint.connectors import request_failure_reason
 from attribution_blueprint.connectors.auth import Auth
 from attribution_blueprint.connectors.cluster import query_cluster
-from attribution_blueprint.connectors.logs import log_observation, unix_ns
+from attribution_blueprint.connectors.logs import log_observation, merge_address_nodes, unix_ns
 from attribution_blueprint.connectors.logs.envelope import extract_body_and_node
 from attribution_blueprint.connectors.logs.victorialogs.templates import TEMPLATES
 from attribution_blueprint.exceptions import MCAError, PartialCollectionError
@@ -127,7 +127,7 @@ class VictoriaLogsConnector:
     def collect(self, context: ExecutionContext) -> list[Observation]:
         """Collect deduplicated entries within the workload window.
 
-        With an ``ip_field``, also merge each address's node into ``context["address_nodes"]``.
+        With an ``ip_field``, also merge each address's node into the job's ``context["address_nodes"]``.
 
         Args:
             context: Workload identity, nodes, cluster and collection interval.
@@ -147,7 +147,7 @@ class VictoriaLogsConnector:
         rows, issues = self._collect_queries(context, start_ns, end_ns)
         entries, skipped, address_nodes = _rows_to_entries(rows, self._node_field, self._ip_field)
         if address_nodes:
-            context.setdefault("address_nodes", {}).update(address_nodes)
+            merge_address_nodes(context, address_nodes)
         if skipped:
             issues.append(f"skipped {skipped} row(s) with invalid _time or non-string _msg")
         observations = [log_observation(source=self._source, entries=entries, context=context)] if entries else []
@@ -371,7 +371,7 @@ def _format_timestamp_ns(timestamp_ns: int) -> str:
 
 def _rows_to_entries(
     rows: list[dict], node_field: str | None, ip_field: str | None = None
-) -> tuple[list[TimeseriesEntry], int, dict[str, str]]:
+) -> tuple[list[TimeseriesEntry], int, dict[str, set[str]]]:
     """Normalize valid rows and order entries by timestamp.
 
     Args:
@@ -381,7 +381,7 @@ def _rows_to_entries(
 
     Returns:
         Timestamp-ordered entries, the count of rows dropped during normalization, and each
-        address mapped to the node of its rows. An address seen on more than one node is left out.
+        address mapped to every node its rows name.
     """
     entries_with_timestamps = []
     skipped = 0
@@ -413,5 +413,4 @@ def _rows_to_entries(
 
     entries_with_timestamps.sort(key=lambda item: item[0])
     entries = [entry for _, entry in entries_with_timestamps]
-    address_nodes = {address: nodes.pop() for address, nodes in address_node_sets.items() if len(nodes) == 1}
-    return entries, skipped, address_nodes
+    return entries, skipped, address_node_sets
