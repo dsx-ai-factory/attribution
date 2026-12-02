@@ -188,7 +188,7 @@ def test_storage_configuration_checked_before_startup(monkeypatch, tmp_path, var
     if invalid:
         with pytest.raises(RuntimeError, match=variable), TestClient(app):
             pytest.fail("Invalid configuration must not finish startup")
-        assert not hasattr(app.state, "cleanup_task")
+        assert app.state.cleanup_task is None
     else:
         with TestClient(app) as client:
             assert client.get("/v2/healthz").status_code == 200

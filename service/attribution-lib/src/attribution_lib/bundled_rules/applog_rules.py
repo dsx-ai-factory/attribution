@@ -101,6 +101,7 @@ def _load_cuda_errors():
 
     # Both the CUDA family and NCCL processors use this lookup table.
     _CUDA_ERRORS["cudaErrorIllegalAddress"] = _CUDA_ERRORS["an illegal memory access was encountered"]
+    _CUDA_ERRORS["cudaErrorLaunchFailure"] = _CUDA_ERRORS["unspecified launch failure"]
 
     # Sort by length descending for better matching (longer patterns first)
     sorted_errors = dict(sorted(_CUDA_ERRORS.items(), key=lambda x: len(x[0]), reverse=True))

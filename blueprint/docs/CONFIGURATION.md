@@ -736,7 +736,7 @@ component = "kafka"
 
 [output.events.kafka]
 bootstrap_servers = "localhost:9092"
-topic = "mfn.attribution.run-results"
+topic = "attribution.run-results"
 # For MSK SCRAM, enable these and provide credentials through the environment:
 # security_protocol = "SASL_SSL"
 # sasl_mechanism = "SCRAM-SHA-512"
@@ -1288,15 +1288,16 @@ reasons is counted once under each of them.
   larger responses, or raise `max_pages`.
 - `missing_timestamp`: a full VictoriaLogs page had no parseable `_time` field,
   or held only malformed records, so the connector cannot request the next page.
-- `timestamp_tie`: a full VictoriaLogs page held only entries with the newest
-  timestamp the request could return. The connector cannot page within one
-  timestamp, so it skips past it, and entries with that timestamp that did not
-  fit on the page are missing. Raising `limit` above the number of entries per
-  timestamp avoids it.
+- `timestamp_tie`: a full Loki or VictoriaLogs page held only entries with the
+  newest timestamp the request could return. The connector cannot page within
+  one timestamp, so it skips past it, and entries with that timestamp that did
+  not fit on the page are missing. To avoid it, narrow the template query; for
+  VictoriaLogs you can also raise `limit` above the number of entries per
+  timestamp.
 - `window_start`: a full Loki or VictoriaLogs page reached the start of the time
   window.
   Entries at the start boundary may be missing.
-- `request_error`: a VictoriaLogs request failed after earlier pages had
+- `request_error`: a Loki or VictoriaLogs request failed after earlier pages had
   succeeded. The query keeps the entries it has, and the request metrics record
   the error. If the first request fails, the query records nothing.
 
@@ -1470,7 +1471,9 @@ Smoke-test a config without selecting any jobs:
 uv run --project blueprint --frozen nvidia-attribution-blueprint --config ./attribution-blueprint.toml
 ```
 
-This builds the configured connectors and exits with zero verdicts. It does not scan the entire cluster.
+With `slurm`, `kueue`, or `kai`, and no `ids` or `start_time` set in the TOML or `NVAB_` environment variables, the command builds the configured connectors and exits with zero verdicts. It does not scan the cluster, call the attribution service, or write results.
+
+`static` and `kafka` take no runtime selectors, so with them the command is a normal run: it attributes every execution context the adapter returns and writes the verdicts to the configured outputs. `kafka` commits the consumed offsets before attribution.
 
 ## Web UI Flags
 
