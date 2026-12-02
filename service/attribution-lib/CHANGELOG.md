@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0rc2] - 2026-12-02
+
+### Bug Fixes
+- Preserve case-insensitive matches in TwoStageMatcher prefiltering (#419)
+- Reject a rank listed under more than one node (#462)
+- Recognize the cudaErrorLaunchFailure enum form (#445)
+
 ## [0.6.0rc1] - 2026-11-20
 
 ### BREAKING CHANGES
