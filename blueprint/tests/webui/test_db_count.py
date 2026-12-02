@@ -154,6 +154,22 @@ def test_date_window_normalizes_end_time_offsets_to_utc(tmp_path: Path) -> None:
     assert [(d["date"], d["hw"]) for d in data["daily"]] == [("2026-08-08", 2)]
 
 
+def test_runs_with_different_utc_offsets_are_listed_newest_instant_first(tmp_path: Path) -> None:
+    """Run lists compare end times as instants, not as the stored text with its source offset."""
+    p = tmp_path / "mixed-offsets.db"
+    india = timezone(timedelta(hours=5, minutes=30))
+    pacific = timezone(timedelta(hours=-8))
+    out = SQLiteOutput(str(p))
+    out.write(_ctx("middle", "s1", datetime(2026, 11, 29, 20, 45, tzinfo=pacific)), _attr("Fail InfraHW"))
+    out.write(_ctx("oldest", "s2", datetime(2026, 11, 30, 10, 0, tzinfo=india)), _attr("Fail InfraHW"))
+    out.write(_ctx("newest", "s3", datetime(2026, 11, 30, 5, 0, tzinfo=timezone.utc)), _attr("Fail InfraHW"))
+    out.close()
+
+    assert [run.job_id for run in dbmod.list_runs(str(p))] == ["newest", "middle", "oldest"]
+    runs, _ = dbmod.list_runs_page(str(p))
+    assert [run.job_id for run in runs] == ["newest", "middle", "oldest"]
+
+
 def test_unfiltered_dashboard_spine_uses_utc_days(tmp_path: Path) -> None:
     """Without a window, chart days and date bounds follow the UTC bucket of offset runs."""
     p = tmp_path / "offset-only.db"
