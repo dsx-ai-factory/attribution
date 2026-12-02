@@ -211,11 +211,26 @@ idempotent producer. Enqueue errors, delivery failures, and unconfirmed delivery
 raise to the caller. Broker acceptance does not confirm that a consumer processed
 the result.
 
-A timeout can occur after the broker stored the record. Native idempotence
-covers client transport retries; separate writes and application restarts can
-produce duplicate results. Consumers must handle repeats and stale results
-using job/attempt identity and trigger correlation. No evidence is trimmed to
-meet the size limit. Closing flushes pending records and rejects later writes.
+A delivery that fails or cannot be confirmed raises `KafkaOutputError`. When
+the outcome is unknown, the error is its subclass `KafkaDeliveryUncertainError`:
+
+- no delivery report arrived within `delivery_timeout_seconds`;
+- the delivery report is the client's message timeout, `_MSG_TIMED_OUT`.
+  Blueprint sets the client's `message.timeout.ms` to the same duration as
+  `delivery_timeout_seconds`, so this report can arrive before the wait ends;
+- closing the output left records pending.
+
+Any other delivery report error, such as a broker authorization error, raises
+`KafkaOutputError` itself.
+
+A timeout can occur after the broker stored the record, so an uncertain
+delivery does not prove that the result was lost. Blueprint never resolves an
+uncertain delivery later: a delivery report that arrives after the error was
+raised is discarded. Native idempotence covers client transport retries;
+separate writes and application restarts can produce duplicate results.
+Consumers must handle repeats and stale results using job/attempt identity and
+trigger correlation. No evidence is trimmed to meet the size limit. Closing
+flushes pending records and rejects later writes.
 
 The current Blueprint orchestrator counts a context as successful if any output
 succeeds; SQLite success can therefore coexist with Kafka failure. This sink
@@ -232,7 +247,7 @@ reads the result back from its destination after it writes it.
 | --- | --- |
 | `stdout` | `print()` wrote the JSON line to Python's `sys.stdout`. |
 | `sqlite` | The transaction that holds the `execution_context` upsert and the new `attribution_run` row committed. |
-| `kafka` | The broker acknowledged the record under `acks=all` within `delivery_timeout_seconds`. |
+| `kafka` | The broker acknowledged the record under `acks=all` within `delivery_timeout_seconds`. A timeout leaves delivery uncertain, since the record may still arrive later, and the write raises `KafkaDeliveryUncertainError`. |
 
 None of these acknowledgements shows that a downstream reader, such as a Kafka
 consumer, has read or processed the result. What each one means for storage

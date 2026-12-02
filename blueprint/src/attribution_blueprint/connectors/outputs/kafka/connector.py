@@ -38,6 +38,10 @@ class KafkaOutputError(RuntimeError):
     """Publishing a result failed or its delivery could not be confirmed."""
 
 
+class KafkaDeliveryUncertainError(KafkaOutputError):
+    """No acknowledgement arrived, but the broker may still have stored the record."""
+
+
 def _validate_options(topic: str, event_type: str, source: str, max_bytes: int, timeout: float) -> None:
     """Reject invalid options before allocating a native producer."""
     for name, value in (("topic", topic), ("event_type", event_type), ("source", source)):
@@ -125,10 +129,13 @@ class KafkaOutput:
             )
             remaining = self._producer.flush(self._timeout)
             if not delivery:
-                raise KafkaOutputError(
+                raise KafkaDeliveryUncertainError(
                     f"output.kafka delivery unconfirmed after {self._timeout}s ({remaining} pending)"
                 )
             if delivery[0] is not None:
+                # The client gives up after message.timeout.ms, which may be after the broker stored the record.
+                if delivery[0].name() == "_MSG_TIMED_OUT":
+                    raise KafkaDeliveryUncertainError(f"output.kafka delivery uncertain: {delivery[0]}")
                 raise KafkaOutputError(f"output.kafka delivery failed: {delivery[0]}")
 
     def close(self) -> None:
@@ -138,4 +145,6 @@ class KafkaOutput:
         self._closed = True
         remaining = self._producer.flush(self._timeout)
         if remaining:
-            raise KafkaOutputError(f"output.kafka close left {remaining} records pending; delivery is uncertain")
+            raise KafkaDeliveryUncertainError(
+                f"output.kafka close left {remaining} records pending; delivery is uncertain"
+            )
