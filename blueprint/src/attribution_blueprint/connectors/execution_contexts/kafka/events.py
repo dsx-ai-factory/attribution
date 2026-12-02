@@ -9,7 +9,7 @@ payload format but has no consumer, offset, or rebalance state.
 data must supply id, nodes, and timezone-aware start_time/end_time. job_id
 falls back to id; attempt_id to "0"; scheduler to the configured default;
 state to UNKNOWN. Other supported fields retain their ExecutionContext names.
-Fields the context does not declare are kept unchanged under their own names.
+Other fields are copied under their own names (see _copy_undeclared_fields).
 CloudEvent id and source are retained as event_id and event_source. Kubernetes
 namespace, pod_names, and pod_nodes remain extensions, as in the Kueue adapter.
 failed_nodes keeps the full list and supplies the lexicographically first
@@ -56,9 +56,13 @@ class KafkaExecutionContext(ExecutionContext):
 
 
 # The connector validates or derives every field the context declares, and may
-# drop one on purpose, such as a zero time_limit. Only other `data` fields pass
-# through unchanged, so an event field never overrides that handling.
-_DECLARED_FIELDS = KafkaExecutionContext.__required_keys__ | KafkaExecutionContext.__optional_keys__
+# drop one on purpose, such as a zero time_limit. The orchestrator and the web UI
+# trust two undeclared fields when a context has them: gpus_per_node sizes fleet
+# capacity, and d_gpu_hours replaces the GPU-hours computed from the run. Only
+# other `data` fields pass through, so an event field never overrides either.
+_NOT_COPIED = (
+    KafkaExecutionContext.__required_keys__ | KafkaExecutionContext.__optional_keys__ | {"gpus_per_node", "d_gpu_hours"}
+)
 
 
 class EventError(ValueError):
@@ -193,10 +197,18 @@ def _copy_optional_fields(ctx: KafkaExecutionContext, data: dict, event_id: str)
 
 
 def _copy_undeclared_fields(ctx: KafkaExecutionContext, data: dict) -> None:
-    """Keep the event fields the context does not declare, unchanged, for outputs."""
+    """Copy the other event fields for outputs, which write the context as JSON.
+
+    The context shares no list or object with the event. A value that strict
+    JSON cannot hold, such as NaN, or one nested too deeply to copy, is left out.
+    """
     for key, value in data.items():
-        if key not in _DECLARED_FIELDS and value is not None:
-            ctx[key] = value
+        if key in _NOT_COPIED or value is None:
+            continue
+        try:
+            ctx[key] = json.loads(json.dumps(value, allow_nan=False))
+        except (ValueError, RecursionError):
+            continue
 
 
 def _validate_timezone(ctx: KafkaExecutionContext, timezone: object, event_id: str) -> None:
