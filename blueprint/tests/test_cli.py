@@ -2061,8 +2061,9 @@ def test_incomplete_discovery_returns_failure_even_after_output_succeeds(
     ids=["no-matching-jobs-exits-0", "failed-query-exits-1"],
 )
 def test_only_a_failed_sacct_query_fails_the_slurm_run(
-    tmp_path, capsys, clean_env, sacct_script, exit_code, reports_incomplete
+    tmp_path, capsys, monkeypatch, clean_env, sacct_script, exit_code, reports_incomplete
 ):
+    monkeypatch.delenv("ATTRIBUTION_LOG_LEVEL", raising=False)  # the default level, INFO, shows the error
     sacct = tmp_path / "sacct"
     sacct.write_text("#!/bin/sh\n" + sacct_script)
     sacct.chmod(0o755)
