@@ -3,13 +3,16 @@
 
 import re
 import subprocess
+from collections import Counter
 from datetime import datetime, timedelta, timezone
+from enum import StrEnum
 from typing import NotRequired, TypedDict
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from loguru import logger
 
 from attribution_blueprint.connectors.execution_contexts.slurm import filename_patterns
+from attribution_blueprint.exceptions import BlueprintComponentError
 from attribution_blueprint.telemetry import track
 
 
@@ -62,6 +65,8 @@ class SlurmExecutionContext(TypedDict):
 SACCT_FORMAT = (
     "JobID,JobIDRaw,SLUID,State,Start,End,NodeList,FailedNode,TimelimitRaw,AllocTRES,StdOut,StdErr,User,JobName"
 )
+# The number of fields in a sacct row, separated by `|`. JobName, the last field, can contain `|` itself.
+_FIELD_COUNT = len(SACCT_FORMAT.split(","))
 
 # Array job notation: "1113288_265" → array_id=1113288, task_id=265.
 # Heterogeneous job notation ("12345+3") and step IDs ("12345.batch") are
@@ -102,8 +107,29 @@ def _expand_nodelist(nodelist: str) -> list[str]:
     return nodes
 
 
+class _UnreadableReason(StrEnum):
+    """Why the adapter could not read a sacct row."""
+
+    SHORT_ROW = f"fewer than {_FIELD_COUNT} fields"
+    BAD_TIME = "a Start or End that cannot be parsed"
+    NO_SLUID = "no SLUID (needs Slurm 25.11 or later)"
+    BAD_JOB_ID = "a JobID that does not start with a digit"
+
+
+class _UnreadableRowError(BlueprintComponentError):
+    """A sacct row the adapter cannot read. It carries the reason and never the row."""
+
+    def __init__(self, reason: _UnreadableReason):
+        super().__init__(reason)
+        self.reason = reason
+
+
 def _parse_dt(value: str, cluster_tz: ZoneInfo | None = None) -> datetime | None:
     """Parse a sacct timestamp into a tz-aware datetime.
+
+    Returns None when sacct reports no time ('', 'Unknown' or 'None'), such as the
+    Start of a pending job, and raises _UnreadableRowError for any other value that
+    is not an ISO 8601 time.
 
     sacct emits naive datetimes in the slurmctld host's local timezone. When
     the blueprint runs on a different host (different container, different
@@ -117,8 +143,8 @@ def _parse_dt(value: str, cluster_tz: ZoneInfo | None = None) -> datetime | None
         return None
     try:
         dt = datetime.fromisoformat(value)
-    except ValueError:
-        return None
+    except ValueError as e:
+        raise _UnreadableRowError(_UnreadableReason.BAD_TIME) from e
     if dt.tzinfo is None:
         if cluster_tz is not None:
             dt = dt.replace(tzinfo=cluster_tz)
@@ -208,16 +234,17 @@ def _resolve_cancellers(contexts: list[SlurmExecutionContext]) -> list[SlurmExec
 
 
 def _parse_row(row: str, cluster_tz: ZoneInfo | None = None) -> SlurmExecutionContext | None:
+    """Parse one sacct row, or return None for a row the adapter skips on purpose, such as a pending job.
+
+    Raises _UnreadableRowError for a row that the adapter cannot read.
+    """
     # JobName is the last sacct field and can contain `|` (user-chosen text).
-    # With --parsable2 sacct does NOT escape embedded delimiters, so rejoin
-    # any overflow into the trailing JobName slot rather than dropping the
-    # row or truncating with fields[:14].
-    fields = row.split("|")
-    if len(fields) < 14:
-        logger.warning(f"sacct row has {len(fields)} fields, expected at least 14: {row!r}")
-        return None
-    if len(fields) > 14:
-        fields = fields[:13] + ["|".join(fields[13:])]
+    # With --parsable2 sacct does NOT escape embedded delimiters, so split
+    # off only the fields before JobName and keep the rest, `|` included,
+    # as JobName rather than dropping the row or truncating it.
+    fields = row.split("|", _FIELD_COUNT - 1)
+    if len(fields) < _FIELD_COUNT:
+        raise _UnreadableRowError(_UnreadableReason.SHORT_ROW)
 
     (
         job_id,
@@ -234,7 +261,11 @@ def _parse_row(row: str, cluster_tz: ZoneInfo | None = None) -> SlurmExecutionCo
         std_err,
         user_name,
         job_name,
-    ) = fields[:14]
+    ) = fields
+
+    # Each sacct JobID starts with the numeric job ID, so a row that does not is text from a field that a newline split.
+    if not re.match("[0-9]", job_id):
+        raise _UnreadableRowError(_UnreadableReason.BAD_JOB_ID)
 
     # `<jobid>.batch` and `<jobid>.extern` are Slurm-internal wrappers (the
     # batch script container and the extern-handler step). They carry no
@@ -277,14 +308,11 @@ def _parse_row(row: str, cluster_tz: ZoneInfo | None = None) -> SlurmExecutionCo
         logger.debug(f"sacct row {job_id} is RUNNING; substituting now() for end_time")
 
     if start_time is None or end_time is None:
-        logger.warning(
-            f"sacct row has unparseable Start/End ({start_s!r}, {end_s!r}); skipping ExecutionContext {job_id}"
-        )
+        logger.warning(f"sacct row has no Start or End ({start_s!r}, {end_s!r}); skipping ExecutionContext {job_id}")
         return None
 
     if not sluid:
-        logger.warning(f"sacct row {job_id} has no SLUID; SLURM 25.11+ required, skipping")
-        return None
+        raise _UnreadableRowError(_UnreadableReason.NO_SLUID)
 
     # Step rows share their head's SLUID. To keep `id` globally unique within
     # one discovery call, suffix the step id when present; downstream service
@@ -357,6 +385,50 @@ def _parse_row(row: str, cluster_tz: ZoneInfo | None = None) -> SlurmExecutionCo
     return ctx
 
 
+def _split_rows(stdout: str) -> list[str]:
+    """Split sacct output into rows, and join back the lines of a row that a newline in a field split.
+
+    sacct ends each row with a newline and prints StdOut, StdErr and JobName unescaped, so a
+    newline in one of them splits its row across lines. A line is added to the row before it,
+    after a newline, when that row has at least two but fewer than _FIELD_COUNT fields and the
+    line does not take it past _FIELD_COUNT, or when that row is full and the line has no `|`,
+    which makes the line the rest of JobName, the last field. Any other line starts a row, so a
+    row that no line completes keeps fewer than _FIELD_COUNT fields and cannot be read. Text
+    mode has already read a carriage return as a newline, and any other line-break character
+    stays in its field.
+    """
+    if not stdout:
+        return []
+    rows: list[str] = []
+    for line in stdout.removesuffix("\n").split("\n"):
+        field_count = rows[-1].count("|") + 1 if rows else 0
+        # sacct starts each row with JobID and a `|`, so a line with no `|` before the first row is never continued.
+        continues_row = 1 < field_count < _FIELD_COUNT and field_count + line.count("|") <= _FIELD_COUNT
+        continues_job_name = field_count >= _FIELD_COUNT and "|" not in line
+        if continues_row or continues_job_name:
+            rows[-1] += "\n" + line
+        else:
+            rows.append(line)
+    return rows
+
+
+def _parse_rows(
+    stdout: str, cluster_tz: ZoneInfo | None
+) -> tuple[list[SlurmExecutionContext], Counter[_UnreadableReason]]:
+    """Parse sacct output, and count by reason the rows that the adapter cannot read."""
+    contexts: list[SlurmExecutionContext] = []
+    unreadable: Counter[_UnreadableReason] = Counter()
+    for row in _split_rows(stdout):
+        try:
+            parsed = _parse_row(row, cluster_tz=cluster_tz)
+        except _UnreadableRowError as e:
+            unreadable[e.reason] += 1
+            continue
+        if parsed is not None:
+            contexts.append(parsed)
+    return contexts, unreadable
+
+
 def _assign_attempt_ordinals(
     contexts: list[SlurmExecutionContext],
 ) -> list[SlurmExecutionContext]:
@@ -388,7 +460,8 @@ def _assign_attempt_ordinals(
 class SlurmExecutionContextAdapter:
     def __init__(self, sacct_path: str = "sacct", cluster_tz: str | None = None):
         self.sacct_path = sacct_path
-        # Set when a sacct query failed, so the pass reports incomplete discovery instead of looking complete.
+        # Set when a sacct query failed or returned rows that could not be read, so the pass reports
+        # incomplete discovery instead of looking complete.
         self.discovery_incomplete = False
         if cluster_tz is None:
             self.cluster_tz: ZoneInfo | None = None
@@ -435,13 +508,12 @@ class SlurmExecutionContextAdapter:
             logger.warning(f"sacct exited {e.returncode}: {(e.stderr or '').strip() or '<no stderr>'}")
             self.discovery_incomplete = True
             return []
-        contexts: list[SlurmExecutionContext] = []
-        for row in result.stdout.splitlines():
-            if not row.strip():
-                continue
-            parsed = _parse_row(row, cluster_tz=self.cluster_tz)
-            if parsed is not None:
-                contexts.append(parsed)
+        contexts, unreadable = _parse_rows(result.stdout, self.cluster_tz)
+        if unreadable:
+            # A skipped row may be work, so the pass cannot say how much work there was.
+            self.discovery_incomplete = True
+            reasons = ", ".join(f"{count} with {reason}" for reason, count in unreadable.items())
+            logger.warning(f"sacct: skipped {unreadable.total()} row(s) that could not be read: {reasons}")
         return _resolve_cancellers(_assign_attempt_ordinals(contexts))
 
     def _format_sacct_time(self, dt: datetime) -> str:

@@ -27,7 +27,7 @@ If SLURM is configured with private accounting data, the blueprint can only see 
 
 ### SLURM Version And SLUID
 
-The current SLURM adapter requires SLURM 25.11 or later. This is a hard floor: `SLUID` and the required `sacct` format fields are not available in earlier versions. Rows without `SLUID` are skipped.
+The current SLURM adapter requires SLURM 25.11 or later. This is a hard floor: `SLUID` and the required `sacct` format fields are not available in earlier versions. A row with no `SLUID` is skipped and marks discovery incomplete, so the command exits with code 1 after it attributes the rows it could read. Steps whose suffix is not a number, such as `.batch`, and rows with no `Start`, or with no `End` in a state other than `RUNNING`, such as a pending job's, are skipped before the `SLUID` is checked.
 
 Check support with:
 
@@ -208,9 +208,17 @@ Use this checklist before the first production run:
 
 Run the `sacct` command manually for the same job ID. If it returns no rows, the blueprint has no execution contexts to send to the service.
 
-#### Rows are skipped because `SLUID` is empty
+#### Some `sacct` rows cannot be read
 
-The adapter requires `SLUID`. Confirm that both the SLURM server and the `sacct` client support it.
+The warning `sacct: skipped <n> row(s) that could not be read` gives the number of skipped rows for each reason:
+
+- `fewer than 14 fields` and `a JobID that does not start with a digit`: run the `sacct` command from [What The Blueprint Runs](#what-the-blueprint-runs) and check that each row has the 14 requested fields. A newline in `StdOut`, `StdErr` or `JobName` splits a row across lines, and the adapter joins those lines back into one row. It cannot when a `|` keeps the lines from fitting: a `|` in a line of `JobName` after its first, or, when `StdOut` or `StdErr` holds a newline, a `|` in `StdOut`, `StdErr` or `JobName`. The lines are then read as other rows. A row with fewer than 14 fields is counted under the first reason, and a row with 14 or more fields whose `JobID` does not start with a digit under the second, because every `JobID` that `sacct` prints starts with the numeric job ID. A row with 14 or more fields whose `JobID` starts with a digit is read like any other row: a line after the first line of a `JobName` that starts with a digit and holds 13 or more `|` is read as such a row, so it can be attributed as a context of its own, or skipped like a pending job, without marking discovery incomplete.
+- `a Start or End that cannot be parsed`: the adapter reads ISO 8601 times such as `2026-05-25T00:00:00`, the format `sacct` uses by default. `SLURM_TIME_FORMAT` changes that format, so unset it, or set it to `standard`, in the environment that runs the blueprint.
+- `no SLUID (needs Slurm 25.11 or later)`: the adapter requires `SLUID`. Confirm that both the SLURM server and the `sacct` client support it.
+
+After the change, rerun the blueprint command that logged the warning and check that the warning no longer appears. If rows still cannot be read, give the warning and the `sacct` output to your cluster administrator.
+
+These rows mark discovery incomplete, so the command attributes the rows it could read and then exits with code 1, also when a time-range run filters by `nodelist`. A row with no `Start`, or with no `End` in a state other than `RUNNING`, such as a pending job's, is not yet work to attribute. It is skipped with the warning `sacct row has no Start or End` and does not mark discovery incomplete, unless its other time cannot be parsed.
 
 #### Time-range run finds the wrong jobs
 

@@ -2093,17 +2093,41 @@ def test_incomplete_discovery_returns_failure_even_after_output_succeeds(
 
 
 @pytest.mark.parametrize(
-    ("sacct_script", "exit_code", "reports_incomplete"),
+    ("sacct_script", "exit_code", "logged", "reports_incomplete"),
     [
-        ("exit 0\n", 0, False),
-        ("echo 'sacct: error: Problem talking to the database' >&2\nexit 1\n", 1, True),
+        ("exit 0\n", 0, "Attribution complete: 0 execution contexts discovered.", False),
+        (
+            "echo 'sacct: error: Problem talking to the database' >&2\nexit 1\n",
+            1,
+            "sacct exited 1: sacct: error: Problem talking to the database",
+            True,
+        ),
+        (
+            "echo '4242|4242||COMPLETED|2026-05-01T12:00:00|2026-05-01T12:30:00|node001||60|cpu=8|/o|/e|alice|run-7731'\n",
+            1,
+            "sacct: skipped 1 row(s) that could not be read: 1 with no SLUID (needs Slurm 25.11 or later)",
+            True,
+        ),
+        (
+            "printf '4242|4242|sluid-4242|PENDING|Unknown|Unknown|None assigned||60|cpu=8|/o|/e|alice|run-7731\\rv2\\nv3\\n'\n"
+            "echo '4243|4243|sluid-4243|CANCELLED by 1000|None|2026-05-01T12:10:00|None assigned||60|cpu=8|/o|/e|alice|run-7731'\n"
+            "echo '4244|4244||PENDING|||None assigned||60|cpu=8|/o|/e|alice|run-7731'\n",
+            0,
+            "sacct row has no Start or End ('Unknown', 'Unknown'); skipping ExecutionContext 4242",
+            False,
+        ),
     ],
-    ids=["no-matching-jobs-exits-0", "failed-query-exits-1"],
+    ids=[
+        "no-matching-jobs-exits-0",
+        "failed-query-exits-1",
+        "unreadable-row-exits-1",
+        "rows-with-no-start-or-end-and-a-multi-line-job-name-exit-0",
+    ],
 )
-def test_only_a_failed_sacct_query_fails_the_slurm_run(
-    tmp_path, capsys, monkeypatch, clean_env, sacct_script, exit_code, reports_incomplete
+def test_slurm_run_exits_1_only_when_discovery_is_incomplete(
+    tmp_path, monkeypatch, clean_env, log_messages, sacct_script, exit_code, logged, reports_incomplete
 ):
-    monkeypatch.delenv("ATTRIBUTION_LOG_LEVEL", raising=False)  # the default level, INFO, shows the error
+    monkeypatch.setattr(cli, "_configure_logging", lambda: None)  # cli.main would remove the test's log sink
     sacct = tmp_path / "sacct"
     sacct.write_text("#!/bin/sh\n" + sacct_script)
     sacct.chmod(0o755)
@@ -2113,9 +2137,11 @@ def test_only_a_failed_sacct_query_fails_the_slurm_run(
     )
 
     assert cli.main(["--config", str(cfg)]) == exit_code
-    err = capsys.readouterr().err
-    assert ("execution-context discovery did not complete cleanly" in err) is reports_incomplete
-    assert ("Attribution complete: 0 execution contexts discovered." in err) is not reports_incomplete
+    log = "\n".join(log_messages)
+    assert logged in log
+    assert ("execution-context discovery did not complete cleanly" in log) is reports_incomplete
+    assert ("Attribution complete: 0 execution contexts discovered." in log) is not reports_incomplete
+    assert "run-7731" not in log  # the job name in the stand-in rows never reaches the log
 
 
 def test_run_summary_warns_for_incomplete_scheduler_history(mocker):
