@@ -244,8 +244,10 @@ depends on the destination:
   normally, so a process that ends without a normal exit, for example on
   `SIGKILL`, loses the lines still in its buffer. Set `PYTHONUNBUFFERED=1` to
   make Python write each line before `print()` returns.
-- **sqlite:** A committed transaction survives a crash of the Blueprint
-  process. The SQLite output requests the write-ahead log (WAL) journal mode
+- **sqlite:** With a database file, a committed transaction survives a crash
+  of the Blueprint process. With `path = ":memory:"`, the database and every
+  committed transaction are lost when the output closes or the process ends.
+  The SQLite output requests the write-ahead log (WAL) journal mode
   and does not set `PRAGMA synchronous`, so the SQLite library's default for
   that setting applies. Whether a committed transaction also survives an
   operating-system crash or a power loss depends on that setting, on the
