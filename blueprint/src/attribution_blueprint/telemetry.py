@@ -214,8 +214,14 @@ class MetricsPush:
         self._provider = provider
 
     def shutdown(self) -> None:
-        """Push the final metrics and stop every reader, waiting at most ``EXIT_PUSH_TIMEOUT_SECONDS``."""
-        self._provider.shutdown(timeout_millis=EXIT_PUSH_TIMEOUT_SECONDS * 10**3)
+        """Push the final metrics and stop every reader, waiting at most ``EXIT_PUSH_TIMEOUT_SECONDS``.
+
+        A failure to stop is logged as a warning, so it does not change the command's exit code.
+        """
+        try:
+            self._provider.shutdown(timeout_millis=EXIT_PUSH_TIMEOUT_SECONDS * 10**3)
+        except Exception as error:
+            logger.warning("metrics push did not shut down cleanly: {}", error)
 
 
 def enable_metrics_from_env(environ: Mapping[str, str]) -> MetricsPush | None:
@@ -299,15 +305,18 @@ def _metrics_url(endpoint: str) -> str:
         port = parts.port  # raises ValueError unless the port is absent or a number in 0..65535
         if parts.scheme not in ("http", "https") or not parts.hostname or parts.query or parts.fragment or port == 0:
             raise ValueError
+        path = parts.path.rstrip("/")
+        if not path.endswith(_METRICS_PATH):
+            path += _METRICS_PATH
+        url = urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+        # The exporter sends with Requests, which rejects some hosts, such as ".collector", only when it sends.
+        requests.Request("POST", url).prepare()
     except ValueError as error:
         raise ValueError(
-            f"{OTLP_ENDPOINT_VARIABLE} must be an http or https URL with a host, an optional port in 1..65535 "
+            f"{OTLP_ENDPOINT_VARIABLE} must be an http or https URL with a valid host, an optional port in 1..65535 "
             "and no query or fragment, such as http://host:4318"
         ) from error
-    path = parts.path.rstrip("/")
-    if not path.endswith(_METRICS_PATH):
-        path += _METRICS_PATH
-    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+    return url
 
 
 @dataclass

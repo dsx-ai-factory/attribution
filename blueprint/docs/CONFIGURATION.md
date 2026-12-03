@@ -1355,8 +1355,9 @@ ATTRIBUTION_METRICS_OTLP_ENDPOINT=http://127.0.0.1:4318 \
 ```
 
 Blueprint drops trailing slashes from the URL path and adds `/v1/metrics`
-unless the path then ends with it. The push is off when the variable is unset
-or empty. A malformed URL stops the command with exit code 2 before the run
+unless the path then ends with it. Use the receiver's own URL, not one that
+redirects: the exporter may count a redirect as a successful push, and those
+metrics are then lost. The push is off when the variable is unset or empty. A malformed URL stops the command with exit code 2 before the run
 starts, and the message does not repeat the URL. Only the
 `nvidia-attribution-blueprint` command reads this variable; the Kubernetes
 daemon keeps only its scrape endpoint.
@@ -1395,9 +1396,10 @@ series. Installations that push to the same receiver must each set a different
 together. Prometheus forms its `job` label from these two attributes; another
 attribute keeps installations apart there only if the receiver promotes it to a
 label. Never put a per-run value, such as a job ID, in these settings: it
-would start new series for every run. Overlapping runs can deliver points out
-of order, and a receiver that converts deltas may drop them: the OpenTelemetry
-Collector's
+would start new series for every run. The supported setup assumes that runs
+with the same resource attributes do not overlap in time. Overlapping runs can
+deliver points out of order, and a receiver that converts deltas may drop them:
+the OpenTelemetry Collector's
 [`deltatocumulative` processor](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor/deltatocumulativeprocessor)
 drops a point that is not newer than the last one it added to the series, or
 that starts before the series started.

@@ -41,6 +41,12 @@ STANDARD_SETTINGS = {
 # Exactly the operator's attributes: no random service.instance.id and no telemetry.sdk.* attribute.
 RESOURCE = {"service.name": "blueprint", "service.namespace": "site-a"}
 SHORT_BOUND = "telemetry.EXIT_PUSH_TIMEOUT_SECONDS = 0.5"  # waiting out the real bound takes five seconds
+# The exporter fails to close after the final push, so the meter provider's shutdown raises.
+CLOSE_FAILS = (
+    "from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter\n"
+    "def _fail(self, *args, **kwargs):\n    raise RuntimeError('closing failed')\n"
+    "OTLPMetricExporter.shutdown = _fail"
+)
 
 
 class _Push(NamedTuple):
@@ -153,6 +159,14 @@ def test_an_unavailable_receiver_delays_exit_at_most_five_seconds(tmp_path, hang
     assert time.time() - (tmp_path / "ran").stat().st_mtime < 8  # since sacct ran: the bound, and the end of the run
 
 
+@pytest.mark.parametrize(("args", "returncode"), [((), 0), (STOP_AFTER_FIRST_CONFIG, 2)], ids=["success", "error-exit"])
+def test_a_push_that_fails_to_close_is_logged_and_keeps_the_exit_code(tmp_path, receiver, args, returncode):
+    result = _run_cli(tmp_path, "true", {ENDPOINT: receiver.url}, *args, setup=CLOSE_FAILS)
+    warned = "metrics push did not shut down cleanly" in result.stderr and "closing failed" in result.stderr
+    assert (result.returncode, warned) == (returncode, True), result.stderr
+    assert [push.requests for push in receiver.pushes] == [[1]]
+
+
 def test_the_push_to_a_full_metrics_url_runs_beside_the_scrape_endpoint(tmp_path, receiver):
     port = _closed_port()
     (tmp_path / "scrape.py").write_text(
@@ -179,6 +193,7 @@ def test_the_push_to_a_full_metrics_url_runs_beside_the_scrape_endpoint(tmp_path
         pytest.param("http://hidden:port", {}, URL_ERROR, id="port-not-a-number"),
         pytest.param("http://hidden:0", {}, URL_ERROR, id="port-zero"),
         pytest.param("http://hidden@[::1", {}, URL_ERROR, id="ipv6-unclosed"),
+        pytest.param("http://.hidden:4318", {}, URL_ERROR, id="host-requests-rejects"),
         pytest.param("http://hidden:4318", {ADDRESS: "hidden:"}, f"{ADDRESS} must use host:port", id="scrape-address"),
         pytest.param("http://hidden:4318", {INTERVAL: "0"}, INTERVAL_ERROR, id="interval-zero"),
         pytest.param("http://hidden:4318", {INTERVAL: "inf"}, INTERVAL_ERROR, id="interval-inf"),
