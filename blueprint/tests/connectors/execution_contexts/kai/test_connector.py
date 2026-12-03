@@ -2354,7 +2354,7 @@ def test_forbidden_owner_lookup_logs_warning_and_preserves_readable_jobs_and_job
     ],
     ids=["denied-job-get", "denied-jobset-get", "denied-jobset-child-job-list"],
 )
-def test_forbidden_job_or_jobset_lookup_skips_only_forbidden_podgroup(
+def test_forbidden_job_or_jobset_lookup_skips_only_that_podgroup_and_marks_discovery_incomplete(
     mocker,
     warnings,
     denied_podgroup,
@@ -2369,10 +2369,12 @@ def test_forbidden_job_or_jobset_lookup_skips_only_forbidden_podgroup(
         status=403,
     )
 
-    contexts = KaiExecutionContextAdapter(namespace="team-alpha").discover_by_time_range(START, END)
+    adapter = KaiExecutionContextAdapter(namespace="team-alpha")
+    contexts = adapter.discover_by_time_range(START, END)
 
     assert [ctx["id"] for ctx in contexts] == [expected_id]
     assert expected_warning in _logged(warnings)
+    assert adapter.discovery_incomplete is True
 
 
 @pytest.mark.parametrize(
