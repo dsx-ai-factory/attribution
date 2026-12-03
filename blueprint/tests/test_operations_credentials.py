@@ -42,6 +42,7 @@ LEAKED_TEXT = [
     pytest.param("admin:" + PASSWORD + "@db-1:5432", id="user-information-before-a-host-and-port"),
     pytest.param("admin:p:" + PASSWORD + "@db.example.com", id="user-information-with-a-colon"),
     pytest.param("connect 1admin:" + PASSWORD + "@10.0.0.5 failed", id="user-name-from-a-digit"),
+    pytest.param("_svc:p:" + PASSWORD + "@localhost", id="user-name-from-an-underscore-and-a-password-with-a-colon"),
     # Authorization headers, and bearer and basic tokens
     pytest.param("Authorization: ApiKey " + KEY, id="authorization-header"),
     pytest.param("Proxy-Authorization=" + KEY, id="proxy-authorization-header"),

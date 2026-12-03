@@ -54,7 +54,9 @@ Value formats:
   not the value. Credential-like text is:
   - A URL with an `@` after its scheme, such as one with user information,
     and `user:password@` before a domain, an IPv4 address, `localhost` or a
-    `host:port`.
+    `host:port`. Without a scheme, a password that holds `:` or `@` counts
+    only after a user that starts with a letter or `_`, so a time such as
+    `08:00:00` is not taken for user information.
   - `Authorization` headers, and bearer and basic tokens.
   - `password=`-style pairs, including names such as `DB_PASSWORD`, `pass`
     and `auth`, and JSON keys, escaped or not. `pass` and `auth` count only

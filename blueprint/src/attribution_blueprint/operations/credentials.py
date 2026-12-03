@@ -41,12 +41,12 @@ _AFTER_SCHEME = r"(?:[^\s@:]|:(?!//))*+@"
 _HOST_AFTER_AT = (
     r"(?:[A-Za-z0-9.-]+\.[A-Za-z]{2,}|[0-9]{1,3}(?:\.[0-9]{1,3}){3}|localhost\b|[A-Za-z0-9-]+:[0-9]{1,5}\b)"
 )
-# User info without a scheme: user:password@host. The user name starts with a letter, so a time such as 08:00:00 is
+# User info without a scheme: user:password@host. The user name starts with a letter or _, so a time such as 08:00:00 is
 # not taken for one. The password may contain : and @, so it runs to the last @ before a host. The pattern starts only
 # at the beginning of a whitespace-separated token, and its atomic group commits to the token's first user name, so each
 # token is read once however many colons it holds.
-_SCHEMELESS_USERINFO = r"(?<!\S)(?>\S*?(?<![\w/@:.%+-])[A-Za-z][A-Za-z0-9._%+-]*:)\S*@(?=" + _HOST_AFTER_AT + ")"
-# User info without a scheme whose user name starts with any user-name character, such as a digit or _, and whose
+_SCHEMELESS_USERINFO = r"(?<!\S)(?>\S*?(?<![\w/@:.%+-])[A-Za-z_][A-Za-z0-9._%+-]*:)\S*@(?=" + _HOST_AFTER_AT + ")"
+# User info without a scheme whose user name starts with any user-name character, such as a digit, and whose
 # password holds neither : nor @. A time such as 08:00:00 has another colon where this needs an @. The pattern starts
 # only at the beginning of a run of user-name characters, and each of its scans stops at the next : or @.
 _SCHEMELESS_USERINFO_ANY_USER = r"(?<![\w/@:.%+-])[A-Za-z0-9._%+-]++:[^\s@:]++@(?=" + _HOST_AFTER_AT + ")"
