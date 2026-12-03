@@ -16,6 +16,7 @@ from attribution_lib.exceptions import (
     InvalidRankError,
     JobInfoDuplicateFieldError,
     JobInfoNodeNameCollisionError,
+    JobInfoRankOnMultipleNodesError,
     JobInfoUnevenNodeToRanksError,
     JobInfoUnknownSchedulerError,
 )
@@ -237,6 +238,19 @@ class TestNodeToRanksBuilder:
         with pytest.raises(JobInfoNodeNameCollisionError) as exc:
             _builder(timezone, node_to_ranks={"NodeA": [0, 1], "nodea": [2, 3]})
         assert exc.value.original_keys == ["NodeA", "nodea"]
+
+    @pytest.mark.parametrize(
+        "node_to_ranks",
+        [
+            pytest.param({"node-a": [0, 1], "node-b": [1, 2]}, id="node-a-first"),
+            pytest.param({"node-b": [1, 2], "node-a": [0, 1]}, id="node-b-first"),
+        ],
+    )
+    def test_rank_under_two_nodes_raises(self, timezone, node_to_ranks):
+        with pytest.raises(JobInfoRankOnMultipleNodesError) as exc:
+            _builder(timezone, node_to_ranks=node_to_ranks)
+        assert exc.value.rank == 1
+        assert sorted(exc.value.nodes) == ["node-a", "node-b"]
 
     def test_non_participating_nodes_keep_empty_rank_lists(self, simple_job_factory):
         """Nodes mapping to [] are members that ran no collective ranks (e.g. dataflow stages):
