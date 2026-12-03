@@ -586,6 +586,9 @@ def test_only_a_query_set_whose_every_template_is_skipped_is_a_configuration_err
         MCAError, match="^no loki query template rendered: query 0 is missing 'a'; query 1 is missing 'b'$"
     ):
         conn.collect(_ctx())
+
+
+def test_an_empty_query_set_runs_no_query_and_returns_no_observations(mocker):
     assert _loki(mocker, [], []).collect(_ctx()) == []
 
 

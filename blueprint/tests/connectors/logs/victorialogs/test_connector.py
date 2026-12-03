@@ -109,7 +109,7 @@ def test_processing_id_preserves_provider_job_query(mocker: MockerFixture) -> No
 
 
 def test_only_a_query_set_whose_every_template_is_skipped_reports_an_error(mocker):
-    """No query ran, so the collector reports an error, not partial evidence; an empty set runs no query."""
+    """No query ran, so the collector reports an error, not partial evidence."""
     mocker.patch("requests.Session.post", side_effect=[])
     warning = mocker.patch.object(victorialogs.logger, "warning")
     conn = VictoriaLogsConnector(
@@ -128,6 +128,10 @@ def test_only_a_query_set_whose_every_template_is_skipped_reports_an_error(mocke
     [report] = result["connector_reports"]
     assert (report["status"], report["reason"]) == ("error", reason)
     assert warning.call_args.args[0] == f"collector Source.SYSLOG failed for ctx 1000001: {reason}"
+
+
+def test_an_empty_query_set_runs_no_query_and_returns_no_observations(mocker):
+    mocker.patch("requests.Session.post", side_effect=[])
     conn = VictoriaLogsConnector(endpoint="http://logs.example", source=Source.SYSLOG, templates={Source.SYSLOG: []})
     assert conn.collect(_context()) == []
 

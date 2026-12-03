@@ -477,6 +477,10 @@ def test_only_a_query_set_whose_every_template_is_skipped_is_a_configuration_err
         MCAError, match="^no promql query template rendered: template 'a' is missing 'x'; template 'b' is missing 'y'$"
     ):
         conn.collect(_ctx())
+
+
+def test_an_empty_query_set_runs_no_query_and_returns_no_observations(mocker):
+    mocker.patch("requests.Session.post", side_effect=[])
     conn = PromQLMetricsConnector(endpoint="https://prom.example", cluster="c", templates={Source.NODE_METRICS: {}})
     assert conn.collect(_ctx()) == []
 
