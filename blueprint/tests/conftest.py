@@ -3,7 +3,6 @@
 
 """Fixtures shared by the Blueprint test modules."""
 
-import os
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 
@@ -15,18 +14,17 @@ from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _shell_settings_cleared() -> Iterator[None]:
-    """Remove proxy variables and OTEL_SDK_DISABLED from the environment for the session.
+def _shell_settings_overridden() -> Iterator[None]:
+    """Set no_proxy=* and remove OTEL_SDK_DISABLED for the session.
 
-    A proxy variable sends requests for the loopback servers that tests start
-    to the proxy, and OTEL_SDK_DISABLED=true makes each SDK meter provider
-    hand out meters that record nothing. Child processes that tests start
-    inherit the cleared environment.
+    no_proxy=* stops proxy variables and system proxy settings from sending
+    requests for the loopback servers that tests start to a proxy, and
+    OTEL_SDK_DISABLED=true makes each SDK meter provider hand out meters that
+    record nothing.
     """
     with pytest.MonkeyPatch.context() as patch:
-        for name in list(os.environ):
-            if name.lower().endswith("_proxy") or name == "OTEL_SDK_DISABLED":
-                patch.delenv(name)
+        patch.setenv("no_proxy", "*")
+        patch.delenv("OTEL_SDK_DISABLED", raising=False)
         yield
 
 
@@ -35,8 +33,8 @@ def captured_logs() -> Callable[[str], AbstractContextManager[list[str]]]:
     """Return a function that takes a level and returns a log-collecting context manager.
 
     The context manager yields a list of the text of each log message at that
-    level or above. loguru takes the defaults of `logger.add` from LOGURU_*
-    variables when it is imported, so the sink sets every one of those options.
+    level or above. loguru reads `logger.add` defaults from LOGURU_* variables
+    on import, so the sink sets each option that changes what it collects.
     """
 
     @contextmanager
@@ -52,7 +50,6 @@ def captured_logs() -> Callable[[str], AbstractContextManager[list[str]]]:
             backtrace=False,
             diagnose=False,
             enqueue=False,
-            context=None,
             catch=False,
         )
         try:
