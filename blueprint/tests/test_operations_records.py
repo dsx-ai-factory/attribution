@@ -145,12 +145,9 @@ def test_reference_page_sources_match_the_sources_of_each_kind():
 # Building records
 
 
-def test_new_record_generates_the_envelope_and_keeps_the_fields_it_is_given():
+def test_new_record_generates_the_envelope_and_adds_no_path():
     before = datetime.now(UTC)
     running = {"installation_id": "example-slurm", "component": Component.BLUEPRINT, "status": "running"}
-    given = {"path": "test", "observed_at": "2026-01-02T03:04:05.006Z"}
-
-    assert new_record(Kind.HEARTBEAT, **running, **given).items() >= given.items()
 
     first, second = new_record(Kind.HEARTBEAT, **running), new_record(Kind.HEARTBEAT, **running)
     record_id, observed_at = first.pop("record_id"), first.pop("observed_at")
@@ -164,6 +161,13 @@ def test_new_record_generates_the_envelope_and_keeps_the_fields_it_is_given():
     assert record_id != second["record_id"]
     # The stamp keeps whole milliseconds, so it can be up to a millisecond before the call.
     assert before - timedelta(milliseconds=1) <= datetime.fromisoformat(observed_at) <= datetime.now(UTC)
+
+
+def test_new_record_keeps_the_path_and_observed_at_it_is_given():
+    running = {"installation_id": "example-slurm", "component": Component.BLUEPRINT, "status": "running"}
+    given = {"path": "test", "observed_at": "2026-01-02T03:04:05.006Z"}
+
+    assert new_record(Kind.HEARTBEAT, **running, **given).items() >= given.items()
 
 
 def test_new_record_raises_the_problems_of_the_fields_it_is_given():
