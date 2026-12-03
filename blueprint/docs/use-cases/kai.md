@@ -9,11 +9,15 @@ cancellation, and end time.
 ## Prerequisites
 
 The Kubernetes identity used by the Blueprint needs `get` and `list` access to
-KAI PodGroups and Pods, `get` access to each workload owner kind you want to
-attribute, and, for JobSets, `list` access to `batch/v1` Jobs. When an owner
-lookup returns `403 Forbidden`, the adapter logs a warning and skips that
-PodGroup so other readable workloads in the same pass still succeed. Confirm
-the PodGroup CRD and access:
+KAI PodGroups, `list` access to Pods, `get` access to the owner kind of each
+PodGroup it reads when that kind is supported, and, for JobSets, `list` access
+to `batch/v1` Jobs. A time-range pass reads every PodGroup in the namespace,
+including PodGroups outside the window. When the owner lookup, or the Job list
+for a JobSet owner, returns `403 Forbidden`, the adapter logs a warning and
+skips that PodGroup, or takes it only from retained history, so other readable
+workloads in the same pass are still attributed. It then marks discovery
+incomplete, and the command exits with code 1. Grant the missing access, then
+confirm the PodGroup CRD and access:
 
 ```bash
 kubectl get crd podgroups.scheduling.run.ai \
