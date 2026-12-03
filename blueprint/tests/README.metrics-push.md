@@ -32,9 +32,16 @@ own Service URL and includes these cases.
 The tests use the real CLI, static discovery, synthetic local XID evidence, the
 Attribution Service, stdout and SQLite. They compare the diagnosis and evidence
 reports with export disabled, enabled and rejected, independently read back the
-stored SQLite result, and check export recovery on a later run. The final OTLP
-delta must contain only the new run's requests, not the lost increments of a
-previously exited process.
+stored SQLite result, and check export recovery on a later run. Connection
+refusal and a listening receiver that never answers must preserve the diagnosis
+and complete within a bounded whole-process budget. These checks use the real
+five-second shutdown limit; they do not patch it to shorten the test.
+
+The existing `--strict` failure for missing evidence must also retain its nonzero
+exit and persisted result with export enabled or rejected. This is distinct from
+a failed training job, which can be successfully attributed. The final OTLP delta
+must contain only the new run's requests, not the lost increments of a previously
+exited process.
 
 The OTLP receiver is an HTTP/protobuf test fixture, not an OpenTelemetry Collector
 or a metrics database. Receipt does not establish backend storage or Grafana
