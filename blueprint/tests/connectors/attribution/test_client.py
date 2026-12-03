@@ -259,6 +259,36 @@ def test_ingestion_report_counts_each_service_outcome_without_response_bodies(mo
 
 
 @pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (
+            _FakeResponse(HTTPStatus.UNPROCESSABLE_ENTITY, {"body": {"body": _EVIDENCE}}),
+            "Service rejected the observation with HTTP 422",
+        ),
+        (_LIBRARY_ERROR, "HTTP 500 Internal Server Error"),
+    ],
+    ids=["rejection", "server-error"],
+)
+def test_first_http_failure_is_stored_as_reason_without_the_response_body(mocker, failure, reason):
+    _transport(
+        mocker,
+        _FakeResponse(HTTPStatus.CREATED, FIXTURES["create_response"]),
+        failure,
+        _FakeResponse(HTTPStatus.OK, FIXTURES["attribution_response"]),
+        _FakeResponse(HTTPStatus.NO_CONTENT, None),
+    )
+    collector = mocker.Mock(source="syslog")
+    collector.collect.return_value = [json.loads(_observation().to_json())]
+    output = mocker.Mock()
+
+    _orchestrator(mocker, [collector], output).analyze()
+
+    _, result = output.write.call_args.args
+    [report] = result["ingestion_reports"]
+    assert report["reason"] == reason
+
+
+@pytest.mark.parametrize(
     ("call", "failure", "message"),
     [
         ("create", _LIBRARY_ERROR, "processing failed for ctx ctx-1: ServiceException HTTP 500 Internal Server Error"),

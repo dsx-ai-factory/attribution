@@ -190,10 +190,11 @@ unknown, not as 0.
   connector that had no observations to send, including one whose collector
   failed, keeps `status` `empty` and now has an empty `reason`.
 
-The warning logged for each observation that is not delivered carries the same
-text. When the Service answers an attributor create, verdict read or delete
-with an HTTP error, the warning names only the error class, status and reason
-phrase, for example
+A warning is logged for every observation counted in `failed` and ends with
+that observation's own failure text. `reason` keeps only the first failure's
+text, truncated to 500 characters. When the Service answers an attributor
+create, verdict read or delete with an HTTP error, the warning names only the
+error class, status and reason phrase, for example
 `get_attribution failed for ctx <id>: ServiceException HTTP 500 Internal Server Error`,
 instead of including the response headers and body. Other errors, such as
 transport errors, keep their text. For what each field means, refer to
