@@ -145,9 +145,12 @@ def test_reference_page_sources_match_the_sources_of_each_kind():
 # Building records
 
 
-def test_new_record_generates_the_envelope_and_adds_no_path():
+def test_new_record_generates_the_envelope_and_keeps_the_fields_it_is_given():
     before = datetime.now(UTC)
     running = {"installation_id": "example-slurm", "component": Component.BLUEPRINT, "status": "running"}
+    given = {"path": "test", "observed_at": "2026-01-02T03:04:05.006Z"}
+
+    assert new_record(Kind.HEARTBEAT, **running, **given).items() >= given.items()
 
     first, second = new_record(Kind.HEARTBEAT, **running), new_record(Kind.HEARTBEAT, **running)
     record_id, observed_at = first.pop("record_id"), first.pop("observed_at")
