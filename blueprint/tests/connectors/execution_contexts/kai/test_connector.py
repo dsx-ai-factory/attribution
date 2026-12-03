@@ -2718,3 +2718,55 @@ def test_unknown_podgroup_without_retained_history_is_skipped(mocker):
 
     assert adapter.discover_by_ids(["team-alpha/no-such-podgroup"]) == []
     assert adapter.discovery_incomplete is False
+
+
+@pytest.mark.parametrize(
+    "kind, expected_warning",
+    [
+        (
+            "PodGroup",
+            "live PodGroup lookup failed for team-alpha/pg-a: "
+            "Kubernetes API query failed with status 404: Not Found; skipping it",
+        ),
+        (
+            "Job",
+            "owner Job 'pg-a-job' lookup in team-alpha failed: "
+            "Kubernetes API query failed with status 404: Not Found; skipping its PodGroup",
+        ),
+    ],
+    ids=["podgroup-lookup", "owner-lookup"],
+)
+def test_a_lookup_path_the_server_does_not_serve_marks_discovery_incomplete_and_logs_the_cause(
+    mocker, warnings, kind, expected_warning
+):
+    fake = _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[])
+    fake.failures[kind] = KubernetesClientError("Kubernetes API query failed with status 404: Not Found", status=404)
+    adapter = KaiExecutionContextAdapter(namespace="team-alpha")
+
+    adapter.discover_by_ids(["team-alpha/pg-a"])
+
+    assert adapter.discovery_incomplete is True
+    assert expected_warning in _logged(warnings)
+
+
+def test_an_owner_the_api_reports_not_found_leaves_discovery_complete(mocker):
+    _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[], jobs=[])
+    adapter = KaiExecutionContextAdapter(namespace="team-alpha")
+
+    adapter.discover_by_ids(["team-alpha/pg-a"])
+
+    assert adapter.discovery_incomplete is False
+
+
+@pytest.mark.parametrize("kind", ["PodGroup", "Job"], ids=["podgroup-lookup", "owner-lookup"])
+def test_a_lookup_path_the_server_does_not_serve_fails_the_run_as_incomplete_discovery(
+    mocker, monkeypatch, tmp_path, kind
+):
+    mocker.patch.dict("os.environ", clear=True)
+    monkeypatch.chdir(tmp_path)
+    error = mocker.patch("attribution_blueprint.cli.logger.error")
+    fake = _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[])
+    fake.failures[kind] = KubernetesClientError("Kubernetes API query failed with status 404: Not Found", status=404)
+
+    assert cli.main(["--connector", "eca", "kai", "ids", "team-alpha/pg-a"]) == 1
+    error.assert_called_once_with("attribution run incomplete: execution-context discovery did not complete cleanly")
