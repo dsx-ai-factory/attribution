@@ -592,20 +592,26 @@ def test_prepare_bump_follows_the_commit_titles(
     assert _changelog_sections(repo, "attribution-lib")[lib] == section
 
 
+@pytest.mark.parametrize(
+    ("subject", "bump", "first_rc", "second_rc"),
+    [
+        ("fix(api): one (#1)", "minor", "2.1.0rc1", "2.1.0rc2"),
+        ("feat(api): one (#1)", "patch", "2.0.1rc1", "2.0.1rc2"),
+    ],
+    ids=["above-the-titles", "below-the-titles"],
+)
 def test_prepare_bump_override_holds_on_the_next_rc(
-    repo: Repo,
+    repo: Repo, subject: str, bump: str, first_rc: str, second_rc: str
 ) -> None:
     _release_everything_at_distance_zero(repo)
-    _land(repo, "fix(api): one (#1)", "attribution-lib", "service-app")
-    bumps = ["--bump", "service-app=minor", "--bump", "attribution-lib=major"]
-    assert _prepare(repo, "rc", *bumps) == 0
-    assert _literals(repo)["service-app"] == "2.1.0rc1"
-    assert _literals(repo)["attribution-lib"] == "0.6.0rc1"
+    _land(repo, subject, "service-app")
+    assert _prepare(repo, "rc", "--bump", f"service-app={bump}") == 0
+    assert _literals(repo)["service-app"] == first_rc
 
     _merge_and_tag(repo)
     _land(repo, "fix(api): two (#2)", "service-app")
     assert _prepare(repo, "rc") == 0
-    assert _literals(repo)["service-app"] == "2.1.0rc2"
+    assert _literals(repo)["service-app"] == second_rc
 
 
 def test_prepare_lib_fix_releases_dependents_with_a_dependencies_section(

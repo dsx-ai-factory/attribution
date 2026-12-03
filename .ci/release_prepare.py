@@ -86,10 +86,13 @@ def _target(
     repo: Path, status: ComponentStatus, override: Level | None, path: str
 ) -> Version:
     """The X.Y.Z this release leads to: the latest stable tag bumped by the highest level."""
-    stable = status.latest.stable
-    since_stable, _ = _entries_since(repo, stable.tag if stable else None, path)
-    highest = next((lvl for lvl in Level if since_stable[lvl]), Level.PATCH)
-    bumped = _bump(stable.version if stable else Version("0"), override or highest)
+    stable, latest = status.latest.stable, status.latest.any
+    # An rc's literal already holds the titles before it, so a lower --bump on it holds too.
+    counted = latest if latest is not None and latest.version.is_prerelease else stable
+    titles, _ = _entries_since(repo, counted.tag if counted is not None else None, path)
+    highest = next((lvl for lvl in Level if titles[lvl]), Level.PATCH)
+    level = override if override is not None else highest
+    bumped = _bump(stable.version if stable is not None else Version("0"), level)
     # A literal already above the computed target stays, so an earlier --bump holds for later rcs.
     return max(bumped, Version(Version(status.literal).base_version))
 
@@ -98,7 +101,7 @@ def _next_rc(latest: TagInfo | None, target: str) -> int:
     """1 for the first rc of `target`, else one above its latest rc tag."""
     if latest is None or latest.version.base_version != target:
         return 1
-    return latest.version.pre[1] + 1 if latest.version.pre else 1
+    return latest.version.pre[1] + 1 if latest.version.pre is not None else 1
 
 
 def _fold_rc_sections(
@@ -172,7 +175,9 @@ def prepare(
         if not stable:
             literal += f"rc{_next_rc(latest, literal)}"
 
-        new, warnings = _entries_since(repo, latest.tag if latest else None, comp.path)
+        new, warnings = _entries_since(
+            repo, latest.tag if latest is not None else None, comp.path
+        )
         groups = {GROUP_HEADINGS[level]: bullets for level, bullets in new.items()}
         bumps = [f"- Bump {d} to {released[d]}" for d in comp.closure if d in released]
         changelog = repo / comp.path / "CHANGELOG.md"
