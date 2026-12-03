@@ -471,6 +471,192 @@ def test_shortlog_starts_at_the_latest_tag_up_to_the_literal_and_skips_picked_fi
     assert shortlog.partition("-->\n")[2] == "- set service-app literal"
 
 
+def _land(repo: Repo, subject: str, *components: str) -> None:
+    """Commit a squash-merged PR titled `subject` that changes each component."""
+    for component in components:
+        repo.write(f"{release_git.COMPONENTS[component].path}/change", subject)
+    repo.git("add", "-A")
+    # The body is the PR description: a footer there must not set the level.
+    repo.git("commit", "-m", subject, "-m", "BREAKING CHANGE: only the title counts")
+
+
+def _prepare(repo: Repo, kind: str, *args: str) -> int:
+    return release.main(["prepare", "--kind", kind, "--repo", str(repo.path), *args])
+
+
+def _merge_and_tag(repo: Repo) -> None:
+    """The release PR merges and each changed literal gets its tag."""
+    repo.commit("chore: release")
+    for name, status in repo.statuses().items():
+        if status.releasing:
+            repo.tag(release_git.tag_for(name, status.literal))
+    repo.mark_base()
+
+
+def _literals(repo: Repo) -> dict[str, str]:
+    return {name: status.literal for name, status in repo.statuses().items()}
+
+
+def _changelog_sections(repo: Repo, component: str) -> dict[str, list[str]]:
+    """Non-blank lines of each section, keyed by the version in its heading."""
+    path = repo.path / release_git.COMPONENTS[component].path / "CHANGELOG.md"
+    sections: dict[str, list[str]] = {}
+    for line in path.read_text().splitlines()[1:]:
+        if line.startswith("## ["):
+            sections[line[len("## [") : line.index("]")]] = []
+        elif line:
+            sections[next(reversed(sections))].append(line)
+    return sections
+
+
+def test_prepare_stable_folds_rc_sections_and_keeps_hand_edits(
+    repo: Repo,
+) -> None:
+    _release_everything_at_distance_zero(repo)
+    _land(repo, "fix(api): one (#1)", "service-app")
+    _land(repo, "fix(api): two (#2)", "service-app")
+    assert _prepare(repo, "rc") == 0
+    assert _literals(repo)["service-app"] == "2.0.1rc1"
+
+    changelog = repo.path / "service/service-app/CHANGELOG.md"
+    hand_written = "### BREAKING CHANGES\n- Hand-written note\n\n### Bug Fixes"
+    changelog.write_text(changelog.read_text().replace("### Bug Fixes", hand_written))
+    _merge_and_tag(repo)
+    _land(repo, "fix(api): three (#3)", "service-app")
+    assert _prepare(repo, "rc") == 0
+    assert _literals(repo)["service-app"] == "2.0.1rc2"
+    assert _changelog_sections(repo, "service-app")["2.0.1rc2"] == [
+        "### Bug Fixes",
+        "- Three (#3)",
+    ]
+
+    _merge_and_tag(repo)
+    _land(repo, "feat(api): four (#4)", "service-app")
+    assert _prepare(repo, "stable") == 0
+    assert _literals(repo)["service-app"] == "2.1.0"
+    assert _changelog_sections(repo, "service-app") == {
+        "2.1.0": [
+            "### BREAKING CHANGES",
+            "- Hand-written note",
+            "### Features",
+            "- Four (#4)",
+            "### Bug Fixes",
+            "- Three (#3)",
+            "- Two (#2)",
+            "- One (#1)",
+        ],
+        "2.0.0": [],
+    }
+
+
+@pytest.mark.parametrize(
+    ("subjects", "service_app", "lib", "section"),
+    [
+        (
+            ["fix(api): handle y (#1) (#7)"],
+            "2.0.1rc1",
+            "0.5.1rc1",
+            ["### Bug Fixes", "- Handle y (#1)"],
+        ),
+        (
+            ["fix(api): handle y (#1)", "feat(api): add z (#2)"],
+            "2.1.0rc1",
+            "0.5.1rc1",
+            ["### Features", "- Add z (#2)", "### Bug Fixes", "- Handle y (#1)"],
+        ),
+        (
+            ["refactor(api)!: drop w (#2)", "feat(api): add z (#3)"],
+            "3.0.0rc1",
+            "0.6.0rc1",
+            ["### BREAKING CHANGES", "- Drop w (#2)", "### Features", "- Add z (#3)"],
+        ),
+    ],
+    ids=[
+        "fix-is-patch-and-a-pick-keeps-its-first-pr-number",
+        "feat-is-minor-or-patch-below-1.0",
+        "bang-is-major-or-minor-below-1.0",
+    ],
+)
+def test_prepare_bump_follows_the_commit_titles(
+    repo: Repo, subjects: list[str], service_app: str, lib: str, section: list[str]
+) -> None:
+    _release_everything_at_distance_zero(repo)
+    for subject in subjects:
+        _land(repo, subject, "attribution-lib", "service-app")
+
+    assert _prepare(repo, "rc") == 0
+
+    literals = _literals(repo)
+    assert (literals["service-app"], literals["attribution-lib"]) == (service_app, lib)
+    assert _changelog_sections(repo, "service-app")[service_app] == section
+    assert _changelog_sections(repo, "attribution-lib")[lib] == section
+
+
+def test_prepare_bump_override_holds_on_the_next_rc(
+    repo: Repo,
+) -> None:
+    _release_everything_at_distance_zero(repo)
+    _land(repo, "fix(api): one (#1)", "attribution-lib", "service-app")
+    bumps = ["--bump", "service-app=minor", "--bump", "attribution-lib=major"]
+    assert _prepare(repo, "rc", *bumps) == 0
+    assert _literals(repo)["service-app"] == "2.1.0rc1"
+    assert _literals(repo)["attribution-lib"] == "0.6.0rc1"
+
+    _merge_and_tag(repo)
+    _land(repo, "fix(api): two (#2)", "service-app")
+    assert _prepare(repo, "rc") == 0
+    assert _literals(repo)["service-app"] == "2.1.0rc2"
+
+
+def test_prepare_lib_fix_releases_dependents_with_a_dependencies_section(
+    repo: Repo,
+) -> None:
+    _release_everything_at_distance_zero(repo)
+    _land(repo, "fix(lib): handle y (#1)", "attribution-lib")
+
+    assert _prepare(repo, "rc") == 0
+
+    assert _literals(repo) == {
+        "attribution-lib": "0.5.1rc1",
+        "service-app": "2.0.1rc1",
+        "blueprint": "0.2.1rc1",
+    }
+    heading, bump = _changelog_sections(repo, "service-app")["2.0.1rc1"]
+    assert heading == "### Dependencies"
+    assert "attribution-lib" in bump and "0.5.1rc1" in bump
+
+    _merge_and_tag(repo)
+    assert _prepare(repo, "stable") == 0
+    heading, bump = _changelog_sections(repo, "service-app")["2.0.1"]
+    assert heading == "### Dependencies"
+    assert "0.5.1" in bump and "rc" not in bump
+
+
+def test_prepare_warns_on_mis_titled_commit_and_revert(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _release_everything_at_distance_zero(repo)
+    _land(repo, "Update the handler", "service-app")
+    _land(repo, "revert: undo the handler (#5)", "service-app")
+
+    assert _prepare(repo, "rc") == 0
+
+    assert _literals(repo)["service-app"] == "2.0.1rc1"
+    assert _changelog_sections(repo, "service-app")["2.0.1rc1"] == []
+    out = capsys.readouterr().out
+    assert "Update the handler" in out and "revert: undo the handler (#5)" in out
+
+
+def test_prepare_writes_nothing_without_a_component_change(
+    repo: Repo,
+) -> None:
+    _release_everything_at_distance_zero(repo)
+    repo.write("docs/y", "")
+    repo.commit("docs: reword")
+    assert _prepare(repo, "rc") == 0
+    assert release_git.git(repo.path, "status", "--porcelain") == ""
+
+
 @dataclass
 class TaggingRepo(Repo):
     def out(self, *args: str) -> str:
