@@ -16,6 +16,7 @@ from attribution_lib.exceptions import (
     JobInfoIncompleteEndTimeError,
     JobInfoInvalidTimeLimitError,
     JobInfoNodeNameCollisionError,
+    JobInfoRankOnMultipleNodesError,
     JobInfoUnevenNodeToRanksError,
     JobInfoUnknownSchedulerError,
     UnidentifiableNodeError,
@@ -441,6 +442,7 @@ class JobInfoBuilder:
           - ``{}`` (empty): the job never received an allocation (never ran).
           - a node mapping to a non-empty rank list: a participating node carrying those ranks.
             All such lists must share the same width (raises JobInfoUnevenNodeToRanksError otherwise).
+            A rank must be listed under one node only (raises JobInfoRankOnMultipleNodesError otherwise).
           - a node mapping to ``[]``: a member of the job that ran no collective ranks.
             It stays attributable by hostname but has no ranks.
         """
@@ -462,6 +464,12 @@ class JobInfoBuilder:
         rank_widths = {len(ranks) for ranks in copied.values() if len(ranks) > 0}
         if len(rank_widths) > 1:
             raise JobInfoUnevenNodeToRanksError(copied)
+
+        node_from_rank: dict[int, str] = {}
+        for node, ranks in copied.items():
+            for rank in ranks:
+                if node_from_rank.setdefault(rank, node) != node:
+                    raise JobInfoRankOnMultipleNodesError(rank, [node_from_rank[rank], node])
 
         self._node_to_ranks = copied
 

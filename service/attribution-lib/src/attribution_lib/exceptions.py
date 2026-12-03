@@ -311,6 +311,15 @@ class JobInfoNodeNameCollisionError(JobInfoError):
         self.original_keys = original_keys
 
 
+class JobInfoRankOnMultipleNodesError(JobInfoError):
+    """Error when node_to_ranks lists the same rank under more than one node."""
+
+    def __init__(self, rank: int, nodes: list[str]) -> None:
+        super().__init__(f"rank {rank} is listed under more than one node: {', '.join(nodes)}")
+        self.rank = rank
+        self.nodes = nodes
+
+
 class DatabaseError(AttributionError):
     """Base error for DB-related issues"""
 

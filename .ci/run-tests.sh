@@ -93,7 +93,7 @@ run_end_to_end() {
 run_ci_tests() {
     (
         cd "${repository_root}"
-        uv run --no-project --with pytest --with packaging pytest .ci/tests -q
+        uv run --no-project --with pytest --with packaging --with pyyaml pytest .ci/tests -q
     )
 }
 
