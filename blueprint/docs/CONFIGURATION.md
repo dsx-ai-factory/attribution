@@ -1356,9 +1356,18 @@ ATTRIBUTION_METRICS_OTLP_ENDPOINT=http://127.0.0.1:4318 \
 
 Blueprint drops trailing slashes from the URL path and adds `/v1/metrics`
 unless the path then ends with it. Use the receiver's own URL, not one that
-redirects: the exporter may count a redirect as a successful push, and those
-metrics are then lost. The push is off when the variable is unset or empty. A malformed URL stops the command with exit code 2 before the run
-starts, and the message does not repeat the URL. Only the
+redirects. In OpenTelemetry Python 1.45.2, the version in `blueprint/uv.lock`,
+the exporter
+[does not follow redirects](https://github.com/open-telemetry/opentelemetry-python/blob/v1.45.2/exporter/opentelemetry-exporter-http-transport/src/opentelemetry/exporter/http/transport/_requests.py#L97)
+and
+[counts a 3xx response as a success](https://github.com/open-telemetry/opentelemetry-python/blob/v1.45.2/exporter/opentelemetry-exporter-otlp-common/src/opentelemetry/exporter/otlp/common/http.py#L203),
+so metrics sent to a redirecting URL are lost without an error. To check
+delivery, run one short command and confirm that its metrics, such as
+`attribution.connector.requests`, reach the receiver.
+
+The push is off when the variable is unset or empty. A malformed URL stops
+the command with exit code 2 before the run starts, and the message does not
+repeat the URL. Only the
 `nvidia-attribution-blueprint` command reads this variable; the Kubernetes
 daemon keeps only its scrape endpoint.
 
