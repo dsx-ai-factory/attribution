@@ -32,6 +32,122 @@ def _mock_response(mocker, result, status: str = "success", error: str | None = 
     return mocker.patch("requests.Session.post", return_value=fake)
 
 
+def test_fabric_discovery_uses_identity_labels_and_original_sample_times(mocker):
+    ctx = _ctx()
+    start = int(ctx["start_time"].timestamp())
+    domain = "11111111-2222-3333-4444-555555555555"
+    post = _mock_response(mocker, [
+        {"metric": {"net_host_name": "node001", "UUID": "GPU-a", "DCGM_FI_DEV_FABRIC_CLUSTER_UUID": domain},
+         "values": [[start + 30, "1"]]},
+        {"metric": {"net_host_name": "node002", "UUID": "GPU-b", "DCGM_FI_DEV_FABRIC_CLUSTER_UUID": domain},
+         "values": [[start - 1, "1"]]},
+    ])
+    conn = PromQLMetricsConnector(endpoint="https://prom.example", cluster="c")
+
+    evidence = conn.collect_nvl_domain_evidence(ctx)
+
+    assert [(e.node, e.domain, e.device) for e in evidence] == [("node001", domain, "GPU-a")]
+    assert post.call_args.kwargs["data"]["query"] == (
+        '{s_cluster="c",net_host_name=~"node001|node002",DCGM_FI_DEV_FABRIC_CLUSTER_UUID!=""}[1801s]'
+    )
+
+
+def test_fabric_discovery_accepts_source_hints_without_hardcoded_metric_names(mocker):
+    ctx = _ctx()
+    start = int(ctx["start_time"].timestamp())
+    post = _mock_response(mocker, [{
+        "metric": {"host": "node001", "gpu_id": "gpu-a", "physical_domain": "fabric-a"},
+        "values": [[start + 30, "1"]],
+    }])
+    conn = PromQLMetricsConnector(
+        endpoint="https://prom.example", cluster="c", node_label="host", cluster_label="site",
+        nvl_domain_label="physical_domain", nvl_domain_device_label="gpu_id",
+        nvl_domain_query='custom_info{{{cluster_label}="{cluster}",{node_label}=~`{nodes}`}}',
+    )
+    evidence = conn.collect_nvl_domain_evidence(ctx)
+    assert [(e.node, e.domain, e.device) for e in evidence] == [("node001", "fabric-a", "gpu-a")]
+    assert post.call_args.kwargs["data"]["query"] == (
+        'custom_info{site="c",host=~`node001|node002`,site="c",host=~"node001|node002"}[1801s]'
+    )
+
+
+def test_identity_selector_hints_cannot_remove_job_and_cluster_scoping(mocker):
+    post = _mock_response(mocker, [])
+    conn = PromQLMetricsConnector(endpoint="https://prom.example", cluster="c", nvl_domain_query="gpu_identity")
+    conn.collect_nvl_domain_evidence(_ctx())
+    assert post.call_args.kwargs["data"]["query"] == (
+        'gpu_identity{s_cluster="c",net_host_name=~"node001|node002"}[1801s]'
+    )
+
+
+def test_fabric_discovery_filters_cross_cluster_future_and_unknown_identity(mocker):
+    ctx = _ctx()
+    start = int(ctx["start_time"].timestamp())
+    domain = "11111111-2222-3333-4444-555555555555"
+    _mock_response(mocker, [
+        {"metric": {"net_host_name": "node001", "UUID": "GPU-a", "s_cluster": "foreign",
+                    "DCGM_FI_DEV_FABRIC_CLUSTER_UUID": domain}, "values": [[start, "1"]]},
+        {"metric": {"net_host_name": "node001", "UUID": "GPU-a",
+                    "DCGM_FI_DEV_FABRIC_CLUSTER_UUID": domain}, "values": [[int(ctx["end_time"].timestamp()) + 1, "1"]]},
+        {"metric": {"net_host_name": "node002", "UUID": "GPU-b",
+                    "DCGM_FI_DEV_FABRIC_CLUSTER_UUID": "N/A"}, "values": [[start, "1"]]},
+    ])
+    conn = PromQLMetricsConnector(endpoint="https://prom.example", cluster="c")
+    evidence = conn.collect_nvl_domain_evidence(ctx)
+    assert [(e.node, e.domain) for e in evidence] == [("node002", "")]
+
+
+def test_fabric_discovery_can_be_disabled_and_does_not_query_an_empty_allocation(mocker):
+    post = _mock_response(mocker, [])
+    disabled = PromQLMetricsConnector(endpoint="https://prom.example", cluster="c", nvl_domain_enabled=False)
+    enabled = PromQLMetricsConnector(endpoint="https://prom.example", cluster="c")
+    assert disabled.collect_nvl_domain_evidence(_ctx()) == []
+    assert enabled.collect_nvl_domain_evidence(_ctx(nodes=())) == []
+    assert post.call_count == 0
+
+
+def test_short_jobs_use_raw_samples_without_retiming_or_losing_metric_names(mocker):
+    from datetime import timedelta
+
+    ctx = _ctx()
+    ctx["start_time"] += timedelta(microseconds=250_000)
+    ctx["end_time"] = ctx["start_time"] + timedelta(seconds=10)
+    start = ctx["start_time"].timestamp()
+    domain = "11111111-2222-3333-4444-555555555555"
+    post = _mock_response(mocker, [
+        {"metric": {"__name__": name, "net_host_name": "node001", "UUID": "GPU-a",
+                    "DCGM_FI_DEV_FABRIC_CLUSTER_UUID": domain}, "values": [[start + 5, "1"]]}
+        for name in ("gpu_temperature", "gpu_utilization")
+    ])
+    conn = PromQLMetricsConnector(endpoint="https://prom.example", cluster="c")
+    evidence = conn.collect_nvl_domain_evidence(ctx)
+    assert [(e.node, e.domain) for e in evidence] == [("node001", domain)]
+    assert post.call_args.args[0] == "https://prom.example/api/v1/query"
+    assert post.call_args.kwargs["data"]["time"] == ctx["end_time"].timestamp()
+    assert post.call_args.kwargs["data"]["query"] == (
+        '{s_cluster="c",net_host_name=~"node001|node002",DCGM_FI_DEV_FABRIC_CLUSTER_UUID!=""}[11s]'
+    )
+
+
+def test_distinct_metric_collectors_cannot_pool_device_namespaces(mocker):
+    from attribution_blueprint.topology import resolve_domains
+
+    ctx = _ctx(nodes=("node001",))
+    start = ctx["start_time"].timestamp()
+    post = _mock_response(mocker, [])
+    evidence = []
+    for endpoint, device in (("https://first.example", "gpu0"), ("https://second.example", "0")):
+        post.return_value.json.return_value = {"status": "success", "data": {"result": [{
+            "metric": {"net_host_name": "node001", "device": device, "fabric": "fabric-a"},
+            "values": [[start, "1"]],
+        }]}}
+        connector = PromQLMetricsConnector(
+            endpoint=endpoint, cluster="c", nvl_domain_label="fabric", nvl_domain_device_label="device",
+        )
+        evidence.extend(connector.collect_nvl_domain_evidence(ctx))
+    assert resolve_domains(["node001"], evidence, devices_per_node=2) == {}
+
+
 def test_status_error_of_every_query_fails_the_collection(mocker):
     """Prometheus error JSON (HTTP 200 with status:"error") must not look like zero results:
     that masks misconfigured queries and Mimir resource limits. When every query fails, collection fails."""

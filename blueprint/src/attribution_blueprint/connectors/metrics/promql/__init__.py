@@ -54,6 +54,10 @@ def _build(spec: dict, ctx: dict) -> PromQLMetricsConnector:
         templates=templates,
         timeout_seconds=timeout,
         step_seconds=step,
+        nvl_domain_enabled=_coerce_bool(spec.get("nvl_domain_enabled", True), "promql.nvl_domain_enabled"),
+        nvl_domain_query=spec.get("nvl_domain_query"),
+        nvl_domain_label=spec.get("nvl_domain_label", "DCGM_FI_DEV_FABRIC_CLUSTER_UUID"),
+        nvl_domain_device_label=spec.get("nvl_domain_device_label", "UUID"),
     )
     return PromQLMetricsConnector(**kwargs)
 
@@ -69,6 +73,10 @@ _registry.register_component(
         "cluster_label": _PARAM,
         "timeout_seconds": _PARAM,
         "step_seconds": _PARAM,
+        "nvl_domain_enabled": _PARAM,
+        "nvl_domain_query": _PARAM,
+        "nvl_domain_label": _PARAM,
+        "nvl_domain_device_label": _PARAM,
         "auth": {
             "type": _PARAM,
             "cert_path": _PARAM,

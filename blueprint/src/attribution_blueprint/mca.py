@@ -19,6 +19,7 @@ Precedence: CLI > env > TOML > built-in defaults.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass
 from datetime import datetime
@@ -34,6 +35,7 @@ from attribution_blueprint.connectors.metrics import MetricsConnector
 from attribution_blueprint.connectors.outputs import OutputConnector
 from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.mca_registry import _PARAM
+from attribution_blueprint.topology import compile_domain_pattern
 from attribution_blueprint.types import Source
 
 # --- Schema ------------------------------------------------------------------
@@ -50,7 +52,11 @@ if "attribution" not in _registry._FRAMEWORKS:
         direct_params={"service_url": _PARAM, "timeout_seconds": _PARAM},
     )
 if "workload" not in _registry._FRAMEWORKS:
-    _registry.register_framework(name="workload", direct_params={"gpus_per_node": _PARAM})
+    _registry.register_framework(
+        name="workload", direct_params={
+            "gpus_per_node": _PARAM, "nvl_domain_log_pattern": _PARAM, "nvl_domain_trust_nccl": _PARAM,
+        }
+    )
 
 # Auto-discover every connector package under attribution_blueprint.connectors.
 # Each package registers its framework and/or component via side-effect imports
@@ -559,6 +565,8 @@ class Config:
     log_connectors: list[LogConnector]
     metrics_connectors: list[MetricsConnector]
     gpus_per_node: int | None = None
+    nvl_domain_log_pattern: str | None = None
+    nvl_domain_trust_nccl: bool = False
 
 
 def _coerce_int(value: Any, field: str) -> int:
@@ -641,6 +649,12 @@ def build_config(merged: dict) -> Config:
         if gpus_per_node <= 0:
             raise MCAError(f"workload.gpus_per_node must be positive, got {gpus_per_node}")
 
+    log_pattern = workload.get("nvl_domain_log_pattern")
+    try:
+        compile_domain_pattern(log_pattern)
+    except (TypeError, ValueError, re.error) as exc:
+        raise MCAError(f"workload.nvl_domain_log_pattern is invalid: {exc}") from exc
+
     return Config(
         attribution=attribution,
         execution_context_adapters=[eca],
@@ -648,6 +662,8 @@ def build_config(merged: dict) -> Config:
         log_connectors=log_connectors,
         metrics_connectors=metrics_connectors,
         gpus_per_node=gpus_per_node,
+        nvl_domain_log_pattern=log_pattern,
+        nvl_domain_trust_nccl=_coerce_bool(workload.get("nvl_domain_trust_nccl", False), "workload.nvl_domain_trust_nccl"),
     )
 
 

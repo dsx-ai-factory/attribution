@@ -674,6 +674,9 @@ cluster before deploying; mismatches silently break rank-to-node attribution.
 | --------------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `gpus_per_node` | No       | `4`     | GPUs per node (ranks per node). The blueprint uses this to build the service v2 node-to-ranks payload. Default: `4`, applied when this key is unset. **You should review and override this for your cluster.** Clusters with a different GPU count per node will produce incorrect rank-to-node attribution if this is left at the default. |
 
+| `nvl_domain_log_pattern` | No | none | Optional log extraction hint with a named `domain` group and optional `node` and `device` groups. |
+| `nvl_domain_trust_nccl` | No | `false` | Decode standard NCCL MNNVL fabric identity only when the deployment rules out application UUID overrides. |
+
 
 Example:
 
@@ -684,6 +687,115 @@ gpus_per_node = 8
 
 For `nodes = ["node-a", "node-b"]`, the service v2 payload contains
 `{"node-a": [0, 1, 2, 3, 4, 5, 6, 7], "node-b": [8, 9, 10, 11, 12, 13, 14, 15]}`.
+
+#### Automatic NVLink domain discovery
+
+Blueprint resolves physical NVLink membership separately for each workload
+from its metrics and logs. Operators configure telemetry sources and optional
+extraction hints; no hostname-to-domain inventory file is required or supported.
+Slurm discovery, node/rank payloads and failure-metric selectors retain their
+existing behavior.
+
+With a PromQL metrics connector configured, discovery makes an additional query
+through that connector's existing endpoint, authentication, cluster selection
+and node-label configuration. The default selector finds GPU series carrying
+`DCGM_FI_DEV_FABRIC_CLUSTER_UUID`, independent of the metric family name, and
+uses the `UUID` label to distinguish GPUs. The UUID identifies the physical
+fabric; a logical clique ID alone cannot identify it.
+
+The [DCGM field reference](https://docs.nvidia.com/datacenter/dcgm/latest/dcgm-api/dcgm-api-field-ids.html)
+identifies the fabric field. The exporter must actually expose that identity:
+a compatible [DCGM Exporter custom collector](https://docs.nvidia.com/datacenter/dcgm/latest/reference/dcgm-exporter-metrics.html)
+can attach the string field as a label. Blueprint does not change exporter
+configuration, and enabling collection cannot recover missing historical data.
+
+If the deployment uses different names, supply source hints alongside the
+existing metrics connection, for example:
+
+```toml
+[metrics.node_metrics.promql]
+endpoint = "https://mimir.example/prometheus"
+cluster = "example-cluster"
+nvl_domain_label = "physical_fabric"
+nvl_domain_device_label = "gpu_uuid"
+nvl_domain_query = 'gpu_identity{{{cluster_label}="{cluster}",{node_label}=~`{nodes}`}}'
+```
+
+The query hint is a raw instant-vector selector, not an aggregation or other
+expression. Blueprint always adds the configured cluster and allocated-node
+matchers, including when the hint omits them. It reads the selector's raw range
+vector through `/api/v1/query` at the exact workload end time, then filters
+storage sample timestamps to the inclusive workload interval. This handles
+short jobs and fractional boundaries without Prometheus lookback or expression
+retiming. Metric names remain distinct until equivalent identity evidence is
+deduplicated. GPU samples must have overlapping freshness intervals of at most
+twice `step_seconds`; coverage cannot be assembled from disjoint times. Preserve
+the node, device and domain labels in custom queries; aggregations that remove
+them cannot establish membership. Discovery checks returned cluster labels
+when present. A narrower carrier selector can reduce the cost when an exporter
+attaches identity to many metric families. Set `nvl_domain_enabled = false` on
+the connector to disable its discovery query.
+
+For a log source that reports physical fabric identity, an optional pattern
+extracts it from the already collected APPLOG or SYSLOG records:
+
+```toml
+[workload]
+nvl_domain_log_pattern = 'node=(?P<node>\S+) gpu=(?P<device>\S+) fabric=(?P<domain>\S+)'
+```
+
+The pattern describes source fields, not topology assignments. `domain` is
+required. If `node` is absent, the record must bind exactly one node through
+its observation resources. `device` distinguishes GPUs. Omit `device` only
+when each matching record explicitly asserts membership for the entire host.
+Only timestamped records inside the workload interval participate. This works
+with configured log backends and local-file collectors without prescribing a
+site's log layout.
+
+Standard NCCL MNNVL initialization records have an optional decoder:
+
+```toml
+[workload]
+nvl_domain_trust_nccl = true
+```
+
+Enable it only when the deployment rules out
+[`NCCL_MNNVL_UUID` overrides](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html#nccl-mnnvl-uuid).
+NCCL can report an application-assigned UUID, so this decoder is off by default.
+Known override mentions in collected logs or a supplied job script disable it
+for that workload. Absence of a mention does not prove that no override exists.
+The decoder handles the two UUID words emitted by NCCL on Linux x86/ARM,
+requires completed fabric registration, and keeps clique IDs separate from
+physical domain identity. A custom pattern should likewise describe an
+explicit physical identity, rather than infer it from traffic or node naming.
+
+Discovery uses allocation hostnames with case and unambiguous short/FQDN
+matching; IP literals remain intact. GPU evidence must cover at least the
+configured `gpus_per_node` count, default `4`, in one collector/device-ID namespace.
+Two source names for one GPU cannot satisfy that count. Conflicting identities,
+zero/unknown UUIDs, insufficient GPU evidence and unallocated hosts cannot
+create domain membership. Different identities observed during a job leave
+the affected node unknown; discovery does not choose a majority or latest value.
+Sampling cannot detect a transition absent from the retained telemetry.
+
+A failed or empty discovery produces an authoritative empty or partial mapping,
+so missing nodes do not inherit membership from a global resolver. Attribution
+continues, with cross-node domain pruning limited to established membership.
+The discovered snapshot is submitted before attributor creation and retained
+with that run's result, including SQLite's `raw_result_json`. No additional
+service API field is needed beyond `workload.node_to_nvl_domain`.
+
+Adapters can still supply that field directly from an authoritative service.
+An explicit context value, including `{}` or `null`, bypasses discovery; its
+[V2 semantics](../../service/service-app/docs/api/v2.md#workload-optional-physical-nvlink-domain-membership)
+remain unchanged. With every discovery source disabled and no explicit value,
+legacy requests remain unchanged. For CSP partitions, distinguish physical
+fabric identity from the job's logical clique or tenant partition; this field
+represents the physical domain.
+
+Upgrade the Attribution Service before enabling discovery in Blueprint. Older
+services may silently ignore the optional membership field. The attribution
+library consumes the submitted snapshot without making network calls.
 
 ### `[output.<name>]`
 
@@ -1155,6 +1267,10 @@ Fields:
 | `step_seconds`    | No       | Query step size. Defaults to `60`.                                                                                      |
 | `timeout_seconds` | No       | HTTP timeout. Defaults to `60.0`.                                                                                       |
 | `queries`         | No       | Custom named PromQL templates. These extend the bundled templates and override bundled templates with the same name.    |
+| `nvl_domain_enabled` | No | Enable per-workload fabric identity lookup. Defaults to `true`. |
+| `nvl_domain_query` | No | Optional raw identity selector. Supports `{cluster}`, `{nodes}`, `{node_label}` and `{cluster_label}`; literal braces must be doubled as in other templates. |
+| `nvl_domain_label` | No | Physical domain label. Defaults to `DCGM_FI_DEV_FABRIC_CLUSTER_UUID`. |
+| `nvl_domain_device_label` | No | GPU identity label. Defaults to `UUID`. |
 
 
 Both `node_label` and `cluster_label` must match `^[a-zA-Z_][a-zA-Z0-9_]*$` (unquoted PromQL label names).

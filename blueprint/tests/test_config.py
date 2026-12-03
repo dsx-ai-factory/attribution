@@ -2,19 +2,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from attribution_blueprint.config import load_config
 from attribution_blueprint.connectors.attribution import AttributionConnector
-from attribution_blueprint.kubernetes.daemon.config import build_kubernetes_daemon_client
 from attribution_blueprint.connectors.execution_contexts.kueue import _build_prometheus_metrics
 from attribution_blueprint.connectors.execution_contexts.slurm import SlurmExecutionContextAdapter
 from attribution_blueprint.connectors.logs.victorialogs import VictoriaLogsConnector
 from attribution_blueprint.connectors.outputs.sqlite import SQLiteOutput
 from attribution_blueprint.connectors.outputs.stdout import StdoutOutput
 from attribution_blueprint.exceptions import MCAError
+from attribution_blueprint.kubernetes.daemon.config import build_kubernetes_daemon_client
 
 FIXTURE = Path(__file__).parent / "fixtures" / "config.toml"
 
@@ -749,3 +750,57 @@ def test_promql_unset_token_env_raises_mca_error(monkeypatch, tmp_path):
     )
     with pytest.raises(MCAError, match="DOES_NOT_EXIST_PROMQL"):
         load_config(p)
+
+
+def test_nvl_source_hints_are_loaded_without_an_inventory_file(tmp_path):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        '[workload]\nnvl_domain_log_pattern = "fabric=(?P<domain>.+)"\nnvl_domain_trust_nccl = true\n'
+    )
+    config = load_config(config_path)
+    assert config.nvl_domain_log_pattern == "fabric=(?P<domain>.+)"
+    assert config.nvl_domain_trust_nccl is True
+
+
+@pytest.mark.parametrize("pattern", ["[", "fabric=(.+)"])
+def test_invalid_nvl_log_hints_fail_configuration(tmp_path, pattern):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(f"[workload]\nnvl_domain_log_pattern = '{pattern}'\n")
+    with pytest.raises(MCAError, match="nvl_domain_log_pattern"):
+        load_config(config_path)
+
+
+def test_topology_inventory_files_are_not_a_supported_configuration(tmp_path):
+    config_path = tmp_path / "config.toml"
+    inventory = tmp_path / "domains.json"
+    inventory.write_text("{}")
+    config_path.write_text(f'[workload]\nnvl_domain_mapping_path = "{inventory}"\n')
+    with pytest.raises(MCAError, match="nvl_domain_mapping_path"):
+        load_config(config_path)
+
+
+def test_metric_identity_hints_use_the_existing_connector_configuration(tmp_path, mocker):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('''
+[metrics.node_metrics]
+component = "promql"
+[metrics.node_metrics.promql]
+endpoint = "https://metrics.example"
+cluster = "example"
+nvl_domain_label = "physical_fabric"
+nvl_domain_device_label = "gpu_uuid"
+nvl_domain_query = 'gpu_identity{{{cluster_label}="{cluster}"}}'
+''')
+    config = load_config(config_path)
+    response = mocker.Mock()
+    response.json.return_value = {"status": "success", "data": {"result": [{
+        "metric": {"net_host_name": "alpha", "physical_fabric": "fabric-a", "gpu_uuid": "GPU-a"},
+        "values": [[datetime(2026, 5, 1, tzinfo=timezone.utc).timestamp(), "1"]],
+    }]}}
+    post = mocker.patch("requests.Session.post", return_value=response)
+    evidence = config.metrics_connectors[0].collect_nvl_domain_evidence({
+        "nodes": ["alpha"], "start_time": datetime(2026, 5, 1, tzinfo=timezone.utc),
+        "end_time": datetime(2026, 5, 1, 1, tzinfo=timezone.utc),
+    })
+    assert "gpu_identity{" in post.call_args.kwargs["data"]["query"]
+    assert [(item.node, item.domain, item.device) for item in evidence] == [("alpha", "fabric-a", "GPU-a")]

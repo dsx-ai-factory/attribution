@@ -21,6 +21,12 @@ from attribution_blueprint.connectors.outputs import OutputConnector
 from attribution_blueprint.exceptions import PartialCollectionError
 from attribution_blueprint.result import ConnectorReport, IngestionReport, enrich_attribution_result, service_outcome
 from attribution_blueprint.taxonomy import taxonomy_for_service_value
+from attribution_blueprint.topology import (
+    NvlDomainCollector,
+    compile_domain_pattern,
+    log_domain_evidence,
+    resolve_domains,
+)
 
 # Scheduler identities the service accepts on `workload.scheduler`, taken from
 # the generated client so the values are not retyped here.
@@ -99,6 +105,8 @@ class AttributionOrchestrator:
         outputs: list[OutputConnector],
         dump_observations_dir: Path | None = None,
         gpus_per_node: int | None = None,
+        nvl_domain_log_pattern: str | None = None,
+        nvl_domain_trust_nccl: bool = False,
     ):
         self.execution_context_adapters = execution_context_adapters
         self.log_connectors = log_connectors
@@ -107,6 +115,9 @@ class AttributionOrchestrator:
         self.outputs = outputs
         self.dump_observations_dir = dump_observations_dir
         self.gpus_per_node = gpus_per_node
+        compile_domain_pattern(nvl_domain_log_pattern)
+        self.nvl_domain_log_pattern = nvl_domain_log_pattern
+        self.nvl_domain_trust_nccl = nvl_domain_trust_nccl
         # Per-run counters surfaced via `last_run_stats` so callers can decide
         # whether to exit non-zero. `succeeded` counts contexts whose verdict
         # reached at least one output sink. `conflicted` counts contexts rejected
@@ -172,6 +183,7 @@ class AttributionOrchestrator:
         """Collect available evidence, report coverage, attribute it and deliver the result to outputs."""
         # Collect before opening a session so collection/dump failures cannot
         # strand a newly created handle. A duplicate may still do this work.
+        ctx = dict(ctx)
         connector_reports: list[ConnectorReport] = []
         batches: list[tuple[ConnectorReport, list[dict]]] = []
         for collector in collectors:
@@ -190,6 +202,28 @@ class AttributionOrchestrator:
             connector_reports.append(_connector_report(collector, status, reason, len(collected)))
             batches.append((connector_reports[-1], collected))
         observations = [obs for _, collected in batches for obs in collected]
+
+        if "node_to_nvl_domain" not in ctx:
+            discoverers = [
+                collector for collector in self.metrics_connectors
+                if isinstance(collector, NvlDomainCollector) and collector.nvl_domain_discovery_enabled
+            ]
+            if discoverers or self.nvl_domain_log_pattern is not None or self.nvl_domain_trust_nccl:
+                evidence = []
+                for collector in discoverers:
+                    try:
+                        evidence.extend(collector.collect_nvl_domain_evidence(ctx))
+                    except Exception as exc:
+                        logger.warning("NVLink identity lookup failed for ctx {}: {}", ctx["id"], exc)
+                trust_nccl = self.nvl_domain_trust_nccl and "NCCL_MNNVL_UUID" not in str(ctx.get("job_script_content", ""))
+                evidence.extend(log_domain_evidence(
+                    observations, start=ctx["start_time"], end=ctx["end_time"],
+                    pattern=self.nvl_domain_log_pattern, trust_nccl=trust_nccl,
+                ))
+                ctx["node_to_nvl_domain"] = resolve_domains(
+                    ctx.get("nodes", []), evidence,
+                    devices_per_node=4 if self.gpus_per_node is None else self.gpus_per_node,
+                )
 
         if self.dump_observations_dir is not None:
             self._dump_observations(ctx, observations)
@@ -258,6 +292,10 @@ class AttributionOrchestrator:
             return None
 
         result = enrich_attribution_result(result, connector_reports, ingestion_reports)
+        if ctx.get("node_to_nvl_domain") is not None:
+            # Save the submitted topology with each run, even when a later run
+            # of the same job replaces its execution-context metadata.
+            result["node_to_nvl_domain"] = dict(ctx["node_to_nvl_domain"])
 
         # Per-sink try/except: a broken sqlite write must not skip the
         # other sinks for the same ctx.
@@ -362,6 +400,8 @@ class AttributionOrchestrator:
             scheduler = ctx.get("workload_type")
         if scheduler in _SUPPORTED_WORKLOAD_SCHEDULERS:
             workload["scheduler"] = scheduler
+        if ctx.get("node_to_nvl_domain") is not None:
+            workload["node_to_nvl_domain"] = dict(ctx["node_to_nvl_domain"])
         if "failed_node" in ctx:
             workload["failed_node"] = ctx["failed_node"].lower()
         if "cancelled_by" in ctx:
