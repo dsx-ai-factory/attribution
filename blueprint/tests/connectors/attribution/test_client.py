@@ -258,6 +258,27 @@ def test_ingestion_report_counts_each_service_outcome_without_response_bodies(mo
     ]
 
 
+def test_invalid_source_is_logged_as_the_collector_source_not_its_value(mocker):
+    """An observation whose own source fails validation is logged under its collector's source."""
+    warning = mocker.patch("loguru.logger.warning")
+    _transport(
+        mocker,
+        _FakeResponse(HTTPStatus.CREATED, FIXTURES["create_response"]),
+        _FakeResponse(HTTPStatus.OK, FIXTURES["attribution_response"]),
+        _FakeResponse(HTTPStatus.NO_CONTENT, None),
+    )
+    observation = json.loads(_observation().to_json())
+    collector = mocker.Mock(source="syslog")
+    collector.collect.return_value = [{**observation, "context": {**observation["context"], "source": _EVIDENCE}}]
+
+    _orchestrator(mocker, [collector], mocker.Mock()).analyze()
+
+    warning.assert_called_once_with(
+        "ingest_observation failed for ctx ctx-1 source=syslog: "
+        "observation failed validation and was not sent: context.source (enum)"
+    )
+
+
 @pytest.mark.parametrize(
     ("failure", "reason"),
     [

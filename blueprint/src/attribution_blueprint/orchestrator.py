@@ -248,9 +248,7 @@ class AttributionOrchestrator:
                 service_obs = ObservationV2.model_validate(obs)
             except ValidationError as e:
                 reason = _invalid_observation_reason(e)
-                logger.warning(
-                    f"ingest_observation failed for ctx {ctx['id']} source={_observation_source(obs)}: {reason}"
-                )
+                logger.warning(f"ingest_observation failed for ctx {ctx['id']} source={report['source']}: {reason}")
                 if failed == 0:
                     first_reason = reason
                 invalid += 1
