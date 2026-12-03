@@ -2073,7 +2073,9 @@ def test_only_a_failed_sacct_query_fails_the_slurm_run(
     )
 
     assert cli.main(["--config", str(cfg)]) == exit_code
-    assert ("execution-context discovery did not complete cleanly" in capsys.readouterr().err) is reports_incomplete
+    err = capsys.readouterr().err
+    assert ("execution-context discovery did not complete cleanly" in err) is reports_incomplete
+    assert ("Attribution complete: 0 execution contexts discovered." in err) is not reports_incomplete
 
 
 def test_run_summary_warns_for_incomplete_scheduler_history(mocker):

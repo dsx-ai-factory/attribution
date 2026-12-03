@@ -127,7 +127,10 @@ code 1. Before, it exited 0, as for a query that found no jobs. `sacct` exits
 0 with no rows when nothing matches, so a non-zero exit means that `sacct`
 could not run the accounting query, such as when `slurmdbd` cannot be reached,
 or that the command line is not valid. A later discovery whose `sacct` query
-succeeds clears the flag. When the command runs more than one configuration,
+succeeds, or a call to `discover()`, clears the flag. When discovery is
+incomplete and found no execution contexts, the command no longer logs
+`Attribution complete: 0 execution contexts discovered.` for any adapter.
+When the command runs more than one configuration,
 from a repeated `--config` or from `--configs`, the configurations after the
 one whose `sacct` query failed do not run, as after any configuration that
 exits 1.

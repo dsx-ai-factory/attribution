@@ -408,6 +408,7 @@ class SlurmExecutionContextAdapter:
         service, persist zero verdicts, exit cleanly. Callers that actually
         want results use `discover_by_ids` or `discover_by_time_range`.
         """
+        self.discovery_incomplete = False
         return []
 
     def _run_sacct(self, extra_args: list[str]) -> list[SlurmExecutionContext]:
