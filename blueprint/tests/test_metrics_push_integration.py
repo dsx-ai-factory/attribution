@@ -9,9 +9,11 @@ OTLP/HTTP receiver is a fixture; it does not verify Collector or backend storage
 
 import json
 import os
+import socket
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -98,7 +100,14 @@ def config(tmp_path: Path) -> Path:
     return path
 
 
-def run_cli(config: Path, database: Path, *, endpoint: str = "") -> subprocess.CompletedProcess[str]:
+def run_cli(
+    config: Path,
+    database: Path,
+    *,
+    endpoint: str = "",
+    export_timeout_seconds: int = 1,
+    strict: bool = False,
+) -> subprocess.CompletedProcess[str]:
     """Run the actual CLI in its own provider process with no inherited export settings."""
     prefixes = ("OTEL_", "ATTRIBUTION_", "NVAB_", "LOGURU_")
     env = {
@@ -109,7 +118,7 @@ def run_cli(config: Path, database: Path, *, endpoint: str = "") -> subprocess.C
     env.update(
         ATTRIBUTION_METRICS_OTLP_ENDPOINT=endpoint,
         OTEL_METRIC_EXPORT_INTERVAL="60000",
-        OTEL_EXPORTER_OTLP_METRICS_TIMEOUT="1",
+        OTEL_EXPORTER_OTLP_METRICS_TIMEOUT=str(export_timeout_seconds),
         OTEL_RESOURCE_ATTRIBUTES="service.namespace=export-integration",
         NO_PROXY="127.0.0.1,localhost",
     )
@@ -126,6 +135,7 @@ def run_cli(config: Path, database: Path, *, endpoint: str = "") -> subprocess.C
             "sqlite",
             "path",
             str(database),
+            *(["--strict"] if strict else []),
         ],
         env=env,
         input="",
@@ -136,16 +146,22 @@ def run_cli(config: Path, database: Path, *, endpoint: str = "") -> subprocess.C
     )
 
 
-def checked_diagnosis(result: subprocess.CompletedProcess[str], database: Path) -> dict:
-    """Independently read the output row and compare the diagnosis and evidence, not generated session IDs."""
-    assert result.returncode == 0, result.stderr
-    assert "1/1 execution contexts succeeded" in result.stderr
+def read_attribution(result: subprocess.CompletedProcess[str], database: Path) -> dict:
+    """Verify stdout against an independently read SQLite row, even for a nonzero CLI exit."""
     attribution = json.loads(result.stdout)["attribution"]
     assert database.is_file()
     with sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True) as connection:
         rows = connection.execute("SELECT raw_result_json FROM attribution_run").fetchall()
     assert len(rows) == 1
     assert json.loads(rows[0][0]) == attribution
+    return attribution
+
+
+def checked_diagnosis(result: subprocess.CompletedProcess[str], database: Path) -> dict:
+    """Compare the successful diagnosis and evidence, not generated session IDs."""
+    assert result.returncode == 0, result.stderr
+    assert "1/1 execution contexts succeeded" in result.stderr
+    attribution = read_attribution(result, database)
     assert attribution["terminal_state"] == "fail"
     assert attribution["sub_domain"] == "hardware"
     assert attribution["evidence_status"] == "complete"
@@ -158,7 +174,7 @@ def checked_diagnosis(result: subprocess.CompletedProcess[str], database: Path) 
     }
 
 
-def check_final_push(receiver: Receiver) -> None:
+def check_final_push(receiver: Receiver, *, expected_requests: dict[str, int] | None = None) -> None:
     """Check the final delta counts from one exited CLI, not exporter log wording."""
     accepted = [request for request in receiver.received if request[3] == 200]
     assert len(accepted) == 1, "expected exactly one accepted final OTLP request"
@@ -178,8 +194,17 @@ def check_final_push(receiver: Receiver) -> None:
         ): point.as_int
         for point in counter.data_points
     }
-    assert requests == {"create_attributor": 1, "ingest_observation": 1, "get_attribution": 1, "delete_attributor": 1}
-    assert sum(point.count for point in metrics["attribution.connector.request.duration"].histogram.data_points) == 4
+    if expected_requests is None:
+        expected_requests = {
+            "create_attributor": 1,
+            "ingest_observation": 1,
+            "get_attribution": 1,
+            "delete_attributor": 1,
+        }
+    assert requests == expected_requests
+    assert sum(point.count for point in metrics["attribution.connector.request.duration"].histogram.data_points) == sum(
+        expected_requests.values()
+    )
 
 
 @pytest.mark.parametrize("status", [200, 503], ids=["receiver-healthy", "receiver-rejecting"])
@@ -211,3 +236,52 @@ def test_a_recovered_receiver_accepts_new_runs_without_replaying_an_exited_runs_
     recovered = checked_diagnosis(run_cli(config, recovered_database, endpoint=receiver.endpoint), recovered_database)
     assert recovered == during_outage
     check_final_push(receiver)  # Four requests from the new run, not eight from the two runs.
+
+
+@pytest.mark.parametrize("listening", [False, True], ids=["connection-refused", "receiver-not-answering"])
+def test_an_unreachable_or_unresponsive_receiver_preserves_real_attribution(config, tmp_path, listening):
+    """Reserve the endpoint for the whole test; a hanging receiver cannot delay the run indefinitely."""
+    baseline_database = tmp_path / "baseline.db"
+    baseline = checked_diagnosis(run_cli(config, baseline_database), baseline_database)
+    with socket.socket() as unavailable:
+        unavailable.bind(("127.0.0.1", 0))
+        if listening:
+            unavailable.listen()
+        endpoint = f"http://127.0.0.1:{unavailable.getsockname()[1]}"
+        database = tmp_path / "unavailable.db"
+        started = time.monotonic()
+        # Outlast the five-second shutdown budget; do not shorten production bounds in this integration test.
+        result = run_cli(config, database, endpoint=endpoint, export_timeout_seconds=60)
+        elapsed = time.monotonic() - started
+    assert checked_diagnosis(result, database) == baseline
+    # Includes real attribution and interpreter startup, not just the SDK's shutdown call.
+    assert elapsed < 15
+
+
+@pytest.mark.parametrize("status", [200, 503], ids=["receiver-healthy", "receiver-rejecting"])
+def test_strict_incomplete_evidence_keeps_its_failure_exit_with_export(config, receiver, tmp_path, status):
+    """Use a real Service and the existing strict-mode failure, not a mocked exit or a training-job verdict."""
+    (tmp_path / "syslog.jsonl").write_text("", encoding="utf-8")
+    baseline_database = tmp_path / "baseline.db"
+    baseline_result = run_cli(config, baseline_database, strict=True)
+    assert baseline_result.returncode == 1, baseline_result.stderr
+    baseline = read_attribution(baseline_result, baseline_database)
+    assert receiver.received == []
+    receiver.status = status
+    database = tmp_path / "monitored.db"
+    result = run_cli(config, database, endpoint=receiver.endpoint, strict=True)
+    assert result.returncode == 1, result.stderr
+    assert "--strict" in result.stderr
+    monitored = read_attribution(result, database)
+    assert baseline["evidence_status"] == monitored["evidence_status"] == "none"
+    assert baseline["terminal_state"] == monitored["terminal_state"]
+    assert baseline["sub_domain"] == monitored["sub_domain"]
+    assert baseline["verdict"]["attribution_outcome"] == monitored["verdict"]["attribution_outcome"]
+    assert baseline["connector_reports"] == monitored["connector_reports"]
+    assert baseline["ingestion_reports"] == monitored["ingestion_reports"]
+    assert receiver.received
+    assert {request[3] for request in receiver.received} == {status}
+    if status == 200:
+        check_final_push(
+            receiver, expected_requests={"create_attributor": 1, "get_attribution": 1, "delete_attributor": 1}
+        )
