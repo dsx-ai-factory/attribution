@@ -49,7 +49,8 @@ VictoriaMetrics-specific query and alert semantics are not validated here.
 ## Try the optional local reference
 
 Prerequisites: a source checkout, Docker with Compose v2 and permission to access
-its running daemon, Python 3.11+, registry access and free localhost ports below.
+its running daemon, Python 3.11+, `uv` (for the Blueprint example), registry access
+and free localhost ports below.
 Demo builds also need access to the Dockerfile's system and Python dependency
 repositories (or approved mirrors). Run from the repository root.
 
@@ -125,10 +126,11 @@ uv run --project blueprint --frozen --extra metrics nvidia-attribution-blueprint
   --connector output db sqlite path "$(mktemp -d)/attributions.db"
 ```
 
-Run it again and query the total in Explore; it grows with each run:
+Run it again and query the total in Explore; it grows with each run. A series
+has no current value about 30 seconds after a push, so query a window:
 
 ```promql
-sum by (operation) (attribution_connector_requests_total{job="reference-demo/attribution-blueprint"})
+sum by (operation) (last_over_time(attribution_connector_requests_total{job="reference-demo/attribution-blueprint"}[1h]))
 ```
 
 Limits of the conversion:
@@ -140,8 +142,9 @@ Limits of the conversion:
 - A series with no push for `max_stale` (25 hours here) is forgotten, and its
   next run starts from zero. Set it longer than your longest gap between runs.
   `max_streams` (10,000) bounds memory; points of further series are dropped.
-- Each run arrives as one sample. `rate()` and `increase()` extrapolate between
-  sparse samples, so compare raw totals, or use windows that span several runs.
+- Samples arrive only when runs push, so they are sparse. `rate()` and
+  `increase()` extrapolate between them; compare totals, or use windows that
+  span several runs.
 - The Collector stops showing a series 30 seconds after its last push; unlike
   `max_stale`, this does not reset its total. Prometheus keeps the stored
   samples, so a run's totals remain queryable at their own timestamps without
@@ -166,7 +169,7 @@ tests, so past HTTP errors do not prevent a recovered Service from passing.
 | `up{job="attribution-collector"}` | Prometheus can scrape Collector. |
 | `up{job="attribution-service"}` | Collector can scrape Service. |
 | Service version | Identifies the build; does not prove attribution is progressing. |
-| `attribution_connector_*{job="NAMESPACE/attribution-blueprint"}` | Totals of pushed Blueprint runs; absence means no run pushed, not a healthy idle state. |
+| `attribution_connector_requests_total{job="NAMESPACE/attribution-blueprint"}` | Totals of pushed Blueprint runs. No sample in a window means no run pushed or its push was lost, not a healthy idle state. |
 
 Zero `up` means a failed scrape; missing or stale data is unknown, not healthy.
 Collector preserves source timestamps and expires cached metrics after 30 seconds.
@@ -183,8 +186,8 @@ logs/configuration containing your own secrets.
 ## Security, persistence and cleanup
 
 - Published ports bind to localhost; Collector port 8889 stays private. The OTLP
-  port 14318 accepts unauthenticated pushes, so any local process can add to the
-  Blueprint totals. Reference
+  port accepts unauthenticated pushes, so any local process can add to the
+  Blueprint totals or imitate other series. Reference
   Grafana allows anonymous Viewer access and Explore but no saved edits, login or
   reusable administrator password. Any local user reaching the port can read metrics.
   Do not expose this instance through a public tunnel or wildcard bind.

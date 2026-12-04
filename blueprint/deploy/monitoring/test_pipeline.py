@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 import smoke
 
+from attribution_blueprint.telemetry import EXIT_PUSH_TIMEOUT_SECONDS
+
 pytestmark = pytest.mark.skipif(os.environ.get("MONITORING_PIPELINE_TEST") != "1", reason="opt-in Docker tests")
 ROOT = Path(__file__).parent
 REPOSITORY = ROOT.parents[2]
@@ -275,17 +277,20 @@ def run_blueprint(service: str, otlp: str, namespace: str, database: Path) -> fl
     return time.monotonic() - started
 
 
-def test_real_blueprint_runs_accumulate_per_installation_until_the_collector_restarts(compose, tmp_path):
+def test_real_blueprint_totals_stay_per_installation_survive_an_outage_reset_on_restart_and_expire(compose, tmp_path):
     """Each run exits before any scrape; the Collector adds its deltas to per-installation totals in memory."""
     url = start(compose, service=True)
     service = "http://" + compose("port", "attribution-service", "8000")
     otlp = "http://" + compose("port", "collector", "4318")
     site_a, site_b = (f"otlp-test-{name}-{uuid.uuid4().hex[:8]}" for name in ("a", "b"))
-    for index, namespace in enumerate((site_a, site_a, site_b)):
+    durations = [
         run_blueprint(service, otlp, namespace, tmp_path / f"run-{index}.db")
+        for index, namespace in enumerate((site_a, site_a, site_b))
+    ]
 
     def total(namespace: str, metric: str = "attribution_connector_requests_total") -> float:
-        rows = smoke.query(url, f'sum({metric}{{job="{namespace}/attribution-blueprint"}})')
+        # A series has no current value 30 s after its push, so read the latest sample in a window.
+        rows = smoke.query(url, f'sum(last_over_time({metric}{{job="{namespace}/attribution-blueprint"}}[5m]))')
         assert len(rows) == 1
         return rows[0].value
 
@@ -299,13 +304,17 @@ def test_real_blueprint_runs_accumulate_per_installation_until_the_collector_res
     created = (
         f'attribution_connector_requests_total{{job="{site_a}/attribution-blueprint",operation="create_attributor"}}'
     )
-    at = smoke.stored_timestamp(url, created)
+    latest = smoke.query(url, f"max_over_time(timestamp({created})[5m:1s])")
+    assert len(latest) == 1
+    at = latest[0].value
     history = smoke.query(url, created, at=at)
     assert [row.value for row in history] == [2]
 
     # The push has no queue: a run during an outage keeps its result and exit code and loses its metrics.
     compose("stop", "collector")
-    assert run_blueprint(service, otlp, site_a, tmp_path / "outage.db") < 15
+    # The failed push adds at most its exit bound to the run, plus a margin for a slow host.
+    outage = run_blueprint(service, otlp, site_a, tmp_path / "outage.db")
+    assert outage < max(durations) + EXIT_PUSH_TIMEOUT_SECONDS + 5
     since = time.time()
     compose("start", "collector")
     wait_for(lambda: smoke.check(url, target=TARGET, since=since))
