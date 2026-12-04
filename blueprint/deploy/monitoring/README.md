@@ -164,7 +164,7 @@ them through the **Attribution Loki** datasource.
 The demonstration Service sends its logs to the Collector already. For an
 existing Service, set `OTEL_EXPORTER_OTLP_ENDPOINT` to the example's gRPC port as
 reachable from the Service, such as `http://127.0.0.1:14327` on the same host or
-`http://host.docker.internal:14327` from a container, and restart it. With an existing Collector, merge the `grpc`
+`http://host.docker.internal:14327` from a container on Docker Desktop, and restart it. With an existing Collector, merge the `grpc`
 endpoint of the `otlp` receiver, the `otlp_http/loki` exporter and the `logs`
 pipeline from [`collector.yaml`](collector.yaml), and point the exporter at your
 Loki; any backend that accepts OTLP logs works the same way. Loki is the
@@ -222,7 +222,7 @@ logs/configuration containing your own secrets.
   the Blueprint totals, imitate other series or add log lines. Service logs can
   include job, node and file details. Reference
   Grafana allows anonymous Viewer access and Explore but no saved edits, login or
-  reusable administrator password. Any local user reaching the port can read metrics.
+  reusable administrator password. Any local user reaching the port can read metrics and logs.
   Do not expose this instance through a public tunnel or wildcard bind.
 - Before crossing hosts, configure verified TLS and your authentication on every
   affected connection. Supply credentials through secret mounts or a secret manager,

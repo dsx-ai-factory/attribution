@@ -238,8 +238,13 @@ def service_log_lines(grafana_url: str) -> list[str]:
     """Return the Service's log lines in this project's Loki, read through the provisioned Grafana datasource."""
     query = urllib.parse.urlencode({"query": '{service_name="attribution-service"}', "limit": 100, "since": "1h"})
     url = f"{grafana_url}/api/datasources/proxy/uid/attribution-loki/loki/api/v1/query_range?{query}"
-    with urllib.request.urlopen(url, timeout=10) as response:
-        streams = json.load(response)["data"]["result"]
+    # Bypass host proxies, as smoke.query does; wait_for retries while Grafana or Loki is still starting.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url, timeout=10) as response:
+            streams = json.load(response)["data"]["result"]
+    except OSError as error:
+        raise smoke.SmokeFailure("Loki datasource unavailable") from error
     return [line for stream in streams for _, line in stream["values"]]
 
 
