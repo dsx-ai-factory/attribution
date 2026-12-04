@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import time
+from contextlib import suppress
 from io import FileIO
 
 from loguru import logger
@@ -110,10 +111,10 @@ class RecordLog:
             except OSError as error:  # counted as in close(); the record still goes to the file now at the path
                 self._drop(error)
         if self._file is None:
-            file = FileIO(path, "a", opener=_open_for_append)
+            file = FileIO(path, "a", opener=_open_nonblocking)
             self._opened = os.fstat(file.fileno())
             self._file = file
-            if _ends_mid_line(path):
+            if _ends_mid_line(path, self._opened):
                 line = b"\n" + line
         try:
             while line:  # a write can stop partway, as when the disk fills up; writing the rest then raises the cause
@@ -122,7 +123,8 @@ class RecordLog:
                     raise BlockingIOError(errno.EAGAIN, os.strerror(errno.EAGAIN))
                 line = line[written:]
         except OSError:
-            self._close_file()  # the next record opens the path again and ends any line this write left unfinished
+            with suppress(OSError):  # the write's error is the one reported, and the record is counted once
+                self._close_file()  # the next record opens the path again and ends any line this write left unfinished
             raise
 
     def _moved(self, path: str) -> bool:
@@ -145,11 +147,14 @@ class RecordLog:
             logger.warning("operational reporting failed, records are dropped: {}", _describe(error))
 
 
-def _ends_mid_line(path: str) -> bool:
-    """Return True if the file at ``path`` ends with an unfinished line, and False if it cannot be read."""
+def _ends_mid_line(path: str, opened: os.stat_result) -> bool:
+    """Return True if the ``opened`` file at ``path`` ends with an unfinished line.
+
+    Return False if it cannot be read at ``path``, as when rotation has put another file there since it was opened.
+    """
     try:
-        with open(path, "rb") as file:
-            if file.seek(0, os.SEEK_END) == 0:
+        with open(path, "rb", opener=_open_nonblocking) as file:
+            if not os.path.samestat(os.fstat(file.fileno()), opened) or file.seek(0, os.SEEK_END) == 0:
                 return False
             file.seek(-1, os.SEEK_END)
             return file.read(1) != b"\n"
@@ -157,8 +162,8 @@ def _ends_mid_line(path: str) -> bool:
         return False
 
 
-def _open_for_append(path: str, flags: int) -> int:
-    """Open ``path`` as ``FileIO`` does, but non-blocking, so a FIFO that is not read fails instead of blocking."""
+def _open_nonblocking(path: str, flags: int) -> int:
+    """Open ``path`` as ``open`` does, but with ``O_NONBLOCK``, so opening a FIFO never waits for its other end."""
     return os.open(path, flags | os.O_NONBLOCK, 0o666)
 
 

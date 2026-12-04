@@ -9,6 +9,7 @@ import signal
 import time
 from functools import partial
 from io import FileIO
+from pathlib import Path
 
 import pytest
 from loguru import logger
@@ -99,6 +100,10 @@ class _FailingClose(FileIO):
             raise OSError(errno.EIO, os.strerror(errno.EIO))
 
 
+class _FullDiskFailingClose(_FullDisk, _FailingClose):
+    """A log file on a full disk whose close then fails too."""
+
+
 def test_each_record_is_in_the_file_at_once_as_one_compact_json_line_and_nothing_is_warned(tmp_path, warnings_logged):
     log_file = tmp_path / "records.jsonl"
     log = RecordLog(str(log_file))
@@ -168,11 +173,18 @@ def test_a_record_starts_a_line_of_its_own_in_an_existing_file(tmp_path, existin
 
 
 @pytest.fixture
-def fifo(request, tmp_path):
-    """A FIFO with no reader or, when the parameter is True, one whose reader never reads and whose buffer is full.
+def no_waiting():
+    """Fail a test that waits for a FIFO for 5 seconds, instead of letting it hang the run."""
+    handler = signal.signal(signal.SIGALRM, lambda *_: pytest.fail("the record waited for the FIFO"))
+    signal.alarm(5)
+    yield
+    signal.alarm(0)
+    signal.signal(signal.SIGALRM, handler)
 
-    A test that waits for the FIFO for 5 seconds fails, instead of hanging the run.
-    """
+
+@pytest.fixture
+def fifo(request, tmp_path, no_waiting):
+    """A FIFO with no reader or, when the parameter is True, one whose reader never reads and whose buffer is full."""
     path = tmp_path / "records.jsonl"
     os.mkfifo(path)
     ends = []
@@ -181,11 +193,7 @@ def fifo(request, tmp_path):
         with contextlib.suppress(BlockingIOError):
             while True:
                 os.write(ends[1], bytes(65_536))
-    handler = signal.signal(signal.SIGALRM, lambda *_: pytest.fail("the record waited for the FIFO"))
-    signal.alarm(5)
     yield path
-    signal.alarm(0)
-    signal.signal(signal.SIGALRM, handler)
     for end in ends:
         os.close(end)
 
@@ -205,6 +213,36 @@ def test_a_fifo_that_is_not_read_drops_the_record_instead_of_waiting(fifo, warni
 
     assert log.dropped == 1
     assert warnings_logged == [FIRST_DROP + named]
+
+
+@pytest.mark.parametrize(
+    ("make_original", "make_replacement"),
+    [
+        pytest.param(os.mkfifo, os.mkfifo, id="fifo-replaced-by-a-fifo-with-no-writer"),
+        pytest.param(Path.touch, lambda path: path.write_text("cut-short"), id="file-replaced-by-one-ending-mid-line"),
+    ],
+)
+def test_a_record_goes_unchanged_to_the_opened_file_when_rotation_replaces_the_path_right_after_the_open(
+    tmp_path, monkeypatch, no_waiting, make_original, make_replacement
+):
+    log_file, replacement = tmp_path / "records.jsonl", tmp_path / "replacement"
+    make_original(log_file)
+    make_replacement(replacement)
+    open_nonblocking = reporting._open_nonblocking
+
+    def open_then_rotate(path, flags):  # rotation replaces the path right after the log opens it, once
+        monkeypatch.setattr(reporting, "_open_nonblocking", open_nonblocking)
+        opened = open_nonblocking(path, flags)
+        os.replace(replacement, path)
+        return opened
+
+    monkeypatch.setattr(reporting, "_open_nonblocking", open_then_rotate)
+    with open(os.open(log_file, os.O_RDONLY | os.O_NONBLOCK), "rb") as original:
+        log = RecordLog(str(log_file))
+        log.write(RECORD)
+        log.close()
+
+        assert original.read() == LINE.encode()
 
 
 def test_each_drop_adds_to_the_counter_and_sets_the_time_of_the_last_drop(reader, tmp_path):
@@ -230,6 +268,9 @@ def test_the_last_drop_gauge_has_no_sample_before_the_first_drop():
         pytest.param("records.jsonl", _NoErrorCode, 2, "UnsupportedOperation", id="os-error-without-an-error-code"),
         pytest.param("null\0byte.jsonl", FileIO, 2, "ValueError", id="path-with-a-null-byte"),
         pytest.param("records.jsonl", _FailingClose, 1, f"OSError ({os.strerror(errno.EIO)})", id="failing-close"),
+        pytest.param(
+            "records.jsonl", _FullDiskFailingClose, 2, "OSError (No space left on device)", id="failing-write-and-close"
+        ),
     ],
 )
 def test_only_the_first_drop_is_warned_naming_the_error_class_and_close_logs_the_count(
