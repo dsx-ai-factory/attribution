@@ -7,12 +7,12 @@ on:
   workflow_call:
     outputs:
       unchanged:
-        description: '"true" when the pull request into a release branch holds only unchanged picks of the default branch.'
+        description: '"true" when the pull request into a release branch comes from a branch in this repository and holds only unchanged picks of the default branch.'
         value: ${{ jobs.decide.outputs.unchanged }}
 
 jobs:
   decide:
-    if: startsWith(github.base_ref, 'release/')
+    if: startsWith(github.base_ref, 'release/') && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
