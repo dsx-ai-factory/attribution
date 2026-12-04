@@ -1,11 +1,6 @@
 # Changelog
 
-## [0.2.0rc2] - 2026-12-02
-
-### Bug Fixes
-- List web UI runs newest first across UTC offsets (#461)
-
-## [0.2.0rc1] - 2026-11-20
+## [0.2.0] - 2026-12-03
 
 ### BREAKING CHANGES
 - Console script `pod-placement-recorder` is replaced by `kubernetes-daemon`: flag `--workload-version` is now `--kueue-workload-version`, config section `[eca.kueue.placement_recorder]` is now `[eca.kueue.kubernetes_daemon]`, and `/v1/placements` takes `resource_uid` instead of `workload_uid`. The `placement_record` table changed with no migration, so start from a new database (#255, #256)
@@ -40,6 +35,7 @@
 - Detect bad NIC state from correlated mlx5 failures (#272)
 
 ### Bug Fixes
+- List web UI runs newest first across UTC offsets (#461)
 - Resolve a UID 0 sacct canceller to root or Timeout (#345)
 - Render scheduler-aware wording (#384)
 - Filter dashboard date windows by UTC instant (#353)
