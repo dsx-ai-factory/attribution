@@ -10,12 +10,27 @@ receivers:
           scrape_timeout: 3s
           static_configs:
             - targets: ["${env:MONITORING_SERVICE_TARGET}"]
+  # Blueprint pushes here when ATTRIBUTION_METRICS_OTLP_ENDPOINT is set. Compose
+  # publishes this port on the host's loopback address only.
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
 
 processors:
   memory_limiter:
     check_interval: 1s
     limit_mib: 128
     spike_limit_mib: 32
+  # Blueprint pushes deltas because each run is a new process. Prometheus needs
+  # cumulative values, so add each run to the running total of its series.
+  # The totals live only in this Collector's memory: a restart starts them again.
+  delta_to_cumulative:
+    # Forget a series after this long without a push. Keep it longer than the
+    # longest gap between runs, or each run after the gap starts from zero.
+    max_stale: 25h
+    # Bound memory; points of new series beyond this are dropped.
+    max_streams: 10000
   batch:
     timeout: 1s
     send_batch_size: 1024
@@ -34,4 +49,8 @@ service:
     metrics:
       receivers: [prometheus]
       processors: [memory_limiter, batch]
+      exporters: [prometheus]
+    metrics/blueprint:
+      receivers: [otlp]
+      processors: [memory_limiter, delta_to_cumulative, batch]
       exporters: [prometheus]
