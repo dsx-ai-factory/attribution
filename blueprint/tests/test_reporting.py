@@ -18,6 +18,8 @@ from attribution_blueprint import reporting
 from attribution_blueprint.operations import OperationalRecord
 from attribution_blueprint.reporting import RecordLog, RecordLogs
 
+from .test_operations_credentials import PASSWORD
+
 RECORD: OperationalRecord = {
     "schema_version": "1",
     "record_id": "r1",
@@ -121,6 +123,45 @@ def test_records_go_to_stderr_without_a_log_file(capsys):
     RecordLog(None).write(RECORD)
 
     assert capsys.readouterr().err == LINE
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        pytest.param({**RECORD, "record_id": "password=" + PASSWORD}, id="credential-like-record-id"),
+        pytest.param({**RECORD, "kind": "unknown"}, id="unknown-kind"),
+    ],
+)
+def test_a_record_that_validate_record_rejects_is_dropped_and_warned_without_its_text(
+    tmp_path, warnings_logged, record
+):
+    log_file = tmp_path / "records.jsonl"
+    log = RecordLog(str(log_file))
+
+    log.write(record)
+
+    assert log.dropped == 1
+    assert not log_file.exists()
+    assert warnings_logged == [FIRST_DROP + "InvalidRecordError"]
+
+
+@pytest.mark.parametrize(
+    ("value", "named"),
+    [pytest.param({1}, "TypeError", id="set"), pytest.param(float("nan"), "ValueError", id="nan")],
+)
+def test_a_record_that_json_cannot_hold_is_dropped_instead_of_raising_or_writing_invalid_json(
+    tmp_path, monkeypatch, warnings_logged, value, named
+):
+    # validate_record rejects these values first, so it is skipped for the record to reach json.dumps
+    monkeypatch.setattr(reporting, "validate_record", lambda record: [])
+    log_file = tmp_path / "records.jsonl"
+    log = RecordLog(str(log_file))
+
+    log.write({**RECORD, "observed_at": value})
+
+    assert log.dropped == 1
+    assert not log_file.exists()
+    assert warnings_logged == [FIRST_DROP + named]
 
 
 @pytest.mark.parametrize(

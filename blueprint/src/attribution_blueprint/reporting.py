@@ -15,11 +15,13 @@ from loguru import logger
 from opentelemetry import metrics
 from opentelemetry.metrics import CallbackOptions, Observation
 
-from attribution_blueprint.operations import OperationalRecord
+from attribution_blueprint.operations import InvalidRecordError, OperationalRecord, validate_record
 
 _meter = metrics.get_meter("attribution_blueprint")
 _dropped = _meter.create_counter(
-    "attribution.reporting.dropped", unit="{record}", description="Operational records that could not be written."
+    "attribution.reporting.dropped",
+    unit="{record}",
+    description="Operational records that were invalid or could not be written.",
 )
 
 
@@ -53,13 +55,13 @@ class RecordLog:
 
     Each record is one compact JSON line. A line goes to the file unbuffered,
     and stderr is line-buffered, so it is in the log once ``write`` returns. A
-    record that cannot be written is dropped and counted in ``dropped``; the
-    first drop is logged as a warning, and ``close`` logs how many there were,
-    if any. Each drop also adds to the process-wide
-    ``attribution.reporting.dropped`` counter and sets the last-drop gauge. On
-    stderr, a line whose write fails can stay in stderr's buffer and go out
-    with later output, so a record counted as dropped there can still reach
-    the log.
+    record that ``validate_record`` rejects, or that cannot be written, is
+    dropped and counted in ``dropped``; the first drop is logged as a warning,
+    and ``close`` logs how many there were, if any. Each drop also adds to the
+    process-wide ``attribution.reporting.dropped`` counter and sets the
+    last-drop gauge. On stderr, a line whose write fails can stay in stderr's
+    buffer and go out with later output, so a record counted as dropped there
+    can still reach the log.
 
     The next record opens the path again after log rotation renames or
     removes the file, and after a failed write. When it opens a file that ends
@@ -80,14 +82,17 @@ class RecordLog:
         self.dropped = 0
 
     def write(self, record: OperationalRecord) -> None:
-        """Append ``record`` as one line, or drop and count it if it cannot be written."""
-        line = json.dumps(record, separators=(",", ":")) + "\n"
+        """Append ``record`` as one line, or drop and count it if it is invalid or cannot be written."""
+        if validate_record(record):
+            self._drop(InvalidRecordError())
+            return
         try:
+            line = json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n"
             if self._log_file is None:
                 sys.stderr.write(line)
             else:
                 self._append(self._log_file, line.encode())
-        except (OSError, ValueError) as error:  # ValueError: such as for a path with a null byte
+        except (OSError, TypeError, ValueError) as error:  # such as from json.dumps, or for a path with a null byte
             self._drop(error)
 
     def close(self) -> None:
