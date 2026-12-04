@@ -3,11 +3,12 @@ SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All 
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# Reference Service metrics setup
+# Reference metrics setup
 
-Collect the Attribution Service's existing `/metrics` endpoint and query it in
-Grafana. These source-checkout assets are not installed by the Blueprint Python
-package and require no GPU, scheduler, Kafka or NVIDIA-internal services.
+Collect the Attribution Service's existing `/metrics` endpoint and the metrics
+that Blueprint pushes over OTLP, and query them in Grafana. These
+source-checkout assets are not installed by the Blueprint Python package and
+require no GPU, scheduler, Kafka or NVIDIA-internal services.
 
 | Your environment | Recommended path |
 | --- | --- |
@@ -18,6 +19,8 @@ package and require no GPU, scheduler, Kafka or NVIDIA-internal services.
 This slice provides configurations, a smoke check and recovery tests—not a
 production monitoring platform. Operational dashboards, alerts, logs, Kubernetes
 packaging and processing/evidence/output-delivery signals remain follow-ups.
+Blueprint currently reports connector requests, errors and durations; these show
+activity, not whether attribution is progressing.
 
 ## Connect your existing monitoring
 
@@ -59,6 +62,7 @@ Service on Docker Desktop:
 export MONITORING_SERVICE_TARGET=host.docker.internal:18000
 export MONITORING_GRAFANA_PORT=13001
 export MONITORING_PROMETHEUS_PORT=19091
+export MONITORING_OTLP_PORT=14319
 export COMPOSE_PROFILES=
 docker compose -p attribution-monitoring-existing -f blueprint/deploy/monitoring/compose.yaml config --quiet
 docker compose -p attribution-monitoring-existing -f blueprint/deploy/monitoring/compose.yaml up -d
@@ -84,10 +88,64 @@ export MONITORING_SERVICE_TARGET=attribution-service:8000
 export MONITORING_SERVICE_PORT=18000
 export MONITORING_GRAFANA_PORT=13000
 export MONITORING_PROMETHEUS_PORT=19090
+export MONITORING_OTLP_PORT=14318
 export COMPOSE_PROFILES=
 docker compose -p attribution-monitoring-demo -f blueprint/deploy/monitoring/compose.yaml --profile demo up --build -d
 python3 blueprint/deploy/monitoring/smoke.py
 ```
+
+## Collect Blueprint metrics
+
+A Blueprint command exits when its run ends, usually before any scrape, so it
+pushes its metrics over OTLP/HTTP instead. Refer to
+[Push to an OTLP Receiver](../../docs/CONFIGURATION.md#push-to-an-otlp-receiver)
+for the push settings, what can be lost, and why runs with the same resource
+attributes must not overlap.
+
+Blueprint pushes counters and histograms as deltas. Prometheus needs cumulative
+values, so the Collector's `delta_to_cumulative` processor adds each run to a
+running total per series. With an existing Collector, merge the `otlp` receiver,
+the `delta_to_cumulative` processor and the `metrics/blueprint` pipeline from
+[`collector.yaml`](collector.yaml), and use your own exporter. The processor is
+only in the `otelcol-contrib` distribution; older versions name it
+`deltatocumulative`. Send each installation to one Collector instance, because
+totals split across load-balanced replicas. If Prometheus scrapes the Collector,
+set `honor_labels: true` so it keeps the `job` label that separates installations.
+
+With the demonstration stack running, push one real run of a sample workload
+(for the existing-Service example, use port 14319 and your Service URL). Each
+installation sets its own `service.namespace`, which becomes the `job` label:
+
+```bash
+export ATTRIBUTION_METRICS_OTLP_ENDPOINT=http://127.0.0.1:14318
+export OTEL_RESOURCE_ATTRIBUTES=service.namespace=reference-demo
+uv run --project blueprint --frozen --extra metrics nvidia-attribution-blueprint \
+  --config blueprint/examples/static/configs/workload-0001.toml \
+  --connector attribution service_url http://127.0.0.1:18000 \
+  --connector output db sqlite path "$(mktemp -d)/attributions.db"
+```
+
+Run it again and query the total in Explore; it grows with each run:
+
+```promql
+sum by (operation) (attribution_connector_requests_total{job="reference-demo/attribution-blueprint"})
+```
+
+Limits of the conversion:
+
+- The processor is
+  [alpha](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.161.0/processor/deltatocumulativeprocessor/README.md)
+  in the pinned Collector and keeps totals only in memory. A Collector restart
+  starts every total again; Prometheus treats that as a counter reset.
+- A series with no push for `max_stale` (25 hours here) is forgotten, and its
+  next run starts from zero. Set it longer than your longest gap between runs.
+  `max_streams` (10,000) bounds memory; points of further series are dropped.
+- Each run arrives as one sample. `rate()` and `increase()` extrapolate between
+  sparse samples, so compare raw totals, or use windows that span several runs.
+- The Collector stops showing a series 30 seconds after its last push; unlike
+  `max_stale`, this does not reset its total. Prometheus keeps the stored
+  samples, so a run's totals remain queryable at their own timestamps without
+  looking freshly reported.
 
 ## Verify and investigate
 
@@ -108,6 +166,7 @@ tests, so past HTTP errors do not prevent a recovered Service from passing.
 | `up{job="attribution-collector"}` | Prometheus can scrape Collector. |
 | `up{job="attribution-service"}` | Collector can scrape Service. |
 | Service version | Identifies the build; does not prove attribution is progressing. |
+| `attribution_connector_*{job="NAMESPACE/attribution-blueprint"}` | Totals of pushed Blueprint runs; absence means no run pushed, not a healthy idle state. |
 
 Zero `up` means a failed scrape; missing or stale data is unknown, not healthy.
 Collector preserves source timestamps and expires cached metrics after 30 seconds.
@@ -123,7 +182,9 @@ logs/configuration containing your own secrets.
 
 ## Security, persistence and cleanup
 
-- Published ports bind to localhost; Collector port 8889 stays private. Reference
+- Published ports bind to localhost; Collector port 8889 stays private. The OTLP
+  port 14318 accepts unauthenticated pushes, so any local process can add to the
+  Blueprint totals. Reference
   Grafana allows anonymous Viewer access and Explore but no saved edits, login or
   reusable administrator password. Any local user reaching the port can read metrics.
   Do not expose this instance through a public tunnel or wildcard bind.
@@ -162,7 +223,9 @@ bash blueprint/deploy/monitoring/validate.sh
 ```
 
 Opt-in Docker tests build a disposable Service, exercise Service/Collector outages,
-fresh recovery, stack recreation, retained history and retargeting. A synthetic
+fresh recovery, stack recreation, retained history and retargeting. Another runs
+the real Blueprint command and checks per-installation totals across runs, a run
+during a Collector outage, the reset after a restart, and series expiry. A synthetic
 endpoint covers a recovered HTTP 500, metric conversion and a same-address version
 upgrade. Tests use unique projects and automatically assigned localhost ports;
 they stop their containers and retain volumes.
