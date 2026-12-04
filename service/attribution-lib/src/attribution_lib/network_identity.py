@@ -66,8 +66,8 @@ def network_source_identity(
         prefix_hostname: A caller-verified hostname, accepted only if it is
             explicitly present as the leading hostname prefix. This never
             substitutes a node obtained from an implicit rank zero.
-        resolve: Maps the local GID's address to a node. Rules pass the job's
-            resolver so the job's ``address_nodes`` applies.
+        resolve: Maps the local GID's IP address to a node name. Rules pass
+            ``ctx.get_hostname`` so the job's ``address_nodes`` applies.
     Returns:
         Source evidence retaining both names when they disagree.
     """
