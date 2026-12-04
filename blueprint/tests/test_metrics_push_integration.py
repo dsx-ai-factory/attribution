@@ -253,6 +253,17 @@ def test_an_unreachable_or_unresponsive_receiver_preserves_real_attribution(conf
         # Outlast the five-second shutdown budget; do not shorten production bounds in this integration test.
         result = run_cli(config, database, endpoint=endpoint, export_timeout_seconds=60)
         elapsed = time.monotonic() - started
+        if listening:
+            # The POST stays queued while the CLI runs; this receiver never sends a response.
+            unavailable.settimeout(1)
+            try:
+                connection, _ = unavailable.accept()
+            except TimeoutError:
+                pytest.fail("the unresponsive receiver did not receive an export connection", pytrace=False)
+            with connection:
+                connection.settimeout(1)
+                with connection.makefile("rb") as request:
+                    assert request.readline(4096).startswith(b"POST /v1/metrics ")
     assert checked_diagnosis(result, database) == baseline
     # Includes real attribution and interpreter startup, not just the SDK's shutdown call.
     assert elapsed < 15
