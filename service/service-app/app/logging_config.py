@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import atexit
 import os
 import sys
+import threading
 from typing import Optional
 
 from loguru import logger
@@ -11,6 +13,7 @@ from opentelemetry.sdk._logs.export import BatchLogRecordProcessor, LogRecordExp
 from opentelemetry.sdk.resources import Resource
 
 _SERVICE_NAME = "attribution-service"
+_SHUTDOWN_TIMEOUT_SECONDS = 5.0
 _provider: Optional[LoggerProvider] = None  # global, per-process singleton
 
 
@@ -37,6 +40,32 @@ def setup_logging() -> Optional[LoggerProvider]:
     if rejected is not None:
         logger.warning(f"LOG_LEVEL={rejected!r} is not a valid log level; using {level}.")
     return provider
+
+
+def shutdown_logging(provider: LoggerProvider) -> None:
+    """Flush and shut down the OTLP provider, waiting at most _SHUTDOWN_TIMEOUT_SECONDS.
+
+    The SDK's batch processor can ignore the flush timeout, and its shutdown waits for an
+    export in progress, so a collector that never answers would hold up the service's
+    shutdown. Both run in a daemon thread; records not exported when the wait ends are lost.
+    """
+
+    def flush_and_shutdown() -> None:
+        try:
+            provider.force_flush()
+        finally:
+            provider.shutdown()
+
+    closer = threading.Thread(target=flush_and_shutdown, name="OtlpLogShutdown", daemon=True)
+    closer.start()
+    closer.join(_SHUTDOWN_TIMEOUT_SECONDS)
+    if closer.is_alive():
+        # The SDK exit handler would wait again, without this bound, for the export left running.
+        atexit.unregister(provider.shutdown)
+        logger.warning(
+            f"OTLP log export did not finish within {_SHUTDOWN_TIMEOUT_SECONDS:g}s of shutdown; "
+            "log records not yet exported are lost."
+        )
 
 
 def _resolve_log_level() -> tuple[str, Optional[str]]:

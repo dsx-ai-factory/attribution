@@ -30,7 +30,7 @@ import app.v2.api as v2
 from app import __version__
 from app.attributor import validate_event_storage_configuration
 from app.exceptions import AttributionHTTPException
-from app.logging_config import setup_logging
+from app.logging_config import setup_logging, shutdown_logging
 from app.metrics import VERSION_INFO
 from app.readiness import ReadinessProbe, add_probe_routes
 
@@ -93,10 +93,7 @@ def create_app() -> FastAPI:
                     # cleanup failure: shutdown must not report success with
                     # outstanding owned resources. The manager retains retries.
                     if otlp_provider is not None:
-                        try:
-                            otlp_provider.force_flush(timeout_millis=5000)
-                        finally:
-                            otlp_provider.shutdown()
+                        shutdown_logging(otlp_provider)
 
     lapp = FastAPI(
         title="NVIDIA Attribution Service",
