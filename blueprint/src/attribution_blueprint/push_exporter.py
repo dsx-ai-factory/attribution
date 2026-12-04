@@ -36,7 +36,7 @@ class PushExporter(OTLPMetricExporter):
         super().__init__(endpoint=endpoint, preferred_temporality=preferred_temporality)
         self._failures = meter.create_counter(_FAILURES, unit="{push}", description="OTLP metrics pushes that failed.")
         self._last_result: MetricExportResult | None = MetricExportResult.SUCCESS  # None while a push runs
-        self._unsent_failures = 0  # the delta failure count of the latest batch, when that batch failed
+        self._unsent_failures = (0, 0)  # the delta failure count of the latest batch, and its start, when it failed
 
     def export(
         self, metrics_data: MetricsData, timeout_millis: float | None = 10_000, **kwargs: object
@@ -51,14 +51,14 @@ class PushExporter(OTLPMetricExporter):
         Returns:
             The result of ``OTLPMetricExporter.export``.
         """
-        metrics_data = _with_failures_added(metrics_data, self._unsent_failures)
+        metrics_data = _with_failures_added(metrics_data, *self._unsent_failures)
         self._last_result = None
         result = MetricExportResult.FAILURE
         try:
             result = super().export(metrics_data, timeout_millis=timeout_millis, **kwargs)
         finally:  # an older exporter, such as version 1.30, raises on a connection error instead of returning FAILURE
             if result is MetricExportResult.SUCCESS:
-                self._unsent_failures = 0
+                self._unsent_failures = (0, 0)
             else:
                 self._failures.add(1)
                 self._unsent_failures = _delta_failures(metrics_data)
@@ -83,20 +83,21 @@ def _is_delta_failures(metric: Metric) -> bool:
     return metric.name == _FAILURES and metric.data.aggregation_temporality is AggregationTemporality.DELTA
 
 
-def _delta_failures(metrics_data: MetricsData) -> int:
-    """Return the failed pushes that a batch carries as deltas."""
-    return sum(
-        point.value
+def _delta_failures(metrics_data: MetricsData) -> tuple[int, int]:
+    """Return the failed pushes that a batch carries as deltas, and the start time of their point."""
+    points = [
+        point
         for resource_metrics in metrics_data.resource_metrics
         for scope_metrics in resource_metrics.scope_metrics
         for metric in scope_metrics.metrics
         if _is_delta_failures(metric)
         for point in metric.data.data_points
-    )
+    ]
+    return sum(point.value for point in points), min((point.start_time_unix_nano for point in points), default=0)
 
 
-def _with_failures_added(metrics_data: MetricsData, count: int) -> MetricsData:
-    """Return the batch with ``count`` added to its delta failure count.
+def _with_failures_added(metrics_data: MetricsData, count: int, start: int) -> MetricsData:
+    """Return the batch with ``count`` added to its delta failure count, whose point then starts at ``start``.
 
     A nonzero ``count`` comes from a failed push, which also added 1 to the counter, so the batch has that point.
     """
@@ -106,7 +107,7 @@ def _with_failures_added(metrics_data: MetricsData, count: int) -> MetricsData:
         replace(
             resource,
             scope_metrics=[
-                replace(scope, metrics=[_metric_with_failures_added(metric, count) for metric in scope.metrics])
+                replace(scope, metrics=[_metric_with_failures_added(metric, count, start) for metric in scope.metrics])
                 for scope in resource.scope_metrics
             ],
         )
@@ -115,9 +116,11 @@ def _with_failures_added(metrics_data: MetricsData, count: int) -> MetricsData:
     return replace(metrics_data, resource_metrics=resource_metrics)
 
 
-def _metric_with_failures_added(metric: Metric, count: int) -> Metric:
-    """Return ``metric`` with ``count`` added when it is the delta failure count, which has one point: no attributes."""
+def _metric_with_failures_added(metric: Metric, count: int, start: int) -> Metric:
+    """Return ``metric`` with ``count`` added from ``start`` when it is the delta failure count, which has one point."""
     if not _is_delta_failures(metric):
         return metric
-    points = [replace(point, value=point.value + count) for point in metric.data.data_points]
+    points = [
+        replace(point, value=point.value + count, start_time_unix_nano=start) for point in metric.data.data_points
+    ]
     return replace(metric, data=replace(metric.data, data_points=points))
