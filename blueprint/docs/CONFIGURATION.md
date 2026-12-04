@@ -949,6 +949,16 @@ The bundled Loki templates are examples. If your labels are not `service_name`, 
 
 Custom templates may use `{job_id}` (the provider `run_id`, falling back to the execution context `id`) and any `{key}` supplied in `query_kwargs`. Literal `{` and `}` in LogQL label selectors must be doubled (`{{`, `}}`).
 
+LogQL queries are paginated backward in time, up to 20 responses of 5000
+entries each; entries at a page boundary are deduplicated. The collector report
+is `partial` with a reason when a query reaches the page limit, a full page
+holds only entries that share one timestamp, or a later request fails after
+entries have been fetched. It is also `partial` when a query fails and another
+query returns. Available entries are retained. Only transport, HTTP and JSON
+errors count as a failed query. If every attempted query fails, the first
+request error propagates. Refer to the
+[upgrade guide](../../docs/blueprint-upgrading.md#loki-and-promql-partial-collection-reporting) for caller changes.
+
 ### VictoriaLogs SYSLOG Or APPLOG
 
 Use VictoriaLogs to collect system or application logs with LogsQL. Authentication
@@ -1185,6 +1195,14 @@ placeholders when a query should follow the configured mapping. For example:
 up = 'max by ({node_label}) ({name}{{{cluster_label}="{cluster}", {node_label}=~`{nodes}`}}) == 0'
 ```
 
+The collector report is `partial` with a reason when a query fails and another
+query returns. The series of the queries that returned are retained. A query
+fails on a transport, HTTP or JSON error, or on a response without usable
+success: a status other than `success`, a body that is not a JSON object, or a
+success without a result list. If every attempted query fails, the first error
+propagates. Refer to the
+[upgrade guide](../../docs/blueprint-upgrading.md#loki-and-promql-partial-collection-reporting) for caller changes.
+
 ### Using VictoriaMetrics
 
 VictoriaMetrics exposes the same `/api/v1/query_range` API as Prometheus, so use
@@ -1294,7 +1312,7 @@ reasons is counted once under each of them.
   not fit on the page are missing. To avoid it, narrow the template query; for
   VictoriaLogs you can also raise `limit` above the number of entries per
   timestamp.
-- `window_start`: a full Loki or VictoriaLogs page reached the start of the time
+- `window_start`: a full VictoriaLogs page reached the start of the time
   window.
   Entries at the start boundary may be missing.
 - `request_error`: a Loki or VictoriaLogs request failed after earlier pages had
