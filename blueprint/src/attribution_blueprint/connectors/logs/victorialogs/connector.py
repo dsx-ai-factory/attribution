@@ -422,7 +422,8 @@ def _rows_to_entries(
         entries_with_timestamps.append((timestamp, entry))
         address = row.get(ip_field) if ip_field else None
         if isinstance(address, str) and address and node is not None:
-            address_node_sets.setdefault(address, set()).add(node)
+            # Envelope hostnames are not normalized; one node spelled two ways must not look ambiguous.
+            address_node_sets.setdefault(address, set()).add(node.lower())
 
     entries_with_timestamps.sort(key=lambda item: item[0])
     entries = [entry for _, entry in entries_with_timestamps]

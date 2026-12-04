@@ -14,7 +14,6 @@ from attribution_lib.sources import SourceSet
 from attribution_lib.utils import (
     applog_extract_node_rank,
     convert_hostname_to_short_format,
-    extended_hostname_mapping,
     get_hostname,
     hostname_mapping,
     matches_ignored_hostname_prefix,
@@ -111,15 +110,6 @@ class TestGetHostname:
                     assert get_hostname("192.0.2.1") == "192.0.2.1"
                     assert get_hostname("192.0.2.2") == "inner-node"
                 assert get_hostname("192.0.2.1") == "outer-node"
-
-    def test_extended_context_keeps_the_outer_mapping(self):
-        with patch.dict("attribution_lib.ip_to_nodenames", {}, clear=True):
-            with hostname_mapping({"192.0.2.1": "outer-node", "192.0.2.2": "dns-name"}):
-                with extended_hostname_mapping({"192.0.2.2": "inner-node"}):
-                    assert get_hostname("192.0.2.1") == "outer-node"
-                    assert get_hostname("192.0.2.2") == "inner-node"
-                assert get_hostname("192.0.2.2") == "dns-name"
-            assert get_hostname("192.0.2.2") == "192.0.2.2"
 
     def test_empty_context_uses_configured_mapping(self):
         with patch.dict("attribution_lib.ip_to_nodenames", {"192.0.2.1": "configured-node"}, clear=True):

@@ -15,6 +15,7 @@ from attribution_lib.cluster_context import (
 from attribution_lib.exceptions import (
     InvalidRankError,
     JobInfoDuplicateFieldError,
+    JobInfoInvalidAddressNodesError,
     JobInfoNodeNameCollisionError,
     JobInfoUnevenNodeToRanksError,
     JobInfoUnknownSchedulerError,
@@ -29,6 +30,7 @@ from attribution_lib.job_info import (
     _qualified_nodes_by_short_name,
     normalize_scheduler_identity,
 )
+from attribution_lib.utils import hostname_mapping
 
 
 class TestJobInfo:
@@ -590,3 +592,61 @@ class TestJobInfoBuilderScheduler:
         assert job_info.scheduler is Scheduler.SLURM
         assert job_info.type == "anything-else"  # type is untouched even though scheduler is pinned
         assert isinstance(job_info.job_start_time, datetime)
+
+
+class TestJobInfoAddressNodes:
+    """JobInfoBuilder.address_nodes(...) and resolution through JobInfo.get_hostname."""
+
+    def _job(self, timezone, address_nodes):
+        builder = _builder(timezone, node_to_ranks={"node-1": [0], "node-2": [1]})
+        return builder.address_nodes(address_nodes).job_end_time(_end_time(timezone)).build()
+
+    def test_defaults_to_empty(self, simple_job_factory):
+        assert dict(simple_job_factory().address_nodes) == {}
+
+    def test_keys_are_canonical_and_nodes_lowercase(self, timezone):
+        job_info = self._job(timezone, {"2001:DB8::0:1": "Node-2", "192.0.2.1": " NODE-1 "})
+
+        assert dict(job_info.address_nodes) == {"2001:db8::1": "node-2", "192.0.2.1": "node-1"}
+
+    @pytest.mark.parametrize(
+        ("address", "node"),
+        [("node-1", "node-1"), ("192.0.2.300", "node-1"), ("", "node-1"), ("192.0.2.1", ""), ("192.0.2.1", "  ")],
+    )
+    def test_rejects_a_non_ip_key_or_empty_node(self, timezone, address, node):
+        builder = _builder(timezone, node_to_ranks={"node-1": [0]})
+
+        with pytest.raises(JobInfoInvalidAddressNodesError):
+            builder.address_nodes({address: node})
+
+    def test_setter_rejects_duplicate(self, timezone):
+        builder = _builder(timezone, node_to_ranks={})
+        builder.address_nodes({})
+        with pytest.raises(JobInfoDuplicateFieldError):
+            builder.address_nodes({"192.0.2.1": "node-1"})
+
+    def test_allows_nodes_outside_the_allocation(self, timezone):
+        """A peer address can belong to another job's node."""
+        job_info = self._job(timezone, {"192.0.2.9": "other-node"})
+
+        assert job_info.get_hostname("192.0.2.9") == "other-node"
+
+    def test_job_map_wins_over_the_callers_mapping_and_falls_back_to_it(self, timezone):
+        job_info = self._job(timezone, {"192.0.2.1": "node-1"})
+
+        with hostname_mapping({"192.0.2.1": "dns-name", "192.0.2.2": "node-2"}):
+            assert job_info.get_hostname("192.0.2.1") == "node-1"
+            assert job_info.get_hostname("192.0.2.2") == "node-2"
+        assert job_info.get_hostname("192.0.2.3") == "192.0.2.3"
+        assert job_info.get_hostname("node-1.example.internal") == "node-1"
+
+    def test_lookup_matches_a_non_canonical_spelling(self, timezone):
+        job_info = self._job(timezone, {"2001:db8::1": "node-2"})
+
+        assert job_info.get_hostname("2001:DB8:0::1") == "node-2"
+
+    def test_ray_prefix_names_the_mapped_node(self, timezone):
+        job_info = self._job(timezone, {"192.0.2.2": "node-2"})
+
+        assert job_info.ray_emitter_node("(TrainWorker pid=42, ip=192.0.2.2) boom") == "node-2"
+        assert job_info.ray_emitter_node("(TrainWorker pid=42, ip=192.0.2.7) boom") is None

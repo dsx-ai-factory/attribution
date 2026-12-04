@@ -311,6 +311,15 @@ class JobInfoNodeNameCollisionError(JobInfoError):
         self.original_keys = original_keys
 
 
+class JobInfoInvalidAddressNodesError(JobInfoError):
+    """Error when an address_nodes key is not an IP address or its node name is empty."""
+
+    def __init__(self, address: str, node: str) -> None:
+        super().__init__(f"address_nodes maps {address!r} to {node!r}; keys must be IP addresses and nodes non-empty")
+        self.address = address
+        self.node = node
+
+
 class DatabaseError(AttributionError):
     """Base error for DB-related issues"""
 

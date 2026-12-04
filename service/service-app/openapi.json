@@ -1627,7 +1627,7 @@
               }
             ],
             "title": "Address Nodes",
-            "description": "Addresses the job's log lines may name, such as pod or node IPs, mapped to the node each belongs to. Rules that find an address in a line's text, such as the `ip=` of a Ray prefix or an NCCL peer, use it to name the node. Declared `resources` hostnames are not resolved through it."
+            "description": "Maps IP addresses to node names. Keys must be IPv4 or IPv6 addresses, and values non-empty node names; a node need not be in `nodes`, since a peer can run on another job's node. Rules that find an IP in a log line, such as the `ip=` of a Ray prefix or an NCCL peer address, use the map to name that IP's node. Hostnames declared in `resources` are not looked up in it."
           }
         },
         "type": "object",

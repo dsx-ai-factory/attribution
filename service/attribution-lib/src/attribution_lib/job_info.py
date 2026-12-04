@@ -5,6 +5,8 @@ import functools
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from enum import StrEnum
+from ipaddress import ip_address
+from types import MappingProxyType
 from typing import NamedTuple, Optional, TypeVar
 from zoneinfo import ZoneInfo
 
@@ -14,6 +16,7 @@ from attribution_lib.exceptions import (
     InvalidRankError,
     JobInfoDuplicateFieldError,
     JobInfoIncompleteEndTimeError,
+    JobInfoInvalidAddressNodesError,
     JobInfoInvalidTimeLimitError,
     JobInfoNodeNameCollisionError,
     JobInfoUnevenNodeToRanksError,
@@ -38,6 +41,8 @@ from attribution_lib.sources import Source, SourceSet
 T = TypeVar("T")
 
 NVRX_TAG = "nvrx"
+
+_NO_ADDRESS_NODES: Mapping[str, str] = MappingProxyType({})
 
 
 class Scheduler(StrEnum):
@@ -177,6 +182,10 @@ class JobInfo(NamedTuple):
     # observations scoped to non-job cluster resources, where rules can consume
     # it through normal event, scrub, and cascade processing. Remove this field then.
     cluster_incident_context: Optional[ClusterIncidentContext] = None
+    # IP addresses that log lines may name (pod IPs, node IPs, NCCL peers), each mapped to its node.
+    # Keys are canonical IP strings, values lowercase node names. Values may name nodes outside the
+    # allocation, such as a peer in another job.
+    address_nodes: Mapping[str, str] = _NO_ADDRESS_NODES
 
     @property
     def attributed_cancellation(self) -> Optional[ExecutionCancellation]:
@@ -298,11 +307,34 @@ class JobInfo(NamedTuple):
             return self.verify_node(actual_node)
         raise UnidentifiableNodeError(line)
 
+    def get_hostname(self, ip_or_hostname: str) -> str:
+        """Resolve a node identifier, checking the job's ``address_nodes`` first.
+
+        An IP address in ``address_nodes`` names its node there. Any other identifier
+        resolves as :func:`attribution_lib.utils.get_hostname` does, so a caller's
+        scoped mapping still applies to addresses the job does not map.
+
+        Args:
+            ip_or_hostname: An IP address or a hostname taken from a log line.
+
+        Returns:
+            The mapped node name, a normalized hostname, or the original unmapped IP.
+        """
+        if self.address_nodes:
+            try:
+                node = self.address_nodes.get(str(ip_address(ip_or_hostname)))
+            except ValueError:
+                node = None
+            if node is not None:
+                return node
+        return utils.get_hostname(ip_or_hostname)
+
     def ray_emitter_node(self, line: str) -> Optional[str]:
         """Return the job node of the Ray process that wrote this line, or None.
 
-        Ray's prefix names the process by address. An address that the hostname
-        mapping or the job's own node names identify as a job node is that node.
+        Ray's prefix names the process by address. An address that the job's
+        address map, the hostname mapping or the job's own node names identify as
+        a job node is that node.
 
         Args:
             line: One application-log line.
@@ -314,7 +346,7 @@ class JobInfo(NamedTuple):
         if (ip := utils.ray_prefix_ip(line)) is None:
             return None
         try:
-            return self.verify_node(utils.get_hostname(ip))
+            return self.verify_node(self.get_hostname(ip))
         except UnknownNodeError:
             return None
 
@@ -439,6 +471,7 @@ class JobInfoBuilder:
     _last_tflops_time: Optional[datetime] = None
     _num_gpus: Optional[int] = None
     _job_script_content: Optional[str] = None
+    _address_nodes: dict[str, str] | None = None
     _node_to_ranks: dict[str, list[int]]
     _framework: str
     _source_name: str
@@ -654,6 +687,35 @@ class JobInfoBuilder:
         self._job_script_content = in_job_script_content
         return self
 
+    def address_nodes(self, in_address_nodes: Mapping[str, str]) -> "JobInfoBuilder":
+        """Map IP addresses that the job's log lines may name to their nodes.
+
+        Keys are stored in canonical form and node names in lowercase. Nodes need not
+        be in the allocation: a peer address can belong to another job's node.
+
+        Args:
+            in_address_nodes: Each IP address mapped to the node that owns it.
+
+        Returns:
+            This builder.
+
+        Raises:
+            JobInfoInvalidAddressNodesError: If a key is not an IP address or a node name is empty.
+        """
+        if self._address_nodes is not None:
+            raise JobInfoDuplicateFieldError("address_nodes")
+        validated: dict[str, str] = {}
+        for address, node in in_address_nodes.items():
+            try:
+                canonical = str(ip_address(address))
+            except ValueError as e:
+                raise JobInfoInvalidAddressNodesError(address, node) from e
+            if not node.strip():
+                raise JobInfoInvalidAddressNodesError(address, node)
+            validated[canonical] = node.strip().lower()
+        self._address_nodes = validated
+        return self
+
     def build(self) -> JobInfo:
         if self._interest_start_time is None:
             self._interest_start_time = self._job_start_time
@@ -720,4 +782,5 @@ class JobInfoBuilder:
             l_context=context,
             job_script_content=self._job_script_content,
             node_from_rank=node_from_rank,
+            address_nodes=MappingProxyType(self._address_nodes) if self._address_nodes else _NO_ADDRESS_NODES,
         )
