@@ -349,6 +349,15 @@ def test_binary_delivery_keeps_the_cloudevent_envelope(stream):
     assert receipt.context["start_time"] != receipt.event["data"]["start_time"]
 
 
+def test_receipt_context_shares_no_event_field_value_with_the_event(stream):
+    event = _events()[0]
+    event["data"]["labels"] = {"team": "a"}
+    adapter, _ = stream(_structured([event]))
+    receipt = _one(adapter)
+    receipt.context["labels"]["team"] = "b"
+    assert receipt.event["data"]["labels"] == {"team": "a"}
+
+
 def test_filtered_only_poll_does_not_commit_or_accumulate_receipts(stream):
     event = {**_events()[0], "type": "unknown.v2"}
     adapter, consumer = stream(_structured([event] * 20))
