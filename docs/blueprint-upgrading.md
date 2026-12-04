@@ -97,10 +97,14 @@ HTTP or JSON error that is as before. A PromQL error status or a success
 without a result list used to give no series; a body, or a `data` field of a
 success, that was not a JSON object could instead raise `AttributeError`. It
 now raises `PromQLStatusError` when every query fails that way.
+`PromQLStatusError` derives from `BlueprintComponentError`, so
+`except BlueprintComponentError` catches it and `except RuntimeError` does not.
 
 `PrometheusClient.query_range()` gains `raise_on_status`. It defaults to
 `False`, which keeps the previous behavior of logging an API error status and
-returning no series.
+returning no series. With `False`, and in `query()`, a body, or a `data` field
+of a success, that is not a JSON object is now also logged and gives no series
+instead of possibly raising `AttributeError`.
 
 ### Report consumers
 

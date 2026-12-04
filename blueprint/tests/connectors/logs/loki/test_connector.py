@@ -536,8 +536,9 @@ def test_a_later_page_that_fails_keeps_the_pages_already_read(mocker):
     full = _page(mocker, [["1777637000000000000", "a"], ["1777636900000000000", "b"]])
     conn = _loki(mocker, [full, requests.ConnectionError("refused")], ['{{job="a"}}'])
     conn._limit = 2
-    with pytest.raises(PartialCollectionError, match="a later page request failed") as error:
+    with pytest.raises(PartialCollectionError) as error:
         conn.collect(_ctx())
+    assert str(error.value) == "a later page request failed, so entries in its time range may be unread"
     assert len(error.value.observations) == 1
 
 

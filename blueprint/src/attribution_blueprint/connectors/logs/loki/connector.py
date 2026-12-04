@@ -42,7 +42,7 @@ MAX_PAGES = 20
 # Why a collection is truncated, for each way a query can leave entries unread.
 _TRUNCATION_REASONS = {
     QueryTruncation.PAGE_LIMIT: "a query reached MAX_PAGES={max_pages}",
-    QueryTruncation.REQUEST_ERROR: "a later page request failed, so older entries are unread",
+    QueryTruncation.REQUEST_ERROR: "a later page request failed, so entries in its time range may be unread",
     QueryTruncation.TIMESTAMP_TIE: "a full page shares one timestamp, so entries at that timestamp may be unread",
 }
 
