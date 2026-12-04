@@ -16,8 +16,6 @@ from pathlib import Path
 import pytest
 import smoke
 
-from attribution_blueprint.telemetry import EXIT_PUSH_TIMEOUT_SECONDS
-
 pytestmark = pytest.mark.skipif(os.environ.get("MONITORING_PIPELINE_TEST") != "1", reason="opt-in Docker tests")
 ROOT = Path(__file__).parent
 REPOSITORY = ROOT.parents[2]
@@ -279,6 +277,9 @@ def run_blueprint(service: str, otlp: str, namespace: str, database: Path) -> fl
 
 def test_real_blueprint_totals_stay_per_installation_survive_an_outage_reset_on_restart_and_expire(compose, tmp_path):
     """Each run exits before any scrape; the Collector adds its deltas to per-installation totals in memory."""
+    # Imported here: the monitoring tests are also collected where Blueprint is not installed.
+    from attribution_blueprint.telemetry import EXIT_PUSH_TIMEOUT_SECONDS
+
     url = start(compose, service=True)
     service = "http://" + compose("port", "attribution-service", "8000")
     otlp = "http://" + compose("port", "collector", "4318")
