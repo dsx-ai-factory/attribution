@@ -4,5 +4,5 @@
 from urllib.request import proxy_bypass
 
 
-def test_session_bypasses_proxies_for_the_loopback_address():
-    assert proxy_bypass("127.0.0.1")
+def test_session_bypasses_proxies_for_any_host():
+    assert proxy_bypass("example.invalid")
