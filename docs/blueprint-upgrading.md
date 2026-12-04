@@ -121,10 +121,15 @@ only entries at the window start, and `request_error`.
 
 When the live Kubernetes API cannot be read and the Kueue or KAI adapter falls
 back to retained history from the Kubernetes daemon, the adapter now sets
-`discovery_incomplete`, as the Kafka adapter does. The command still
+`discovery_incomplete`, as the Kafka adapter does. The KAI adapter also sets it
+when the API forbids (HTTP 403) the lookup of a PodGroup's owner, or the Job
+list for a JobSet owner; as before, that PodGroup is skipped or taken only from
+retained history. A time-range pass reads every PodGroup in the namespace,
+including PodGroups outside the window, so grant `get` access to each
+supported owner kind used there, not only to the kinds you attribute. The command still
 attributes what it found, then logs that execution-context discovery did not
 complete cleanly and exits with code 1. Retained history can miss workloads
-that were never recorded, so such a pass is not complete. A later pass that reads the live API clears the flag. A
+that were never recorded, so such a pass is not complete. A later pass without such a failure clears the flag. A
 lookup by ID that the API answers with its NotFound status for the deleted
 Workload or PodGroup is not a failure: when retained history has that
 object, the pass uses it and stays complete. A 404 that does not name the
