@@ -5,8 +5,8 @@ SPDX-License-Identifier: Apache-2.0
 
 # Reference metrics setup
 
-Collect the Attribution Service's existing `/metrics` endpoint and the metrics
-that Blueprint pushes over OTLP, and query them in Grafana. These
+Collect the Attribution Service's existing `/metrics` endpoint and logs, and the
+metrics that Blueprint pushes over OTLP, and query them in Grafana. These
 source-checkout assets are not installed by the Blueprint Python package and
 require no GPU, scheduler, Kafka or NVIDIA-internal services.
 
@@ -17,8 +17,9 @@ require no GPU, scheduler, Kafka or NVIDIA-internal services.
 | No Service yet | Opt into the reference stack's `demo` profile to build one. |
 
 This slice provides configurations, a smoke check and recovery tests—not a
-production monitoring platform. Operational dashboards, alerts, logs, Kubernetes
-packaging and processing/evidence/output-delivery signals remain follow-ups.
+production monitoring platform. Operational dashboards, alerts, Blueprint logs and
+records, Kubernetes packaging and processing/evidence/output-delivery signals remain
+follow-ups.
 Blueprint currently reports connector requests, errors and durations; these show
 activity, not whether attribution is progressing.
 
@@ -64,6 +65,7 @@ export MONITORING_SERVICE_TARGET=host.docker.internal:18000
 export MONITORING_GRAFANA_PORT=13001
 export MONITORING_PROMETHEUS_PORT=19091
 export MONITORING_OTLP_PORT=14319
+export MONITORING_OTLP_GRPC_PORT=14327
 export COMPOSE_PROFILES=
 docker compose -p attribution-monitoring-existing -f blueprint/deploy/monitoring/compose.yaml config --quiet
 docker compose -p attribution-monitoring-existing -f blueprint/deploy/monitoring/compose.yaml up -d
@@ -90,6 +92,7 @@ export MONITORING_SERVICE_PORT=18000
 export MONITORING_GRAFANA_PORT=13000
 export MONITORING_PROMETHEUS_PORT=19090
 export MONITORING_OTLP_PORT=14318
+export MONITORING_OTLP_GRPC_PORT=14317
 export COMPOSE_PROFILES=
 docker compose -p attribution-monitoring-demo -f blueprint/deploy/monitoring/compose.yaml --profile demo up --build -d
 python3 blueprint/deploy/monitoring/smoke.py
@@ -150,6 +153,34 @@ Limits of the conversion:
   samples, so a run's totals remain queryable at their own timestamps without
   looking freshly reported.
 
+## Collect Service logs
+
+The Service always logs to stdout. With `OTEL_EXPORTER_OTLP_ENDPOINT` set, it
+also sends its logs over OTLP/gRPC; refer to the
+[Service operator guide](../../../docs/service-operators.md) for its settings.
+The Collector forwards them to Loki's native OTLP endpoint, and Grafana reads
+them through the **Attribution Loki** datasource.
+
+The demonstration Service sends its logs to the Collector already. For an
+existing Service, set `OTEL_EXPORTER_OTLP_ENDPOINT` to the example's gRPC port as
+reachable from the Service, such as `http://127.0.0.1:14327` on the same host or
+`http://host.docker.internal:14327` from a container, and restart it. With an existing Collector, merge the `grpc`
+endpoint of the `otlp` receiver, the `otlp_http/loki` exporter and the `logs`
+pipeline from [`collector.yaml`](collector.yaml), and point the exporter at your
+Loki; any backend that accepts OTLP logs works the same way. Loki is the
+validated example, not a requirement.
+
+In Explore, select **Attribution Loki** and query:
+
+```logql
+{service_name="attribution-service"}
+```
+
+Loki indexes the resource attributes `service_name` and `service_instance_id`,
+which changes with each Service start; other attributes are structured
+metadata. A Service that loses its Collector keeps running and serving; log
+records it could not send are lost.
+
 ## Verify and investigate
 
 Open <http://127.0.0.1:13000> for the demo or <http://127.0.0.1:13001> for the
@@ -169,6 +200,7 @@ tests, so past HTTP errors do not prevent a recovered Service from passing.
 | `up{job="attribution-collector"}` | Prometheus can scrape Collector. |
 | `up{job="attribution-service"}` | Collector can scrape Service. |
 | Service version | Identifies the build; does not prove attribution is progressing. |
+| `{service_name="attribution-service"}` in Loki | Service log lines. No lines can mean a quiet Service or a failed export. |
 | `attribution_connector_requests_total{job="NAMESPACE/attribution-blueprint"}` | Totals of pushed Blueprint runs. No sample in a window means no run pushed or its push was lost, not a healthy idle state. |
 
 Zero `up` means a failed scrape; missing or stale data is unknown, not healthy.
@@ -185,9 +217,10 @@ logs/configuration containing your own secrets.
 
 ## Security, persistence and cleanup
 
-- Published ports bind to localhost; Collector port 8889 stays private. The OTLP
-  port accepts unauthenticated pushes, so any local process can add to the
-  Blueprint totals or imitate other series. Reference
+- Published ports bind to localhost; Collector port 8889 and Loki stay private.
+  The OTLP ports accept unauthenticated pushes, so any local process can add to
+  the Blueprint totals, imitate other series or add log lines. Service logs can
+  include job, node and file details. Reference
   Grafana allows anonymous Viewer access and Explore but no saved edits, login or
   reusable administrator password. Any local user reaching the port can read metrics.
   Do not expose this instance through a public tunnel or wildcard bind.
@@ -195,8 +228,9 @@ logs/configuration containing your own secrets.
   affected connection. Supply credentials through secret mounts or a secret manager,
   not committed files or URLs. Authenticated remote access is not tested here.
 - Prometheus stores samples for up to 24 hours or 512 MB, whichever limit is reached
-  first; this is not a total filesystem quota. Grafana stores settings in its own
-  volume. Collector has no durable queue. Images use fixed tags, not immutable digests.
+  first; this is not a total filesystem quota. Loki keeps logs for 24 hours, with
+  no size limit, in its own volume. Grafana stores settings in its own volume.
+  Collector has no durable queue. Images use fixed tags, not immutable digests.
 - Back up relevant volumes before upgrades, validate configuration and rerun smoke.
   Customers own production access controls, storage, retention and availability.
 
@@ -214,7 +248,7 @@ docker compose -p attribution-monitoring-demo -f blueprint/deploy/monitoring/com
 
 `down` preserves named volumes and does not stop an external Service.
 For disposable resets only, `down --volumes` **irreversibly deletes** that project's
-monitoring history and Grafana settings.
+monitoring history, logs and Grafana settings.
 
 ## Tests
 
@@ -226,7 +260,8 @@ bash blueprint/deploy/monitoring/validate.sh
 ```
 
 Opt-in Docker tests build a disposable Service, exercise Service/Collector outages,
-fresh recovery, stack recreation, retained history and retargeting. Another runs
+fresh recovery, stack recreation, retained history and retargeting. One checks that
+the Service's logs reach Loki. Another runs
 the real Blueprint command and checks per-installation totals across runs, a run
 during a Collector outage, the reset after a restart, and series expiry. A synthetic
 endpoint covers a recovered HTTP 500, metric conversion and a same-address version

@@ -3,11 +3,13 @@
 
 """Opt-in local Docker tests; all containers belong to disposable, uniquely named projects."""
 
+import json
 import math
 import os
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Callable
@@ -21,7 +23,7 @@ ROOT = Path(__file__).parent
 REPOSITORY = ROOT.parents[2]
 EXAMPLE = "blueprint/examples/static/configs/workload-0001.toml"
 TARGET = "attribution-service:8000"
-MONITORS = ("collector", "prometheus", "grafana")
+MONITORS = ("collector", "prometheus", "loki", "grafana")
 HTTP_LABELS = 'job="attribution-service",handler="/metrics",method="GET"'
 
 
@@ -30,7 +32,7 @@ def compose_runner(project: str) -> Callable[..., str]:
     environment = {
         **os.environ,
         "COMPOSE_PROFILES": "",
-        **{f"MONITORING_{name}_PORT": "0" for name in ("SERVICE", "GRAFANA", "PROMETHEUS", "OTLP")},
+        **{f"MONITORING_{name}_PORT": "0" for name in ("SERVICE", "GRAFANA", "PROMETHEUS", "OTLP", "OTLP_GRPC")},
     }
 
     def run(*args: str, target: str = TARGET) -> str:
@@ -230,6 +232,25 @@ def test_http_error_recovery_conversion_and_same_address_upgrade(compose):
     finally:
         # `compose down` does not stop one-off `compose run` containers.
         subprocess.run(["docker", "stop", fixture], check=True, capture_output=True, timeout=30)
+
+
+def service_log_lines(grafana_url: str) -> list[str]:
+    """Return the Service's log lines in this project's Loki, read through the provisioned Grafana datasource."""
+    query = urllib.parse.urlencode({"query": '{service_name="attribution-service"}', "limit": 100, "since": "1h"})
+    url = f"{grafana_url}/api/datasources/proxy/uid/attribution-loki/loki/api/v1/query_range?{query}"
+    with urllib.request.urlopen(url, timeout=10) as response:
+        streams = json.load(response)["data"]["result"]
+    return [line for stream in streams for _, line in stream["values"]]
+
+
+def test_service_logs_reach_loki_through_the_collector(compose):
+    """The demo Service sends its logs over OTLP/gRPC; each project's Loki holds only its own Service's lines."""
+    url = start(compose, service=True)
+
+    def startup_logged() -> None:
+        assert any(line.startswith("Current Version:") for line in service_log_lines(url))
+
+    wait_for(startup_logged)
 
 
 def run_blueprint(service: str, otlp: str, namespace: str, database: Path) -> float:
