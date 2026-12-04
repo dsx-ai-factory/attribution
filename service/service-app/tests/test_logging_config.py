@@ -4,6 +4,7 @@
 import subprocess
 import sys
 import threading
+from unittest.mock import MagicMock
 
 import pytest
 from loguru import logger
@@ -186,3 +187,15 @@ logcfg.shutdown_logging(provider)
 
     # The SDK's own exit handler would wait 30 seconds or more for the blocked export.
     subprocess.run([sys.executable, "-c", code], check=True, timeout=20)
+
+
+def test_shutdown_logging_still_shuts_down_and_hands_a_flush_error_to_the_thread_exception_hook(monkeypatch):
+    provider = MagicMock()
+    provider.force_flush.side_effect = RuntimeError("flush failed")
+    hooked = []
+    monkeypatch.setattr(threading, "excepthook", hooked.append)
+
+    logcfg.shutdown_logging(provider)
+
+    provider.shutdown.assert_called_once_with()
+    assert [str(args.exc_value) for args in hooked] == ["flush failed"]
