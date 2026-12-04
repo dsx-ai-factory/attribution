@@ -171,6 +171,8 @@ _REFINER_ORDER = [
     "Xid149AndNvlinkFiltering",
     "Gb200PriorityRootCause",
     "_reserved_final_2",
+    # After every pre-outcome cleanup, so it sees each cascade symptom's final sources.
+    "CudaOomTeardownCascade",
     # DAG cascade pruning operates on the refined set, not the original
     "DagCascadePruning",
     # Job-lifecycle fallbacks run dead last: for a job with no nodes or a RUNNING job
@@ -2296,14 +2298,119 @@ def nvrx_failure_user_cause_cascade(context: RefinerContext):
         errors.discard("NVRx detected failure")
 
 
+_CUDA_OOM_SYMPTOM = "cudaError out of memory"
+_CUDA_OOM_CASCADE_PREFIXES = ("XID-45-", "cudaErrorLaunchFailure", "NV_ERR_INVALID_STATE")
+_USERBUFFER_TIMEOUT = "UserBuffer timeout"
+_PUSHRECV = "pushrecv"
+# Peers tear down seconds after the OOM (4 to 38 s in the jobs checked). 150 s, as in
+# _EXTERNAL_TERMINATION_WINDOW, covers a slower teardown and log delivery, while a
+# peer's own failure after an OOM the job survived stays bad.
+_CUDA_OOM_CASCADE_WINDOW = timedelta(seconds=150)
+
+
+def _oom_times(sources: SourceSet[str]) -> list[datetime]:
+    """Return the sorted timestamps of a CUDA OOM's timed sources."""
+    return sorted(source.time for source in sources if source.time is not None)
+
+
+def _follows_oom(sources: SourceSet[str], oom_times: list[datetime]) -> bool:
+    """Return whether every source falls within the teardown window of some CUDA OOM.
+
+    Every source must be timed and at or after an OOM, within
+    ``_CUDA_OOM_CASCADE_WINDOW`` of it. A symptom with any untimed source is kept,
+    because the OOM cannot be shown to explain that source.
+    """
+    if not sources:
+        return False
+    for source in sources:
+        if source.time is None:
+            return False
+        # The latest OOM at or before this source is the only one that can explain it.
+        index = bisect_left(oom_times, source.time)
+        if index < len(oom_times) and oom_times[index] == source.time:
+            continue
+        if index == 0 or source.time - oom_times[index - 1] > _CUDA_OOM_CASCADE_WINDOW:
+            return False
+    return True
+
+
+def _oom_teardown_symptoms(symptoms: SymptomSet[str]) -> list[str]:
+    """Return the teardown symptoms that every source places after a timed CUDA OOM."""
+    if _CUDA_OOM_SYMPTOM not in symptoms:
+        return []
+    oom_times = _oom_times(symptoms[_CUDA_OOM_SYMPTOM])
+    if not oom_times:
+        return []
+    return [
+        symptom
+        for symptom in symptoms.symptoms()
+        if symptom.startswith(_CUDA_OOM_CASCADE_PREFIXES) and _follows_oom(symptoms[symptom], oom_times)
+    ]
+
+
+def _pushrecv_follows_oom(symptoms: SymptomSet[str], my_bad_nodes: JobNodeAttributions | None) -> bool:
+    """Return whether every pushrecv source, on the job and on every node, follows a timed CUDA OOM.
+
+    SimpleSymptomCascades renames pushrecv to UserBuffer timeout on the job with a
+    single source, while the nodes keep pushrecv with every source, so both are checked.
+    """
+    if _CUDA_OOM_SYMPTOM not in symptoms:
+        return False
+    oom_times = _oom_times(symptoms[_CUDA_OOM_SYMPTOM])
+    sources = [symptoms[_USERBUFFER_TIMEOUT]] if _USERBUFFER_TIMEOUT in symptoms else []
+    if my_bad_nodes is not None:
+        sources.extend(errors[_PUSHRECV] for _node, errors in my_bad_nodes.symptom_groups() if _PUSHRECV in errors)
+    return bool(sources) and all(_follows_oom(source_set, oom_times) for source_set in sources)
+
+
+@refiner_def(
+    name="CudaOomTeardownCascade",
+    author="NVIDIA Attribution team",
+    priority=_priority("CudaOomTeardownCascade"),
+)
+def cuda_oom_teardown_cascade(context: RefinerContext):
+    """Discard XID 45, launch failure, NV_ERR_INVALID_STATE and pushrecv that follow a CUDA OOM.
+
+    When one rank runs out of GPU memory, its peers are torn down and log XID 45,
+    cudaErrorLaunchFailure and NV_ERR_INVALID_STATE on other nodes, and a peer stuck
+    in a user-buffer receive logs pushrecv. Each turned a user OOM into Fail
+    MultiCategory. A symptom is discarded, from the job and from every node, only
+    when every one of its sources is timed and falls within the teardown window after
+    some CUDA OOM. An XID 45 that came before any OOM, long after every OOM, or
+    without a timestamp is kept.
+    """
+    symptoms = context.symptoms
+    if symptoms is None:
+        return
+    cascade = _oom_teardown_symptoms(symptoms)
+    node_cascade = list(cascade)
+    if _pushrecv_follows_oom(symptoms, context.my_bad_nodes):
+        cascade.append(_USERBUFFER_TIMEOUT)
+        node_cascade.append(_PUSHRECV)
+    for symptom in cascade:
+        symptoms.discard(symptom)
+    if not cascade or context.my_bad_nodes is None:
+        return
+    for _node, errors in context.my_bad_nodes.symptom_groups():
+        for symptom in node_cascade:
+            errors.discard(symptom)
+
+
 @refiner_def(name="XidGenericCleanup", author="NVIDIA Attribution team", priority=_priority("XidGenericCleanup"))
 def xid_generic_cleanup(context: RefinerContext):
-    """When specific XID/ECC/Row Remap is present, discard generic symptoms."""
+    """When specific XID/ECC/Row Remap is present, discard generic symptoms.
+
+    An XID that CudaOomTeardownCascade will discard as OOM teardown does not count,
+    so it cannot hide an independent ECC error.
+    """
     symptoms = context.symptoms
     if symptoms is None:
         return
 
+    oom_teardown = set(_oom_teardown_symptoms(symptoms))
     for sym in symptoms.symptoms():
+        if sym in oom_teardown:
+            continue
         if sym.startswith("XID-") or "Row Remap" in sym or "Page Retirement" in sym:
             # discard more general symptom
             symptoms.discard("error running nvidia-smi")
