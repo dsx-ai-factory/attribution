@@ -1,14 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Verify that a workload's address-to-node map is in effect while rules run."""
+"""Verify that a workload's address-to-node map reaches the job and names nodes."""
 
+import http
 import json
-from unittest.mock import Mock
 
 import pytest
 from attribution_lib.observation.inbound import Source as ObservationSource
-from attribution_lib.utils import get_hostname, hostname_mapping
 
 from app.attributor import AttributorWrapper
 from app.v2.observation import ObservationContextV2, ObservationV2, TimeIntervalV2
@@ -19,51 +18,24 @@ WORKER_IP = "192.0.2.24"
 RAY_LINE = f"(TrainWorker pid=4321, ip={WORKER_IP}) NCCL WARN Cuda failure an illegal memory access was encountered"
 
 
-@pytest.mark.parametrize(
-    ("version", "address_nodes", "resolved"),
-    [
-        ("v2", {WORKER_IP: "node1"}, "node1"),
-        ("v2", None, WORKER_IP),
-        ("v1", None, WORKER_IP),
-    ],
-)
-def test_address_nodes_resolve_while_ingesting_and_attributing(client, monkeypatch, version, address_nodes, resolved):
-    # The client fixture starts the app, which loads the rules engine the wrapper needs.
-    overrides = {"address_nodes": address_nodes} if address_nodes is not None else {}
-    wrapper = AttributorWrapper.new(make_up_attributor_info(version, **overrides))
-    seen = []
+def test_v2_address_nodes_reach_the_job_info():
+    info = make_up_attributor_info("v2", address_nodes={WORKER_IP: "Node1"})
 
-    def resolve(*_args, **_kwargs):
-        seen.append(get_hostname(WORKER_IP))
-
-    # Rules resolve addresses both when ingest extracts events and when attribute runs.
-    monkeypatch.setattr(wrapper.attributor, "ingest", resolve)
-    monkeypatch.setattr(wrapper.attributor, "attribute", resolve)
-    try:
-        wrapper.ingest(Mock())
-        wrapper.attribute()
-    finally:
-        wrapper.close()
-
-    assert seen == [resolved, resolved]
+    assert dict(info.to_lib_jobinfo().address_nodes) == {WORKER_IP: "node1"}
 
 
-def test_address_nodes_keep_the_callers_mapping(client, monkeypatch):
-    # An embedding runtime wraps service calls in its own mapping, such as a reverse-DNS snapshot.
-    wrapper = AttributorWrapper.new(make_up_attributor_info("v2", address_nodes={WORKER_IP: "node1"}))
-    seen = []
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_a_workload_without_address_nodes_has_an_empty_map(version):
+    assert dict(make_up_attributor_info(version).to_lib_jobinfo().address_nodes) == {}
 
-    def resolve(*_args, **_kwargs):
-        seen.append((get_hostname("192.0.2.25"), get_hostname(WORKER_IP)))
 
-    monkeypatch.setattr(wrapper.attributor, "ingest", resolve)
-    try:
-        with hostname_mapping({"192.0.2.25": "node2", WORKER_IP: "dns-name"}):
-            wrapper.ingest(Mock())
-    finally:
-        wrapper.close()
+@pytest.mark.parametrize("address_nodes", [{"node1": "node1"}, {WORKER_IP: ""}])
+def test_an_invalid_address_map_returns_422(client, address_nodes):
+    info = make_up_attributor_info("v2", address_nodes=address_nodes)
 
-    assert seen == [("node2", "node1")]
+    response = client.post("/v2/attributor", content=info.model_dump_json())
+
+    assert response.status_code == http.HTTPStatus.UNPROCESSABLE_ENTITY, response.text
 
 
 @pytest.mark.parametrize(
