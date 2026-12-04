@@ -88,11 +88,15 @@ class RecordLog:
             return
         try:
             line = json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n"
+        except (TypeError, ValueError) as error:
+            self._drop(error)
+            return
+        try:
             if self._log_file is None:
                 sys.stderr.write(line)
             else:
                 self._append(self._log_file, line.encode())
-        except (OSError, TypeError, ValueError) as error:  # such as from json.dumps, or for a path with a null byte
+        except (OSError, ValueError) as error:  # ValueError: such as for a path with a null byte
             self._drop(error)
 
     def close(self) -> None:

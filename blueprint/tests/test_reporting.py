@@ -164,6 +164,18 @@ def test_a_record_that_json_cannot_hold_is_dropped_instead_of_raising_or_writing
     assert warnings_logged == [FIRST_DROP + named]
 
 
+def test_a_type_error_from_writing_the_line_is_raised_instead_of_counted_as_a_drop(monkeypatch, warnings_logged):
+    # a binary stream takes only bytes, so writing the line raises TypeError
+    monkeypatch.setattr(reporting.sys, "stderr", io.BytesIO())
+    log = RecordLog(None)
+
+    with pytest.raises(TypeError):
+        log.write(RECORD)
+
+    assert log.dropped == 0
+    assert warnings_logged == []
+
+
 @pytest.mark.parametrize(
     ("file_class", "rotate", "dropped", "expected"),
     [
