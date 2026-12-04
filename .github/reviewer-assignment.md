@@ -86,8 +86,8 @@ or comment. A plain PR comment does not count.
   replacement. It never re-picks an earlier primary on its own. If someone
   requested another team member since the primary was picked, that person
   becomes the primary. Removing a specialist changes nothing.
-- A PR into a `release/*` branch that holds only unchanged picks gets no
-  primary and no Slack message, because
+- A PR into a `release/*` branch, from a branch in this repository, that holds
+  only unchanged picks gets no primary and no Slack message, because
   `.github/workflows/approve-unchanged-picks.yml` approves it. The bot still
   removes the `attribution` CODEOWNERS request. If a later push or a new base
   ends that, the bot picks a primary then.

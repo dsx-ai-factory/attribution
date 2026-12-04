@@ -106,8 +106,9 @@ git branch --remotes --contains <tag>
 ## Merge and branch policy
 
 Pull requests use squash merges into the default branch and into release
-branches. Rebase feature branches onto the default branch to keep them current.
-Do not merge the default branch into a feature branch.
+branches. Prefer rebasing feature branches onto the default branch to keep them
+current. For stacked pull requests, refer to
+[Stack dependent pull requests](CONTRIBUTING.md#stack-dependent-pull-requests).
 
 Releases come from release branches named `release/YYYY.N`. The default branch
 never freezes. The releaser cuts a release branch from a default-branch commit
