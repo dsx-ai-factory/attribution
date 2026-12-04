@@ -955,8 +955,8 @@ is `partial` with a reason when a query reaches the page limit, a full page
 holds only entries that share one timestamp, or a later request fails after
 entries have been fetched. It is also `partial` when a query fails and another
 query returns. Available entries are retained. Only transport, HTTP and JSON
-errors count as a failed query. If every attempted query fails, the first
-request error propagates. Refer to the
+errors, including a response without a result list, count as a failed request.
+If every attempted query fails, the first request error propagates. Refer to the
 [upgrade guide](../../docs/blueprint-upgrading.md#loki-and-promql-partial-collection-reporting) for caller changes.
 
 ### VictoriaLogs SYSLOG Or APPLOG
@@ -1316,12 +1316,14 @@ reasons is counted once under each of them.
   window.
   Entries at the start boundary may be missing.
 - `request_error`: a Loki or VictoriaLogs request failed after earlier pages had
-  succeeded. The query keeps the entries it has, and the request metrics record
-  the error. If the first request fails, the query records nothing.
+  succeeded. The query keeps the entries it has. If the first request fails, the
+  query records nothing.
 
 The same conditions are also reported as collection issues or warnings. A PromQL query whose API
 status is not `success` records no series count; its request metrics record
-the call. A scalar or string result also records no series count.
+the call. A scalar or string result also records no series count. A Loki
+response without a result list fails its request; its request metrics record
+the call.
 
 ### Built-in Scrape Endpoint
 

@@ -486,10 +486,14 @@ def _loki(mocker: MockerFixture, responses, templates) -> LokiConnector:
     )
 
 
+def _response(mocker: MockerFixture, body):
+    response = mocker.Mock(raise_for_status=mocker.Mock(), status_code=200)
+    response.json.return_value = body
+    return response
+
+
 def _page(mocker: MockerFixture, values):
-    page = mocker.Mock(raise_for_status=mocker.Mock())
-    page.json.return_value = {"data": {"result": [{"stream": {"host_name": "node001"}, "values": values}]}}
-    return page
+    return _response(mocker, {"data": {"result": [{"stream": {"host_name": "node001"}, "values": values}]}})
 
 
 def test_one_failed_query_makes_the_collection_partial_and_keeps_the_rest(mocker):
@@ -539,6 +543,32 @@ def test_a_later_page_that_fails_keeps_the_pages_already_read(mocker):
     with pytest.raises(PartialCollectionError) as error:
         conn.collect(_ctx())
     assert str(error.value) == "a later page request failed, so entries in its time range may be unread"
+    assert len(error.value.observations) == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"data": {}}, {"data": {"result": {}}}, {"data": None}, []],
+    ids=["no-result-list", "non-list-result", "null-data", "non-object-body"],
+)
+def test_a_window_start_reread_without_a_result_list_keeps_the_page_already_read(mocker, body):
+    """A response without a result list is a failed page, not an empty one, so the query stays partial."""
+    start_ns = int(_ctx()["start_time"].timestamp() * 1e9)
+    full = _page(mocker, [[str(start_ns + 1), "a"], [str(start_ns), "b"]])
+    conn = _loki(mocker, [full, _response(mocker, body)], ['{{job="a"}}'])
+    conn._limit = 2
+    with pytest.raises(PartialCollectionError) as error:
+        conn.collect(_ctx())
+    assert str(error.value) == "a later page request failed, so entries in its time range may be unread"
+    assert sorted(entry["body"] for entry in json.loads(error.value.observations[0]["body"])) == ["a", "b"]
+
+
+def test_a_first_page_without_a_result_list_fails_its_query(mocker):
+    good = _page(mocker, [["1777636800000000000", "line"]])
+    conn = _loki(mocker, [_response(mocker, {"data": {}}), good], ['{{job="a"}}', '{{job="b"}}'])
+    with pytest.raises(PartialCollectionError) as error:
+        conn.collect(_ctx())
+    assert str(error.value) == "query 0: request failed: InvalidJSONError (HTTP 200)"
     assert len(error.value.observations) == 1
 
 

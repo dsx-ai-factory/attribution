@@ -69,7 +69,8 @@ full page.
 `PartialCollectionError` when one configured query fails while another
 returns, or when a template argument is missing, and keep the observations of
 the queries that returned. Only request failures count: a transport, HTTP or
-JSON error (`RequestException`), and for PromQL an HTTP 2xx response without
+JSON error (`RequestException`), which for Loki includes a response without a
+result list (`InvalidJSONError`), and for PromQL an HTTP 2xx response without
 usable success (`PromQLStatusError`): a status other than `success`, a body
 that is not a JSON object, or a success without a result list. Prometheus
 sends its `error` status with an HTTP 4xx or 5xx code, so such a response is an
@@ -93,10 +94,12 @@ that timestamp; at the window start, the query stops. Handle the error as the
 VictoriaLogs section above shows.
 
 If every attempted query fails, the first error propagates. For a transport,
-HTTP or JSON error that is as before. A PromQL error status or a success
-without a result list used to give no series; a body, or a `data` field of a
-success, that was not a JSON object could instead raise `AttributeError`. It
-now raises `PromQLStatusError` when every query fails that way.
+HTTP or JSON error that is as before. A Loki response without a result list
+used to give no entries or raise `AttributeError` or `TypeError`; it now fails
+its request as a JSON error does. A PromQL error status or a success without a
+result list used to give no series; a body, or a `data` field of a success,
+that was not a JSON object could instead raise `AttributeError`. It now raises
+`PromQLStatusError` when every query fails that way.
 `PromQLStatusError` derives from `BlueprintComponentError`, so
 `except BlueprintComponentError` catches it and `except RuntimeError` does not.
 

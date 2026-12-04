@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from loguru import logger
-from requests import RequestException
+from requests.exceptions import InvalidJSONError, RequestException
 
 from attribution_blueprint.connectors import request_failure_reason
 from attribution_blueprint.connectors.auth import Auth
@@ -277,7 +277,7 @@ class LokiConnector:
         """Read one page of a range query, newest entries first.
 
         Raises:
-            RequestException: The request, its HTTP status or its JSON failed.
+            RequestException: The request, its HTTP status or its JSON failed, or the response has no result list.
         """
         response = self._session.post(
             f"{self._endpoint}{QUERY_PATH}",
@@ -285,7 +285,13 @@ class LokiConnector:
             timeout=self._timeout,
         )
         response.raise_for_status()
-        return response.json().get("data", {}).get("result", [])
+        payload = response.json()
+        response_data = payload.get("data") if isinstance(payload, dict) else None
+        result = response_data.get("result") if isinstance(response_data, dict) else None
+        if not isinstance(result, list):
+            # A response without a result list is malformed: the page's entries are missing, not empty.
+            raise InvalidJSONError("the response has no result list", response=response)
+        return result
 
     def _inject_node_filter(self, query: str, nodes: list[str]) -> str:
         """Inject `<node_label>=~"<n1|n2|...>"` into every top-level stream
