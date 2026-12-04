@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Mapping, Optional, Protocol
+from typing import Callable, Optional, Protocol
 
 from attribution_blueprint import mca_registry as _registry
 from attribution_blueprint.types import (

@@ -102,23 +102,6 @@ def hostname_mapping(mapping: Mapping[str, str]) -> Iterator[None]:
         _hostname_mapping_overlay.reset(token)
 
 
-@contextmanager
-def extended_hostname_mapping(mapping: Mapping[str, str]) -> Iterator[None]:
-    """Layer *mapping* over the hostname mapping already in effect.
-
-    Unlike :func:`hostname_mapping`, the caller's overlay stays in effect for
-    identifiers *mapping* does not name. Where both name one, *mapping* wins.
-
-    Args:
-        mapping: Node identifier overrides to add for this context.
-
-    Yields:
-        None. The previous context is restored on exit, including exceptions.
-    """
-    with hostname_mapping({**(_hostname_mapping_overlay.get() or {}), **mapping}):
-        yield
-
-
 def get_hostname(ip_or_hostname: str) -> str:
     """Resolve a node identifier without consulting network services.
 

@@ -71,10 +71,6 @@ class AttributorInfoV1(HashableModel):
     metadata: AttributorMetadata
     parameters: AttributionParameters = Field(default_factory=AttributionParameters)
 
-    def address_nodes(self) -> dict[str, str]:
-        """V1 carries no address-to-node map."""
-        return {}
-
     def to_lib_jobinfo(self) -> JobInfo:
         """Translate the V1 wire payload into a lib ``JobInfo`` for attribution."""
         w = self.workload

@@ -35,7 +35,7 @@ def command_devices(datum: str) -> set[str]:
 
 def command_source_node(node: str | None, source: Source, ctx: RuleContext) -> str | None:
     """Prefer logged/mapped identity and metadata; resolve explicit ranks last."""
-    identity = network_source_identity(source.datum, prefix_hostname=node)
+    identity = network_source_identity(source.datum, prefix_hostname=node, resolve=ctx.get_hostname)
     declared = normalize_network_hostname(source.declared_node) if source.declared_node else None
     if identity.hostname or declared:
         return identity.hostname or declared

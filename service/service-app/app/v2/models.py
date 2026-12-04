@@ -74,10 +74,11 @@ class AttributorWorkloadInfoV2(HashableModel):
     address_nodes: dict[str, str] | None = Field(
         default=None,
         description=(
-            "Addresses the job's log lines may name, such as pod or node IPs, mapped to the node each "
-            "belongs to. Rules that find an address in a line's text, such as the `ip=` of a Ray prefix "
-            "or an NCCL peer, use it to name the node. Declared `resources` hostnames are not resolved "
-            "through it."
+            "Maps IP addresses to node names. Keys must be IPv4 or IPv6 addresses, and values non-empty "
+            "node names; a node need not be in `nodes`, since a peer can run on another job's node. "
+            "Rules that find an IP in a log line, such as the `ip=` of a Ray prefix or an NCCL peer "
+            "address, use the map to name that IP's node. Hostnames declared in `resources` are not "
+            "looked up in it."
         ),
     )
 
@@ -88,10 +89,6 @@ class AttributorInfoV2(HashableModel):
     workload: AttributorWorkloadInfoV2
     metadata: AttributorMetadata
     parameters: AttributionParameters = Field(default_factory=AttributionParameters)
-
-    def address_nodes(self) -> dict[str, str]:
-        """Return the workload's address-to-node map, empty when none was sent."""
-        return self.workload.address_nodes or {}
 
     def to_lib_jobinfo(self) -> JobInfo:
         """Translate the V2 wire payload into a lib ``JobInfo`` for attribution."""
@@ -127,6 +124,8 @@ class AttributorInfoV2(HashableModel):
             builder.time_limit(w.time_limit)
         if w.failed_node is not None:
             builder.failed_node(w.failed_node)
+        if w.address_nodes:
+            builder.address_nodes(w.address_nodes)
         return builder.build()
 
 
