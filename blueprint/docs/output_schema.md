@@ -211,8 +211,9 @@ idempotent producer. Enqueue errors, delivery failures, and unconfirmed delivery
 raise to the caller. Broker acceptance does not confirm that a consumer processed
 the result.
 
-A delivery that fails or cannot be confirmed raises `KafkaOutputError`. When
-the outcome is unknown, the error is its subclass `KafkaDeliveryUncertainError`:
+A delivery report error, or no delivery report, raises `KafkaOutputError`.
+When the outcome is unknown, the error is its subclass
+`KafkaDeliveryUncertainError`:
 
 - no delivery report arrived within `delivery_timeout_seconds`;
 - the delivery report is the client's message timeout, `_MSG_TIMED_OUT`.
@@ -221,7 +222,8 @@ the outcome is unknown, the error is its subclass `KafkaDeliveryUncertainError`:
 - closing the output left records pending.
 
 Any other delivery report error, such as a broker authorization error, raises
-`KafkaOutputError` itself.
+`KafkaOutputError` itself. Exceptions from the client's own `produce()` and
+`flush()` calls propagate unchanged.
 
 A timeout can occur after the broker stored the record, so an uncertain
 delivery does not prove that the result was lost. Blueprint never resolves an

@@ -1258,8 +1258,9 @@ Response size measures the decoded body, not compressed bytes on the wire.
 It includes the body of an error response.
 Command calls measure encoded stdout. Streamed HTTP responses omit size.
 Kafka output records no response size. Its `error.type` is
-`KafkaDeliveryUncertainError` when a write's delivery outcome is unknown, and
-`KafkaOutputError` for any other delivery report error. For the cases, refer to
+`KafkaDeliveryUncertainError` when a write gets no delivery report or a
+`_MSG_TIMED_OUT` report, and `KafkaOutputError` for any other delivery report
+error. For the cases, refer to
 [delivery behavior](output_schema.md#delivery-behavior). Closing the output is
 not measured; a record still pending at close belongs to a write that already
 raised and was counted then.

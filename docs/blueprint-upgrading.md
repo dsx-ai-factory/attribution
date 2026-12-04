@@ -135,7 +135,8 @@ no longer matches these cases. Other delivery report errors still raise
 The `attribution.connector.errors` metric, and the
 `attribution.connector.request.duration` samples of failed requests, for
 connector `kafka` and operation `produce` now use `error.type`
-`KafkaDeliveryUncertainError` instead of `KafkaOutputError` for a write whose
-outcome is unknown. Update queries and alerts that match `KafkaOutputError` to
-include the new value. For details, refer to
+`KafkaDeliveryUncertainError` instead of `KafkaOutputError` for a write that
+gets no delivery report or a `_MSG_TIMED_OUT` report. Update queries and
+alerts that match `KafkaOutputError` to include the new value. For details,
+refer to
 [Kafka delivery behavior](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/output_schema.md#delivery-behavior).
