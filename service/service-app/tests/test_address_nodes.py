@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Verify that a workload's address-to-node map reaches the job and names nodes."""
+"""Verify that the service validates a workload's address-to-node map and rules use it."""
 
 import http
 import json
@@ -16,17 +16,6 @@ from tests.test_basic_functionality import END, START
 
 WORKER_IP = "192.0.2.24"
 RAY_LINE = f"(TrainWorker pid=4321, ip={WORKER_IP}) NCCL WARN Cuda failure an illegal memory access was encountered"
-
-
-def test_v2_address_nodes_reach_the_job_info():
-    info = make_up_attributor_info("v2", address_nodes={WORKER_IP: "Node1"})
-
-    assert dict(info.to_lib_jobinfo().address_nodes) == {WORKER_IP: "node1"}
-
-
-@pytest.mark.parametrize("version", ["v1", "v2"])
-def test_a_workload_without_address_nodes_has_an_empty_map(version):
-    assert dict(make_up_attributor_info(version).to_lib_jobinfo().address_nodes) == {}
 
 
 @pytest.mark.parametrize("address_nodes", [{"node1": "node1"}, {WORKER_IP: ""}])

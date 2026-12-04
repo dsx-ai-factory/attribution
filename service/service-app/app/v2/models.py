@@ -74,11 +74,10 @@ class AttributorWorkloadInfoV2(HashableModel):
     address_nodes: dict[str, str] | None = Field(
         default=None,
         description=(
-            "Maps IP addresses to node names. Keys must be IPv4 or IPv6 addresses, and values non-empty "
-            "node names; a node need not be in `nodes`, since a peer can run on another job's node. "
-            "Rules that find an IP in a log line, such as the `ip=` of a Ray prefix or an NCCL peer "
-            "address, use the map to name that IP's node. Hostnames declared in `resources` are not "
-            "looked up in it."
+            "IP addresses mapped to node names. Rules that find an IP in a log line, such as the `ip=` "
+            "of a Ray prefix or an NCCL peer address, use it to name that IP's node. Keys must be IPv4 "
+            "or IPv6 addresses and values non-empty; a value need not be in `nodes`. Hostnames declared "
+            "in `resources` are not looked up in it."
         ),
     )
 

@@ -321,7 +321,7 @@ class JobInfoRankOnMultipleNodesError(JobInfoError):
 
 
 class JobInfoInvalidAddressNodesError(JobInfoError):
-    """Error when an address_nodes key is not an IP address or its node name is empty."""
+    """Error when an ``address_nodes`` key is not an IP address or its node name is empty."""
 
     def __init__(self, address: str, node: str) -> None:
         super().__init__(f"address_nodes maps {address!r} to {node!r}; keys must be IP addresses and nodes non-empty")

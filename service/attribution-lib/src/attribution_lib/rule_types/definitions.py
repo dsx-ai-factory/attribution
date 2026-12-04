@@ -71,14 +71,7 @@ class RuleContext(ExecutionContext):
         return result
 
     def get_hostname(self, ip_or_hostname: str) -> str:
-        """Resolve a node identifier through the job's address map, then the caller's mapping.
-
-        Args:
-            ip_or_hostname: An IP address or a hostname taken from a log line.
-
-        Returns:
-            The mapped node name, a normalized hostname, or the original unmapped IP.
-        """
+        """Resolve a node identifier with :meth:`JobInfo.get_hostname`, or :func:`utils.get_hostname` without a job."""
         if self.job_info is None:
             return utils.get_hostname(ip_or_hostname)
         resolved: str = self.job_info.get_hostname(ip_or_hostname)
