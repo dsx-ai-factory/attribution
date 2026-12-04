@@ -151,9 +151,10 @@ def read_attribution(result: subprocess.CompletedProcess[str], database: Path) -
     attribution = json.loads(result.stdout)["attribution"]
     assert database.is_file()
     with sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True) as connection:
-        rows = connection.execute("SELECT raw_result_json FROM attribution_run").fetchall()
+        rows = connection.execute("SELECT raw_result_json, outcome FROM attribution_run").fetchall()
     assert len(rows) == 1
     assert json.loads(rows[0][0]) == attribution
+    assert rows[0][1] == attribution["verdict"]["attribution_outcome"]
     return attribution
 
 
@@ -166,6 +167,7 @@ def checked_diagnosis(result: subprocess.CompletedProcess[str], database: Path) 
     assert attribution["sub_domain"] == "hardware"
     assert attribution["evidence_status"] == "complete"
     return {
+        "attribution_outcome": attribution["verdict"]["attribution_outcome"],
         "terminal_state": attribution["terminal_state"],
         "sub_domain": attribution["sub_domain"],
         "root_symptom": attribution["verdict"]["root_symptom"]["symptom"],
