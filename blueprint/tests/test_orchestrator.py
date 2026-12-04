@@ -378,6 +378,8 @@ def test_analyze_skips_failing_collector_other_contexts_unaffected():
     assert results[1]["connector_reports"] == [
         {"connector": "MagicMock", "source": "APPLOG", "status": "error", "reason": "boom", "observation_count": 0}
     ]
+    # Nothing was sent, so the Service never answered for this connector.
+    assert [(r["status"], r["reason"]) for r in results[1]["ingestion_reports"]] == [("empty", "")]
 
 
 def test_dump_observations_writes_files(tmp_path):
@@ -737,7 +739,7 @@ def test_every_ingest_failing_persists_verdict_flagged_no_evidence():
     [(_, result)] = output.entries
     [report] = result["ingestion_reports"]
     assert report["status"] == "error"
-    assert len(report["reason"]) <= 500
+    assert report["reason"] == "x" * 500
     assert result["evidence_status"] == "none"
     assert pipeline.last_run_stats == {"attempted": 1, "succeeded": 1, "conflicted": 0}
 

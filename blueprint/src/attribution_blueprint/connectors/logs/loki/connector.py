@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from loguru import logger
-from requests import RequestException
+from requests.exceptions import InvalidJSONError, RequestException
 
 from attribution_blueprint.connectors import request_failure_reason
 from attribution_blueprint.connectors.auth import Auth
@@ -42,8 +42,7 @@ MAX_PAGES = 20
 # Why a collection is truncated, for each way a query can leave entries unread.
 _TRUNCATION_REASONS = {
     QueryTruncation.PAGE_LIMIT: "a query reached MAX_PAGES={max_pages}",
-    QueryTruncation.WINDOW_START: "a full page reached the window start, so entries there may be unread",
-    QueryTruncation.REQUEST_ERROR: "a later page request failed, so older entries are unread",
+    QueryTruncation.REQUEST_ERROR: "a later page request failed, so entries in its time range may be unread",
     QueryTruncation.TIMESTAMP_TIE: "a full page shares one timestamp, so entries at that timestamp may be unread",
 }
 
@@ -217,15 +216,15 @@ class LokiConnector:
         Loki returns entries newest-first and caps at `limit` per response, so a
         single call silently drops the tail for high-volume windows. We re-issue
         with `end` set to the oldest returned timestamp plus 1ns (Loki's end is
-        exclusive, so that timestamp is read again), until a page
-        comes back under the cap or we hit MAX_PAGES.
+        exclusive, so that timestamp is read again), until a page comes back
+        under the cap, a full page covers only the window start's timestamp, a
+        later request fails, or we hit MAX_PAGES.
 
         POST keeps the LogQL out of the URL (Loki's GET path caps at ~8 KiB and
         a long `host_name=~"n1|n2|..."` regex for multi-node attempts blows past it).
 
         Returns the streams, and each reason the walk may have left entries unread: MAX_PAGES stopped it, a
-        full page reached the window start, where entries with the oldest timestamp can be cut, a full page shared
-        one timestamp, or a request after the first page failed.
+        full page shared one timestamp, or a request after the first page failed.
 
         Raises:
             RequestException: The first page failed, leaving no entries from this query.
@@ -252,16 +251,17 @@ class LokiConnector:
             if entry_count < self._limit:
                 break
             oldest_ns = min(int(ts) for s in streams for ts, _ in (s.get("values", []) or []))
-            if oldest_ns <= start_ns:
-                truncations.add(QueryTruncation.WINDOW_START)
-                break
             # Loki's end is exclusive, so ending at the oldest timestamp plus 1 ns reads that timestamp again and
-            # the entries a full page cut there are not skipped; the repeated ones are merged in _merge_streams.
+            # the entries a full page cut there, including at the window start, are not skipped; the repeated ones
+            # are merged in _merge_streams.
             next_end = oldest_ns + 1
             if next_end >= cur_end:
                 # The whole page shares one timestamp: reading it again would return the same page.
                 logger.warning(f"loki: possible truncation at ts={oldest_ns} for query={query[:80]!r}")
                 truncations.add(QueryTruncation.TIMESTAMP_TIE)
+                if oldest_ns <= start_ns:
+                    # Nothing older than the window start is left to read.
+                    break
                 next_end = oldest_ns
             cur_end = next_end
         else:
@@ -277,7 +277,7 @@ class LokiConnector:
         """Read one page of a range query, newest entries first.
 
         Raises:
-            RequestException: The request, its HTTP status or its JSON failed.
+            RequestException: The request, its HTTP status or its JSON failed, or the response has no result list.
         """
         response = self._session.post(
             f"{self._endpoint}{QUERY_PATH}",
@@ -285,7 +285,13 @@ class LokiConnector:
             timeout=self._timeout,
         )
         response.raise_for_status()
-        return response.json().get("data", {}).get("result", [])
+        payload = response.json()
+        response_data = payload.get("data") if isinstance(payload, dict) else None
+        result = response_data.get("result") if isinstance(response_data, dict) else None
+        if not isinstance(result, list):
+            # A response without a result list is malformed: the page's entries are missing, not empty.
+            raise InvalidJSONError("the response has no result list", response=response)
+        return result
 
     def _inject_node_filter(self, query: str, nodes: list[str]) -> str:
         """Inject `<node_label>=~"<n1|n2|...>"` into every top-level stream
