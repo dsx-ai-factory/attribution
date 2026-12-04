@@ -1,13 +1,6 @@
 # Changelog
 
-## [0.6.0rc2] - 2026-12-02
-
-### Bug Fixes
-- Preserve case-insensitive matches in TwoStageMatcher prefiltering (#419)
-- Reject a rank listed under more than one node (#462)
-- Recognize the cudaErrorLaunchFailure enum form (#445)
-
-## [0.6.0rc1] - 2026-11-20
+## [0.6.0] - 2026-12-03
 
 ### BREAKING CHANGES
 - `Context` no longer has a `resources` field; resources come from each entry (#274)
@@ -28,6 +21,9 @@
 - Configure DuckDB spill capacity and retry cleanup (#253)
 
 ### Bug Fixes
+- Preserve case-insensitive matches in TwoStageMatcher prefiltering (#419)
+- Reject a rank listed under more than one node (#462)
+- Recognize the cudaErrorLaunchFailure enum form (#445)
 - Keep IB errors unless syslog reports an OOM (#350)
 - Remove spill dirs when pool workers exit (#382)
 - Collapse bad nodes for a lone XID-149.21 (#366)

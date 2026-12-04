@@ -1,17 +1,13 @@
 # Changelog
 
-## [2.1.0rc2] - 2026-12-02
-
-### Bug Fixes
-- Reject a rank listed under more than one node (#462)
-
-## [2.1.0rc1] - 2026-11-20
+## [2.1.0] - 2026-12-03
 
 ### Features
 - Recognize runapi as a workload scheduler (#324)
 - Configure DuckDB spill capacity and retry cleanup (#253)
 
 ### Bug Fixes
+- Reject a rank listed under more than one node (#462)
 - Render scheduler-aware wording (#384)
 - Encode straggler node reports in the V2 collectors digest (#375)
 - Warn on invalid `LOG_LEVEL` (#337)
