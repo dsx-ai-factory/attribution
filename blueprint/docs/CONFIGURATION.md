@@ -1320,7 +1320,8 @@ A Prometheus-compatible scraper can read `/metrics` at that address.
 The address uses `host:port` form, or `[::1]:9464` for IPv6.
 The endpoint is off when the variable is unset or empty.
 A short-lived run exits after its last job. A scraper sees its metrics only
-while that run is active.
+while that run is active. To keep a short run's final values, push them as
+described in [Push to an OTLP Receiver](#push-to-an-otlp-receiver).
 
 The scraper sees these names. Request labels are `connector`, `operation`, and
 `error_type` for failures. A label name with a dot, such as `error.type`, uses
@@ -1340,12 +1341,97 @@ The Prometheus exporter also adds `otel_scope_name`, `otel_scope_version`, and
 | `attribution.connector.query.truncations` | `attribution_connector_query_truncations_total` |
 | `attribution.connector.query.series` | `attribution_connector_query_series_bucket`, `attribution_connector_query_series_sum`, `attribution_connector_query_series_count` |
 
+### Push to an OTLP Receiver
+
+Install the `metrics` extra. The container image already includes it.
+Set `ATTRIBUTION_METRICS_OTLP_ENDPOINT` to the base URL of a receiver for the
+OpenTelemetry Protocol (OTLP) over HTTP that accepts protobuf, such as an
+OpenTelemetry Collector:
+
+```bash
+uv pip install "nvidia-attribution-blueprint[metrics]"
+ATTRIBUTION_METRICS_OTLP_ENDPOINT=http://127.0.0.1:4318 \
+  nvidia-attribution-blueprint --config ./attribution-blueprint.toml
+```
+
+Blueprint drops trailing slashes from the URL path and adds `/v1/metrics`
+unless the path then ends with it. Use the receiver's own URL, not one that
+redirects. In OpenTelemetry Python 1.45.2, the version in `blueprint/uv.lock`,
+the exporter
+[does not follow redirects](https://github.com/open-telemetry/opentelemetry-python/blob/v1.45.2/exporter/opentelemetry-exporter-http-transport/src/opentelemetry/exporter/http/transport/_requests.py#L97)
+and
+[counts a 3xx response as a success](https://github.com/open-telemetry/opentelemetry-python/blob/v1.45.2/exporter/opentelemetry-exporter-otlp-common/src/opentelemetry/exporter/otlp/common/http.py#L203),
+so metrics sent to a redirecting URL are lost without an error. To check
+delivery, run one short command and confirm that its metrics, such as
+`attribution.connector.requests`, reach the receiver.
+
+The push is off when the variable is unset or empty. A malformed URL stops
+the command with exit code 2 before the run starts, and the message does not
+repeat the URL. Only the
+`nvidia-attribution-blueprint` command reads this variable; the Kubernetes
+daemon keeps only its scrape endpoint.
+
+The command pushes in the background every `OTEL_METRIC_EXPORT_INTERVAL`
+milliseconds (60,000 by default), and once more when it ends, with anything
+recorded since the last push, including after an error or Ctrl-C. The interval
+must be a positive, finite number of milliseconds. Zero, a negative number,
+`inf` or `nan` stops the command with exit code 2 before the run starts. The
+SDK replaces a value that is not a number with the default and logs a warning.
+The final push waits at most five seconds. A receiver that is down, refuses the
+connection, or does not answer delays the exit by at most that time, and changes
+neither the results, the outputs, nor the exit code. The OpenTelemetry SDK may
+write its own messages about failed pushes to stderr. Some values can be lost:
+
+- A command stopped by a signal such as `SIGTERM` or `SIGKILL` exits without
+  the final push, so values recorded since the last push are lost.
+- Blueprint keeps no queue. A push that still fails after the exporter's own
+  retries is dropped, and with deltas its increments are lost.
+
+The exporter applies the standard `OTEL_EXPORTER_OTLP_HEADERS` (put credentials
+here, not in the URL), certificate, client key, client certificate, compression
+and timeout settings, and their `OTEL_EXPORTER_OTLP_METRICS_` forms, as well as
+`OTEL_METRIC_EXPORT_INTERVAL` and `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`.
+`OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` neither
+turn the push on nor redirect it.
+
+Pushed metrics carry the resource attribute
+`service.name=attribution-blueprint`, which `OTEL_SERVICE_NAME` replaces, and
+the attributes in `OTEL_RESOURCE_ATTRIBUTES`. Blueprint adds no attribute that
+changes per process or run, such as the SDK's random `service.instance.id`, so
+a receiver that sums deltas adds every run with the same attributes to the same
+series. Installations that push to the same receiver must each set a different
+`service.namespace` (or `OTEL_SERVICE_NAME`), such as
+`OTEL_RESOURCE_ATTRIBUTES=service.namespace=site-a`, or their values are summed
+together. Prometheus forms its `job` label from these two attributes; another
+attribute keeps installations apart there only if the receiver promotes it to a
+label. Never put a per-run value, such as a job ID, in these settings: it
+would start new series for every run. The supported setup assumes that runs
+with the same resource attributes do not overlap in time. Overlapping runs can
+deliver points out of order, and a receiver that converts deltas may drop them:
+the OpenTelemetry Collector's
+[`deltatocumulative` processor](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor/deltatocumulativeprocessor)
+drops a point that is not newer than the last one it added to the series, or
+that starts before the series started.
+
+Counters and histograms are pushed as deltas, because each run is a new process
+whose cumulative values would restart at zero. A receiver that stores them in
+Prometheus must convert deltas to cumulative values, for example with the
+`deltatocumulative` processor. For a receiver that accepts only cumulative
+values, set `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative`; each
+run's counters then start at zero, so the results are right only when runs with
+the same attributes that push to the same receiver do not overlap.
+
+The push can run beside the scrape endpoint. Use either this push or the
+`opentelemetry-instrument` setup below, not both: only the first meter provider
+set in a process receives measurements.
+
 ### Other OpenTelemetry Exporters
 
 Install `opentelemetry-distro` and an exporter, such as
 `opentelemetry-exporter-otlp`. Run the Blueprint command with
 `opentelemetry-instrument`. Do not combine this setup with the built-in scrape
-endpoint. Leave `ATTRIBUTION_METRICS_ADDR` unset.
+endpoint or the push. Leave `ATTRIBUTION_METRICS_ADDR` and
+`ATTRIBUTION_METRICS_OTLP_ENDPOINT` unset.
 
 ```bash
 uv pip install opentelemetry-distro opentelemetry-exporter-otlp
@@ -1450,6 +1536,8 @@ Unknown `NVAB_`-prefixed variables are logged as warnings and ignored, so unrela
 The stderr log level is controlled by the `ATTRIBUTION_LOG_LEVEL` environment variable (default `INFO`). This is a plain environment variable, not an `NVAB_` config key.
 
 `ATTRIBUTION_METRICS_ADDR` enables the Blueprint CLI scrape endpoint at `host:port`; unset or empty keeps it off.
+
+`ATTRIBUTION_METRICS_OTLP_ENDPOINT` turns on the Blueprint CLI's OTLP metrics push to that URL; unset or empty keeps it off. Like `ATTRIBUTION_METRICS_ADDR`, it is a plain environment variable, not an `NVAB_` config key.
 
 ## Config Checks
 
