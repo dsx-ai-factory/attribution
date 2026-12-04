@@ -601,13 +601,13 @@ class TestJobInfoAddressNodes:
         builder = _builder(timezone, node_to_ranks={"node-1": [0], "node-2": [1]})
         return builder.address_nodes(address_nodes).job_end_time(_end_time(timezone)).build()
 
-    def test_defaults_to_empty(self, simple_job_factory):
-        assert dict(simple_job_factory().address_nodes) == {}
+    def test_defaults_to_none(self, simple_job_factory):
+        assert simple_job_factory().address_nodes is None
 
-    def test_keys_are_canonical_and_nodes_lowercase(self, timezone):
-        job_info = self._job(timezone, {"2001:DB8::0:1": "Node-2", "192.0.2.1": " NODE-1 "})
+    def test_node_names_are_lowercase(self, timezone):
+        job_info = self._job(timezone, {"2001:db8::1": "Node-2", "192.0.2.1": " NODE-1 "})
 
-        assert dict(job_info.address_nodes) == {"2001:db8::1": "node-2", "192.0.2.1": "node-1"}
+        assert job_info.address_nodes == {"2001:db8::1": "node-2", "192.0.2.1": "node-1"}
 
     @pytest.mark.parametrize(
         ("address", "node"),
@@ -639,11 +639,6 @@ class TestJobInfoAddressNodes:
             assert job_info.get_hostname("192.0.2.2") == "node-2"
         assert job_info.get_hostname("192.0.2.3") == "192.0.2.3"
         assert job_info.get_hostname("node-1.example.internal") == "node-1"
-
-    def test_lookup_matches_a_non_canonical_spelling(self, timezone):
-        job_info = self._job(timezone, {"2001:db8::1": "node-2"})
-
-        assert job_info.get_hostname("2001:DB8:0::1") == "node-2"
 
     def test_ray_prefix_names_the_mapped_node(self, timezone):
         job_info = self._job(timezone, {"192.0.2.2": "node-2"})
