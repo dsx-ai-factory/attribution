@@ -50,6 +50,9 @@ def graphql(token: str, query: str, **variables: str) -> None:
 def reconcile(token: str, repo: str, number: int, head: str, *, unchanged: bool) -> None:
     """Approve and auto-merge `head` when `unchanged`, else withdraw the bot's own approval and auto-merge."""
     pr = github(token, f"/repos/{repo}/pulls/{number}")
+    # A run queued behind the merge finds the pull request closed, where GitHub refuses to disable auto-merge.
+    if pr["state"] != "open":
+        return
     approvals = [
         review
         for review in github_pages(token, f"/repos/{repo}/pulls/{number}/reviews")
@@ -57,7 +60,7 @@ def reconcile(token: str, repo: str, number: int, head: str, *, unchanged: bool)
         if review["user"] is not None and review["user"]["login"] == BOT_LOGIN and review["state"] == "APPROVED"
     ]
     # A newer push queues another run, which decides on its own head.
-    if unchanged and pr["state"] == "open" and not pr["draft"] and pr["head"]["sha"] == head:
+    if unchanged and not pr["draft"] and pr["head"]["sha"] == head:
         # Before the approval: GitHub refuses auto-merge on a pull request that is already mergeable.
         if pr["auto_merge"] is None:
             graphql(token, ENABLE_AUTO_MERGE, id=pr["node_id"], head=head)

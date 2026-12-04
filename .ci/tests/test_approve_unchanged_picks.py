@@ -82,6 +82,15 @@ def test_withdrawal_keeps_auto_merge_someone_else_enabled(fake: FakeGitHub) -> N
     assert fake.writes == []
 
 
+@pytest.mark.parametrize("unchanged", [True, False])
+def test_closed_pull_request_is_left_alone(fake: FakeGitHub, unchanged: bool) -> None:
+    fake.pr["state"] = "closed"
+    fake.reviews = [review(1, BOT)]
+    fake.pr["auto_merge"] = {"enabled_by": {"login": BOT}}
+    aup.reconcile("t", "o/r", 7, HEAD, unchanged=unchanged)
+    assert fake.writes == []
+
+
 def test_unchanged_head_is_approved_and_auto_merged(fake: FakeGitHub) -> None:
     fake.reviews = [review(2, "maintainer")]
     aup.reconcile("t", "o/r", 7, HEAD, unchanged=True)
