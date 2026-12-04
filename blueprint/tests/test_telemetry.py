@@ -861,9 +861,9 @@ def test_victorialogs_query_records_entries_pages_and_truncation(reader, mocker,
     "offsets, expected",
     [
         ([(20, 10), (9, 8)], {"queries": 1, "entries": 4, "pages": 2, "page_limit": 1}),
-        ([(1, 0)], {"queries": 1, "entries": 2, "pages": 1, "window_start": 1}),
+        ([(1, 0), (0, 0)], {"queries": 1, "entries": 4, "pages": 2, "timestamp_tie": 1}),
     ],
-    ids=["page-limit", "window-start"],
+    ids=["page-limit", "tie-at-window-start"],
 )
 def test_loki_query_records_truncation(reader, mocker, monkeypatch, offsets, expected):
     """Count a Loki query whose full pages may have left entries unread.

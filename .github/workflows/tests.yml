@@ -84,6 +84,9 @@ jobs:
         run: uv python install "$UV_PYTHON"
       - name: Run ${{ matrix.suite }} with coverage
         run: bash .ci/run-tests.sh "${{ matrix.suite }}"
+      - name: Validate reference monitoring configuration
+        if: matrix.suite == 'blueprint'
+        run: bash blueprint/deploy/monitoring/validate.sh
 
   symptom-docs:
     name: Documentation coverage

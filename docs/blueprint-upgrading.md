@@ -56,11 +56,12 @@ are ignored. When no valid entries remain, partial collection carries no observa
 ## Loki and PromQL partial collection reporting
 
 This change affects callers upgrading from versions where a Loki or PromQL
-query skipped for a missing template argument, a PromQL error status, and a Loki
-query that stopped at its page limit or window start left the collection
-looking complete; where a failed request in one query failed the whole
-collection and dropped what the other queries returned; and where Loki paging
-skipped the remaining entries at the oldest timestamp of a full page.
+query skipped for a missing template argument, a PromQL error status in an HTTP
+2xx response, and a Loki query that stopped at its page limit or window start
+left the collection looking complete; where a failed request in one query
+failed the whole collection and dropped what the other queries returned; and
+where Loki paging skipped the remaining entries at the oldest timestamp of a
+full page.
 
 ### Direct connector callers
 
@@ -68,42 +69,53 @@ skipped the remaining entries at the oldest timestamp of a full page.
 `PartialCollectionError` when one configured query fails while another
 returns, or when a template argument is missing, and keep the observations of
 the queries that returned. Only request failures count: a transport, HTTP or
-JSON error (`RequestException`), and for PromQL a response without usable
-success (`PromQLStatusError`): a status other than `success`, a body that is
-not a JSON object, or a success without a result list. Any other exception
-propagates.
+JSON error (`RequestException`), which for Loki includes a response without a
+result list (`InvalidJSONError`), and for PromQL an HTTP 2xx response without
+usable success (`PromQLStatusError`): a status other than `success`, a body
+that is not a JSON object, or a success without a result list. Prometheus
+sends its `error` status with an HTTP 4xx or 5xx code, so such a response is an
+HTTP error (`RequestException`). Any other exception propagates.
 
 `LokiConnector.collect()` also raises `PartialCollectionError`, with the
 reason in its message, when a query may have left entries unread:
 
 - it reached the page limit;
-- a full page reached the start of its window, even below the page limit,
-  because entries with the oldest timestamp can be cut there;
 - a full page shared one timestamp, so more entries at that timestamp may
   exist;
 - a request after the first page failed. The pages already read are kept.
 
-Loki's `end` is exclusive, so Loki paging now works as VictoriaLogs paging
-does. The first request ends at the window end plus 1 ns, so an entry at
-exactly the window end is read. Each next page ends at the oldest timestamp
-read plus 1 ns, so entries that share that timestamp are read again instead of
-skipped, and the repeated ones are merged. When a full page holds only entries
-at the newest timestamp it could return, the next page ends at that timestamp
-and the query reports a tie. Handle the error as the VictoriaLogs section above shows.
+Loki's `end` is exclusive. The first request ends at the window end plus 1 ns,
+so an entry at exactly the window end is read. Each next page ends at the
+oldest timestamp read plus 1 ns, so entries that share that timestamp,
+including entries at the window start, are read again instead of skipped, and
+the repeated ones are merged. When a full page holds only entries at the newest
+timestamp it could return, the query reports a tie, and the next page ends at
+that timestamp; at the window start, the query stops. Handle the error as the
+VictoriaLogs section above shows.
 
 If every attempted query fails, the first error propagates. For a transport,
-HTTP or JSON error that is as before. A PromQL error status or a success
-without a result list used to be logged and give no series; it now raises
+HTTP or JSON error that is as before. A Loki response without a result list
+used to give no entries or raise `AttributeError` or `TypeError`; it now fails
+its request as a JSON error does. A PromQL error status or a success without a
+result list used to give no series; a body, or a `data` field of a success,
+that was not a JSON object could instead raise `AttributeError`. It now raises
 `PromQLStatusError` when every query fails that way.
+`PromQLStatusError` derives from `BlueprintComponentError`, so
+`except BlueprintComponentError` catches it and `except RuntimeError` does not.
 
 `PrometheusClient.query_range()` gains `raise_on_status`. It defaults to
 `False`, which keeps the previous behavior of logging an API error status and
-returning no series.
+returning no series. With `False`, and in `query()`, a body, or a `data` field
+of a success, that is not a JSON object is now also logged and gives no series
+instead of possibly raising `AttributeError`.
 
 ### Report consumers
 
 The Blueprint orchestrator records these collections as `partial` in
-`connector_reports`.
+`connector_reports`. Loki no longer counts a `window_start` truncation in the
+`attribution.connector.query.truncations` metric; VictoriaLogs still does.
+Loki now also counts `timestamp_tie`, which includes a full page that holds
+only entries at the window start, and `request_error`.
 
 ## Kueue and KAI incomplete discovery
 

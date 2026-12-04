@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+set -euo pipefail
+monitoring_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export MONITORING_SERVICE_TARGET=127.0.0.1:8000
+export COMPOSE_PROFILES=""
+compose=(docker compose -f "${monitoring_dir}/compose.yaml")
+"${compose[@]}" config --quiet
+"${compose[@]}" --profile demo config --quiet
+# Read the image pins from Compose; do not maintain another version list.
+collector_image="$("${compose[@]}" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["collector"]["image"])')"
+prometheus_image="$("${compose[@]}" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["prometheus"]["image"])')"
+docker run --rm --network none -e MONITORING_SERVICE_TARGET \
+    -v "${monitoring_dir}/collector.yaml:/config.yaml:ro" \
+    "${collector_image}" validate --config=/config.yaml
+docker run --rm --network none --entrypoint promtool \
+    -v "${monitoring_dir}/prometheus.yaml:/prometheus.yaml:ro" \
+    "${prometheus_image}" check config /prometheus.yaml
+docker run --rm --network none --entrypoint promtool \
+    -v "${monitoring_dir}/scrape-service.yaml:/prometheus.yaml:ro" \
+    "${prometheus_image}" check config /prometheus.yaml
