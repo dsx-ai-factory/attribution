@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from loguru import logger
 
 from attribution_blueprint import cli
 from attribution_blueprint.connectors.attribution import AttributionConnector
@@ -26,11 +25,11 @@ def patched_pipeline(mocker, tmp_path, monkeypatch):
 
 @pytest.fixture
 def clean_env(monkeypatch):
-    """Strip any NVAB_* env vars that might leak between tests."""
+    """Strip NVAB_* env vars and ATTRIBUTION_LOG_LEVEL, which sets the level of the CLI stderr sink."""
     import os
 
     for key in list(os.environ):
-        if key.startswith("NVAB_"):
+        if key.startswith("NVAB_") or key == "ATTRIBUTION_LOG_LEVEL":
             monkeypatch.delenv(key, raising=False)
 
 
@@ -71,10 +70,8 @@ def test_ids_parses_to_list(patched_pipeline, clean_env):
     assert kwargs["nodelist"] is None
 
 
-def test_run_summary_reports_context():
-    messages = []
-    sink_id = logger.add(lambda msg: messages.append(str(msg)), level="INFO", format="{message}")
-    try:
+def test_run_summary_reports_context(captured_logs):
+    with captured_logs("INFO") as messages:
         cli._write_run_summary(
             {"attempted": 1, "succeeded": 1},
             [
@@ -90,8 +87,6 @@ def test_run_summary_reports_context():
                 }
             ],
         )
-    finally:
-        logger.remove(sink_id)
 
     assert any("Attribution complete: 1/1 execution contexts succeeded." in msg for msg in messages)
     assert any(

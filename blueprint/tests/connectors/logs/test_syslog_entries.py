@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import pytest
-from loguru import logger
 
 from attribution_blueprint.connectors.logs.syslog import syslog_entries_from_text
 
@@ -106,18 +105,14 @@ def test_yearless_line_after_end_time_keeps_its_year_with_a_later_window_end():
     )
 
 
-def test_lines_without_a_parseable_timestamp_are_dropped_with_one_warning():
-    warnings: list[str] = []
-    sink_id = logger.add(lambda msg: warnings.append(str(msg)), level="WARNING")
-    try:
+def test_lines_without_a_parseable_timestamp_are_dropped_with_one_warning(captured_logs):
+    with captured_logs("WARNING") as warnings:
         entries = _entries(
             "[12345.678901] NVRM: Xid 43\n"
             "node-a nvrm\n"
             "2026-01-05 node-a kernel: date with no time\n"
             "2026-01-05T11:59:03Z node-a kernel: ok\n"
         )
-    finally:
-        logger.remove(sink_id)
 
     assert [entry["body"] for entry in entries] == ["2026-01-05T11:59:03Z node-a kernel: ok"]
     assert len(warnings) == 1
