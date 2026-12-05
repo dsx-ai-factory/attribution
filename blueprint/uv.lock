@@ -906,6 +906,7 @@ dependencies = [
     { name = "loguru" },
     { name = "nvidia-attribution-client" },
     { name = "opentelemetry-api" },
+    { name = "pydantic" },
     { name = "pyyaml" },
     { name = "requests" },
 ]
@@ -961,6 +962,7 @@ requires-dist = [
     { name = "opentelemetry-exporter-prometheus", marker = "extra == 'metrics'", specifier = ">=0.51b0" },
     { name = "opentelemetry-sdk", marker = "extra == 'dev'", specifier = ">=1.30,<2" },
     { name = "opentelemetry-sdk", marker = "extra == 'metrics'", specifier = ">=1.30,<2" },
+    { name = "pydantic", specifier = ">=2" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=6.0.0" },
     { name = "pytest-mock", marker = "extra == 'dev'", specifier = ">=3.12" },
