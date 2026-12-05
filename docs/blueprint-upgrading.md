@@ -199,3 +199,19 @@ error class, status and reason phrase, for example
 instead of including the response headers and body. Other errors, such as
 transport errors, keep their text. For what each field means, refer to
 [Missing signals and data gaps](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/ATTRIBUTION_GUIDE.md#missing-signals-and-data-gaps).
+
+## SQLite output failed writes
+
+The SQLite output now rolls back a write that fails, then raises the error as
+before. Before this change, a failed write could stay open in the output's
+database transaction, and the next write to the same output then committed it
+together with its own rows. A reader of the database could then find changes
+from a write that had failed: the failed write's `execution_context` row,
+inserted or updated, and also its `attribution_run` row when a failed commit
+left the transaction open. Now the next write stores only its own rows. While a
+failed write stayed open, it also held the database write lock until the
+output's next successful write or close, so another writer to the same file,
+such as another Blueprint process, could fail with `database is locked`. Now
+the write releases the lock when it fails. The orchestrator still logs the failed write
+and goes on to the next output, in the same order, and does not retry the
+write.
