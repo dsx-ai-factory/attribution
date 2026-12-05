@@ -44,15 +44,19 @@ Other custom names require a matching `raise` statement in the traceback, so
 capitalized metrics such as `Loss: 0.5` do not complete a pending traceback.
 Each frame event carries its own summary, or an explicit absence of one, so
 interleaved labelled and unlabelled workers cannot share exception evidence.
-The latest compatible frame is selected by timestamp when all candidates are
-timestamped, otherwise by ingestion order. Keyword provenance is also respected.
+Each active accumulator retains the last frame in input order for each producer.
+Among these emitted frame events, the latest compatible frame is selected by
+timestamp when all candidates are timestamped, otherwise by ingestion order.
+Keyword provenance is also respected.
 If that traceback is incomplete, the existing keyword-based source is retained
 rather than an older exception summary.
-Escaped custom summaries that require `raise` verification, and displayed
-`raise` lines, reach only the active traceback accumulator. They remain filtered
-from general extraction and keyword matching; other callable and keyword
-exclusions still apply. Lines delivered to that accumulator count as accepted
-input; candidates without an active accumulator remain dropped.
+When pre-filtering is enabled, escaped custom summaries that require `raise`
+verification and escaped displayed `raise` lines reach only the active traceback
+accumulator. They remain filtered from general extraction and keyword matching;
+other callable and keyword exclusions still apply. Unescaped lines follow normal
+extraction, and `pre_filtered=True` bypasses this filter. Lines delivered to the
+accumulator count as accepted input; candidates without an active accumulator
+remain dropped.
 When an observation grows, sources with accumulator rules are re-extracted
 from their complete input so tracebacks can span a cache boundary without
 losing their original line numbers. This also replays small appends without
