@@ -39,10 +39,14 @@ tracebacks can also supply evidence when no producer identity is available.
 The source carries the exception type
 and message, original line number, and available timestamp. The symptom remains
 `Python Exception`, and more specific failure rules retain their priority.
-The rules recognize capitalized exception names and qualified custom names,
-excluding ordinary log levels and prompt labels. When keyword evidence carries
-node, replica, worker, or position information, the selected summary must match
-it. An incomplete traceback keeps the existing keyword-based source.
+The rules recognize conventional exception suffixes and qualified custom names.
+Other custom names require a matching `raise` statement in the traceback, so
+capitalized metrics such as `Loss: 0.5` do not complete a pending traceback.
+Frame events preserve producer and position information even when raw keywords
+are aggregated at job level. The selected summary must match the latest
+compatible frame and any provenance on the keyword evidence. If that traceback
+is incomplete, the existing keyword-based source is retained rather than an
+older exception summary.
 When an observation grows, sources with accumulator rules are re-extracted
 from their complete input so tracebacks can span a cache boundary without
 losing their original line numbers. This also replays small appends without

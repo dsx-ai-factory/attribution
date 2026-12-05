@@ -10,6 +10,7 @@ from attribution_lib.sources import Source
 
 
 PYTHON_EXCEPTION_EVENT = "Application.python.exception"
+PYTHON_TRACEBACK_FRAME_EVENT = "Application.python.traceback"
 
 # Consume only the separator space after a label: indentation belongs to the
 # traceback body and distinguishes displayed source code from the summary.
@@ -19,14 +20,19 @@ _PREFIX = (
     r"(?:\[rank[ \t]*:?[ \t]*(?P<rank>\d+)\]:[ \t]?)?"
 )
 TRACEBACK_FRAME = re.compile(_PREFIX + r'[ \t]*File "[^"]+", line \d+(?:, in .*)?\s*$')
-# Use conventional capitalized exception names, including custom classes, or
-# qualified names. Logging levels and prompt labels are not exception types.
-_NON_EXCEPTION_LABELS = r"(?i:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|CRITICAL|FATAL|NOTICE|PROMPT|INPUT|OUTPUT)"
+# Capitalization alone also admits metrics such as "Loss: 0.5". Accept qualified
+# names and conventional exception suffixes; other custom names need a matching
+# raise statement from the pending traceback.
+_IDENTIFIER = r"[^\W\d]\w*"
 EXCEPTION_SUMMARY = re.compile(
     _PREFIX
-    + rf"(?!{_NON_EXCEPTION_LABELS}(?=:|[ \t]*$))"
-    + r"(?:(?:[^\W\d]\w*\.)+[^\W\d]\w*|[A-Z]\w*)(?::[^\r\n]*)?[ \t]*$"
+    + rf"(?:(?:{_IDENTIFIER}\.)+{_IDENTIFIER}|(?:[A-Z]\w*)?(?:Error|Exception|Warning|Exit|Interrupt)"
+    + r"|StopIteration|StopAsyncIteration|ExceptionGroup|BaseExceptionGroup)(?::[^\r\n]*)?[ \t]*$"
 )
+TRACEBACK_RAISE = re.compile(
+    _PREFIX + rf"[ \t]+raise[ \t]+(?P<exception_type>{_IDENTIFIER}(?:\.{_IDENTIFIER})*)(?=[( \t]|$)"
+)
+CUSTOM_EXCEPTION_SUMMARY = re.compile(_PREFIX + rf"(?P<exception_type>{_IDENTIFIER})(?::[^\r\n]*)?[ \t]*$")
 _PRODUCER_PREFIX = re.compile(_PREFIX)
 
 

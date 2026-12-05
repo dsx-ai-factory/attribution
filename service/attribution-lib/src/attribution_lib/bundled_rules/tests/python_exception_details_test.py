@@ -83,7 +83,7 @@ def test_generic_exception_reports_summary_and_original_line(attribute_logs, pre
         [
             prefix + "Traceback (most recent call last):",
             prefix + '  File "/app/train.py", line 20, in train',
-            prefix + "    raise ValueError('invalid batch shape')",
+            prefix + "    raise " + error.split(":", 1)[0] + "('invalid batch shape')",
             prefix + error,
             prefix + "worker exiting after exception",
         ],
@@ -335,7 +335,17 @@ def test_cached_chained_traceback_replaces_earlier_summary(batch_logs):
 
 
 @pytest.mark.parametrize(
-    "noise", ["WARNING:root:retrying", "INFO: still running", "srun: error: task exited", "progress", "prompt: example"]
+    "noise",
+    [
+        "WARNING:root:retrying",
+        "INFO: still running",
+        "srun: error: task exited",
+        "progress",
+        "prompt: example",
+        "Loss: 0.5",
+        "Epoch: 12",
+        "Finished",
+    ],
 )
 @pytest.mark.parametrize("complete", [False, True])
 def test_log_messages_do_not_complete_a_traceback(attribute_logs, noise, complete):
@@ -353,6 +363,54 @@ def test_pods_on_same_node_do_not_share_pending_tracebacks(attribute_logs):
         declared_replicas=["trainer-a", "trainer-b", "trainer-a"],
     )
     assert result.outcome_attr.one_source().datum == "RuntimeError: training aborted"
+
+
+@pytest.mark.parametrize("error", ["Warning: training interrupted", "StopIteration", "BaseExceptionGroup: failures"])
+def test_builtin_exception_names_without_error_suffix(attribute_logs, error):
+    result, _ = attribute_logs(['0:   File "/app/train.py", line 20, in train', "0: " + error])
+    assert result.outcome_attr.one_source().datum == "0: " + error
+
+
+@pytest.mark.parametrize("other_producer", ["same", "rank", "node", "replica"])
+@pytest.mark.parametrize("complete", [False, True])
+def test_ingestion_selects_summary_for_latest_traceback(attribute_logs, other_producer, complete):
+    prefix = "1: " if other_producer == "rank" else "0: "
+    lines = [
+        '0:   File "/app/train.py", line 10, in previous',
+        "0: ValueError: handled input",
+        prefix + '  File "/app/train.py", line 20, in train',
+    ]
+    if complete:
+        lines.append(prefix + "RuntimeError: training aborted")
+    result, _ = attribute_logs(
+        lines,
+        declared_nodes=["node01", "node01"] + ["node02" if other_producer == "node" else "node01"] * (len(lines) - 2),
+        declared_replicas=["trainer-a", "trainer-a"]
+        + ["trainer-b" if other_producer == "replica" else "trainer-a"] * (len(lines) - 2),
+    )
+    assert result.outcome_attr.one_source().datum == (prefix + "RuntimeError: training aborted" if complete else "")
+
+
+def test_ingestion_uses_latest_frame_with_interleaved_completions(attribute_logs):
+    result, _ = attribute_logs(
+        [
+            '0:   File "/app/train.py", line 10, in previous',
+            '1:   File "/app/train.py", line 20, in train',
+            "1: RuntimeError: training aborted",
+            "0: ValueError: previous input",
+        ]
+    )
+    assert result.outcome_attr.one_source().datum == "1: RuntimeError: training aborted"
+
+
+def test_later_observation_with_incomplete_traceback_keeps_fallback(batch_logs):
+    first = ['0:   File "/app/train.py", line 10, in previous', "0: ValueError: handled input"]
+    last = ['0:   File "/app/train.py", line 20, in train']
+    backend = MemoryCheckpointBackend()
+    batch_logs(first, backend)
+    cached, _ = batch_logs(first, backend, additional_logs=[last])
+    cold, _ = batch_logs(first, MemoryCheckpointBackend(), additional_logs=[last])
+    assert cached.datum == cold.datum == ""
 
 
 @pytest.mark.parametrize("changed_observation", ["first", "last"])

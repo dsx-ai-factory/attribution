@@ -314,9 +314,9 @@ class Attributor:
                 # Source-level checkpoints cannot slice individual siblings.
                 # Hash all their fingerprints as one item: any sibling change
                 # invalidates the group and forces a complete extraction.
-                fingerprint = compute_data_fingerprint([
-                    {"observations": [item.to_dict() if item is not None else None for item in fingerprints]}
-                ])
+                fingerprint = compute_data_fingerprint(
+                    [{"observations": [item.to_dict() if item is not None else None for item in fingerprints]}]
+                )
             if fingerprint is not None:
                 current_fingerprints[source_name] = fingerprint
 
