@@ -273,10 +273,15 @@ def batch_logs(event_manager):
     )
     managers = set()
 
-    def _attribute(lines, backend, *, additional_logs=()):
+    def _attribute(lines, backend, *, additional_logs=(), observation_times=()):
         attributor = Attributor.new(event_manager.create_stream(str(job.id)), job)
-        observations = [Observation(context, line_entries(lines))]
-        observations.extend(Observation(context, line_entries(other)) for other in additional_logs)
+        observations = []
+        for index, log in enumerate([lines, *additional_logs]):
+            entries = line_entries(log)
+            if observation_times:
+                for entry in entries:
+                    entry["ts"] = observation_times[index]
+            observations.append(Observation(context, entries))
         attributor.ingest_batch(observations, backend)
         managers.add(attributor.event_stream.mgr)
         result = attributor.attribute(backend)
@@ -411,6 +416,73 @@ def test_later_observation_with_incomplete_traceback_keeps_fallback(batch_logs):
     cached, _ = batch_logs(first, backend, additional_logs=[last])
     cold, _ = batch_logs(first, MemoryCheckpointBackend(), additional_logs=[last])
     assert cached.datum == cold.datum == ""
+
+
+@pytest.mark.parametrize("unlabelled_first", [False, True])
+def test_unlabelled_and_ranked_frames_do_not_share_summaries(attribute_logs, unlabelled_first):
+    prefix, other_prefix = ("", "0: ") if unlabelled_first else ("0: ", "")
+    result, _ = attribute_logs(
+        [
+            prefix + '  File "/app/train.py", line 10, in previous',
+            other_prefix + '  File "/app/train.py", line 20, in train',
+            prefix + "ValueError: previous input",
+        ]
+    )
+    assert result.outcome_attr.one_source().datum == ""
+
+
+@pytest.mark.parametrize("escape_raise", [False, True])
+@pytest.mark.parametrize("escape_summary", [False, True])
+def test_custom_exception_retains_escaped_raise_and_summary(attribute_logs, escape_raise, escape_summary):
+    message = r"expected a literal \n separator"
+    raised = message if escape_raise else "invalid input"
+    summary = "TrainingAbort: " + (message if escape_summary else "invalid input")
+    result, _ = attribute_logs(
+        [
+            '0:   File "/app/train.py", line 20, in train',
+            "0:     raise TrainingAbort(" + repr(raised) + ")",
+            "0: " + summary,
+        ]
+    )
+    assert result.outcome_attr.one_source().datum == "0: " + summary
+
+
+def test_escaped_custom_candidate_does_not_trigger_unrelated_rules(attribute_logs):
+    result, _ = attribute_logs(
+        ['0:   File "/app/train.py", line 20, in train', r"0: Prompt: No such file or directory\nexample"]
+    )
+    assert result.outcome_attr.value().root_cause_symptom == "Python Exception"
+    assert result.outcome_attr.one_source().datum == ""
+
+
+def test_escaped_custom_summary_without_frame_cannot_start_extraction(attribute_logs):
+    result, _ = attribute_logs([r"0: TrainingAbort: No such file or directory\nexample"])
+    assert "Python Exception" not in result.symptoms
+    assert "No such file or directory" not in result.symptoms
+
+
+def test_escaped_custom_summary_still_respects_keyword_exclusions(attribute_logs):
+    result, _ = attribute_logs(
+        [
+            '0:   File "/app/train.py", line 20, in train',
+            "0:     raise TrainingAbort('invalid input')",
+            r"0: TrainingAbort: NCCL INFO example\ntext",
+        ]
+    )
+    assert result.outcome_attr.one_source().datum == ""
+
+
+@pytest.mark.parametrize("newer_first", [False, True])
+def test_timestamped_observations_choose_latest_traceback_in_either_order(batch_logs, newer_first):
+    old = ['0:   File "/app/train.py", line 10, in previous']
+    new = ['0:   File "/app/train.py", line 20, in train', "0: RuntimeError: training aborted"]
+    times = [1_704_103_260_000_000_000, 1_704_103_320_000_000_000]
+    logs = [old, new]
+    if newer_first:
+        logs.reverse()
+        times.reverse()
+    source, _ = batch_logs(logs[0], MemoryCheckpointBackend(), additional_logs=[logs[1]], observation_times=times)
+    assert source.datum == "0: RuntimeError: training aborted"
 
 
 @pytest.mark.parametrize("changed_observation", ["first", "last"])

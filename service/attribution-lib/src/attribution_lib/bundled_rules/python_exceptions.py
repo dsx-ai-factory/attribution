@@ -18,6 +18,7 @@ from attribution_lib.observation.inbound import Source as ObservationSource
 from attribution_lib.observation.processing import EntryBase
 from attribution_lib.resources import AllJobResources, Node, Replica, ResourceSet
 from attribution_lib.rules import (
+    AccumulatorOnly,
     EventTriple,
     ExtractorAccumulator,
     PreFilterSpec,
@@ -27,12 +28,16 @@ from attribution_lib.rules import (
 from attribution_lib.sources import Source
 
 
-def _exclude_escaped_output(entry: EntryBase, job_info: JobInfo) -> bool:
+def _exclude_escaped_output(entry: EntryBase, job_info: JobInfo) -> bool | AccumulatorOnly:
     """Keep traceback-shaped lines when excluding escaped log output."""
     body = entry.body()
     if "\\n" not in body and "\\'" not in body:
         return False
-    return TRACEBACK_FRAME.match(body) is None and EXCEPTION_SUMMARY.match(body) is None
+    if TRACEBACK_FRAME.match(body) is not None or EXCEPTION_SUMMARY.match(body) is not None:
+        return False
+    if TRACEBACK_RAISE.match(body) is not None or CUSTOM_EXCEPTION_SUMMARY.match(body) is not None:
+        return AccumulatorOnly(frozenset({"PythonExceptionSummary"}))
+    return True
 
 
 register_pre_filter(ObservationSource.APPLOG, PreFilterSpec(callables=[_exclude_escaped_output]))
@@ -110,13 +115,20 @@ class PythonExceptionSummary(ExtractorAccumulator):
 
     def finalize(self) -> list[EventTriple]:
         """Emit summary evidence without introducing a bad-node symptom."""
-        # Emit frames before summaries so event IDs also separate observations
-        # that share a context and restart their line numbering.
+        summaries = {
+            producer: source.derived(rule="PythonExceptionSummary") for producer, source in self._summaries.items()
+        }
+        # Carry the exact association through storage, including a null summary
+        # for an incomplete frame. Missing producer labels are not wildcards.
         frames = [
-            EventTriple(PYTHON_TRACEBACK_FRAME_EVENT, {}, source.derived(rule="PythonExceptionSummary"))
-            for source in sorted(self._frames.values(), key=lambda source: source.line_num or 0)
+            EventTriple(
+                PYTHON_TRACEBACK_FRAME_EVENT,
+                {"summary": summaries.get(producer)},
+                source.derived(rule="PythonExceptionSummary"),
+            )
+            for producer, source in sorted(self._frames.items(), key=lambda item: item[1].line_num or 0)
         ]
         return frames + [
-            EventTriple(PYTHON_EXCEPTION_EVENT, {}, source.derived(rule="PythonExceptionSummary"))
-            for source in sorted(self._summaries.values(), key=lambda source: source.line_num or 0)
+            EventTriple(PYTHON_EXCEPTION_EVENT, {}, source)
+            for source in sorted(summaries.values(), key=lambda source: source.line_num or 0)
         ]

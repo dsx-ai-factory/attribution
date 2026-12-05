@@ -42,11 +42,15 @@ and message, original line number, and available timestamp. The symptom remains
 The rules recognize conventional exception suffixes and qualified custom names.
 Other custom names require a matching `raise` statement in the traceback, so
 capitalized metrics such as `Loss: 0.5` do not complete a pending traceback.
-Frame events preserve producer and position information even when raw keywords
-are aggregated at job level. The selected summary must match the latest
-compatible frame and any provenance on the keyword evidence. If that traceback
-is incomplete, the existing keyword-based source is retained rather than an
-older exception summary.
+Each frame event carries its own summary, or an explicit absence of one, so
+interleaved labelled and unlabelled workers cannot share exception evidence.
+The latest compatible frame is selected by timestamp when all candidates are
+timestamped, otherwise by ingestion order. Keyword provenance is also respected.
+If that traceback is incomplete, the existing keyword-based source is retained
+rather than an older exception summary.
+Escaped custom summaries and displayed `raise` lines reach only the active
+traceback accumulator. They remain filtered from general extraction and keyword
+matching; other callable and keyword exclusions still apply.
 When an observation grows, sources with accumulator rules are re-extracted
 from their complete input so tracebacks can span a cache boundary without
 losing their original line numbers. This also replays small appends without

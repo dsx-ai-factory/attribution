@@ -1296,21 +1296,27 @@ def python_exception_from_file(context: RefinerContext):
                 # retain the producer and position needed to select evidence for
                 # the latest traceback, including one that never completed.
                 frame_type = stream.mgr.types.get_id(PYTHON_TRACEBACK_FRAME_EVENT)
-                frame_id = 0
-                frame_source = None
-                for eid, _, _, candidate in query_events_with_source(stream, frame_type, order_by="e.id DESC"):
-                    if any(summary_matches_keyword(candidate, keyword_source) for keyword_source in sources):
-                        frame_id, frame_source = eid, candidate
-                        break
-                event_type = stream.mgr.types.get_id(PYTHON_EXCEPTION_EVENT)
-                for _, _, _, summary_source in query_events_with_source(
-                    stream, event_type, additional_where="AND e.id > ?", params=[frame_id], order_by="e.id DESC"
-                ):
-                    if frame_source is not None and not summary_matches_keyword(summary_source, frame_source):
-                        continue
-                    if any(summary_matches_keyword(summary_source, keyword_source) for keyword_source in sources):
-                        source = summary_source
-                        break
+                frames = [
+                    (eid, payload, candidate)
+                    for eid, _, payload, candidate in query_events_with_source(stream, frame_type, order_by="e.id DESC")
+                    if any(summary_matches_keyword(candidate, keyword_source) for keyword_source in sources)
+                ]
+                if frames:
+                    # Use chronology when all candidates have timestamps. If it
+                    # is unavailable, retain deterministic ingestion order.
+                    if all(frame.time is not None for _, _, frame in frames):
+                        frames.sort(key=lambda item: (item[2].time, item[0]), reverse=True)
+                    summary_data = frames[0][1].get("summary")
+                    if summary_data is not None:
+                        summary_source = Source.from_dict(summary_data)
+                        if any(summary_matches_keyword(summary_source, keyword_source) for keyword_source in sources):
+                            source = summary_source
+                else:
+                    event_type = stream.mgr.types.get_id(PYTHON_EXCEPTION_EVENT)
+                    for _, _, _, summary_source in query_events_with_source(stream, event_type, order_by="e.id DESC"):
+                        if any(summary_matches_keyword(summary_source, keyword_source) for keyword_source in sources):
+                            source = summary_source
+                            break
             symptoms.add(SourceSet.new_one("Python Exception", source))
 
 

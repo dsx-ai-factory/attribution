@@ -34,7 +34,7 @@ from attribution_lib.observation.inbound import (
     Source as ObservationSource,
 )
 from attribution_lib.observation.processing import BodyFallbacks, EntryProtocol, EntrySourceBase
-from attribution_lib.prefilters import MetricSpec, PreFilterCallable, PreFilterSpec
+from attribution_lib.prefilters import AccumulatorOnly, MetricSpec, PreFilterCallable, PreFilterSpec
 from attribution_lib.resources.node import Node as NodeResource
 from attribution_lib.resources.resource_set import ResourceSetClass
 from attribution_lib.rule_types.bases import (
@@ -480,15 +480,16 @@ def _apply_pre_filter(
     callables: Optional[list[PreFilterCallable]],
     *,
     keep_set: Optional[set[str]] = None,
-) -> tuple[bool, list[str]]:
+) -> tuple[bool, list[str], frozenset[str]]:
     """Apply pre-filter logic to a single entry.
 
-    Returns (skip, keywords) where skip=True means the entry should be
-    discarded, and keywords is a list of matched include terms or
-    callable-contributed keywords to add to raw_keywords.
+    Returns (skip, keywords, accumulator_rules). Skipped entries are discarded
+    unless named active accumulators may consume them. Keywords are matched
+    include terms or callable-contributed terms to add to raw_keywords.
     """
     body = entry.body()
     skip = False
+    accumulator_rules: frozenset[str] | None = None
     keywords: list[str] = []
 
     # 1. Callable pre-filters run first — they can collect keywords
@@ -496,7 +497,9 @@ def _apply_pre_filter(
     if callables:
         for fn in callables:
             result = fn(entry, job_info)
-            if isinstance(result, tuple):
+            if isinstance(result, AccumulatorOnly):
+                accumulator_rules = result.rules if accumulator_rules is None else accumulator_rules & result.rules
+            elif isinstance(result, tuple):
                 should_skip, kw = result
                 keywords.extend(kw)
                 if should_skip:
@@ -505,12 +508,15 @@ def _apply_pre_filter(
                 skip = True
 
     if skip:
-        return True, keywords
+        return True, keywords, frozenset()
 
     # 2. Keyword exclude. A keep term exempts the entry from every exclude term.
     if exclude_set and any(term in body for term in exclude_set):
         if not (keep_set and any(term in body for term in keep_set)):
-            return True, keywords
+            return True, keywords, frozenset()
+
+    if accumulator_rules is not None:
+        return True, keywords, accumulator_rules
 
     # 3. Keyword include — collect matched terms
     if include_set:
@@ -518,7 +524,7 @@ def _apply_pre_filter(
             if term in body:
                 keywords.append(term)
 
-    return False, keywords
+    return False, keywords, frozenset()
 
 
 def _node_drop_reason(error: UnknownResourceError) -> DropReason:
@@ -585,13 +591,15 @@ def process_observation_source(
     processor = rules_engine.observation_processor(source_type, job_info, event_stream)
 
     for entry in iter(observation_source):
+        skip = False
+        accumulator_rules = frozenset()
         # Pre-filter phase (when not pre_filtered)
         if pre_filter_spec is not None:
-            skip, entry_keywords = _apply_pre_filter(
+            skip, entry_keywords, accumulator_rules = _apply_pre_filter(
                 entry, job_info, exclude_set, include_set, pf_callables, keep_set=keep_set
             )
             raw_keywords.update(entry_keywords)
-            if skip:
+            if skip and not accumulator_rules:
                 dropped[DropReason.PRE_FILTERED] += 1
                 continue
 
@@ -633,8 +641,12 @@ def process_observation_source(
 
             att_src_base = entry.attribution_source_base(job_info)
 
-        processor.process_line(att_src_base)
-        accepted += 1
+        if skip:
+            processor.process_accumulator_line(att_src_base, accumulator_rules)
+            dropped[DropReason.PRE_FILTERED] += 1
+        else:
+            processor.process_line(att_src_base)
+            accepted += 1
 
     processor.finalize()
     if summary is not None:

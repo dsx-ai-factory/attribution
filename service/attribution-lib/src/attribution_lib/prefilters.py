@@ -19,7 +19,20 @@ if TYPE_CHECKING:
     from attribution_lib.observation.processing import EntryProtocol
 
 
-PreFilterCallable: TypeAlias = Callable[["EntryProtocol", "JobInfo"], Union[bool, tuple[bool, list[str]]]]
+@dataclass(frozen=True)
+class AccumulatorOnly:
+    """Exclude an entry from general extraction, but feed these active accumulators.
+
+    Other callable or keyword exclusions still take precedence. This cannot
+    start a new accumulator or contribute include-term keywords.
+    """
+
+    rules: frozenset[str]
+
+
+PreFilterCallable: TypeAlias = Callable[
+    ["EntryProtocol", "JobInfo"], Union[bool, tuple[bool, list[str]], AccumulatorOnly]
+]
 
 
 @dataclass
