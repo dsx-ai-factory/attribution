@@ -1305,7 +1305,7 @@ def python_exception_from_file(context: RefinerContext):
                     # Use chronology when all candidates have timestamps. If it
                     # is unavailable, retain deterministic ingestion order.
                     if all(frame.time is not None for _, _, frame in frames):
-                        frames.sort(key=lambda item: (item[2].time, item[0]), reverse=True)
+                        frames.sort(key=lambda item: (item[2].time.timestamp(), item[0]), reverse=True)
                     summary_data = frames[0][1].get("summary")
                     if summary_data is not None:
                         summary_source = Source.from_dict(summary_data)

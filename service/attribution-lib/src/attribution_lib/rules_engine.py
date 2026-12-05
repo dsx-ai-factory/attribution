@@ -599,7 +599,7 @@ def process_observation_source(
                 entry, job_info, exclude_set, include_set, pf_callables, keep_set=keep_set
             )
             raw_keywords.update(entry_keywords)
-            if skip and not accumulator_rules:
+            if skip and (not accumulator_rules or not processor.has_active_accumulators(accumulator_rules)):
                 dropped[DropReason.PRE_FILTERED] += 1
                 continue
 
@@ -643,10 +643,9 @@ def process_observation_source(
 
         if skip:
             processor.process_accumulator_line(att_src_base, accumulator_rules)
-            dropped[DropReason.PRE_FILTERED] += 1
         else:
             processor.process_line(att_src_base)
-            accepted += 1
+        accepted += 1
 
     processor.finalize()
     if summary is not None:

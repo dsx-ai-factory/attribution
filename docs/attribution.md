@@ -48,9 +48,11 @@ The latest compatible frame is selected by timestamp when all candidates are
 timestamped, otherwise by ingestion order. Keyword provenance is also respected.
 If that traceback is incomplete, the existing keyword-based source is retained
 rather than an older exception summary.
-Escaped custom summaries and displayed `raise` lines reach only the active
-traceback accumulator. They remain filtered from general extraction and keyword
-matching; other callable and keyword exclusions still apply.
+Escaped custom summaries that require `raise` verification, and displayed
+`raise` lines, reach only the active traceback accumulator. They remain filtered
+from general extraction and keyword matching; other callable and keyword
+exclusions still apply. Lines delivered to that accumulator count as accepted
+input; candidates without an active accumulator remain dropped.
 When an observation grows, sources with accumulator rules are re-extracted
 from their complete input so tracebacks can span a cache boundary without
 losing their original line numbers. This also replays small appends without

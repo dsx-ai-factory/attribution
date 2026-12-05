@@ -4,7 +4,9 @@
 """Retain exception summaries as evidence for the generic Python fallback."""
 
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -17,10 +19,13 @@ from attribution_lib.checkpoint_backends import MemoryCheckpointBackend
 from attribution_lib.decision_trace import build_decision_graph
 from attribution_lib.decision_trace_recorder import DecisionRecorder
 from attribution_lib.event_helpers import query_events_with_source
+from attribution_lib.ingest_summary import DropReason, IngestSummary
+from attribution_lib.job_info import JobInfoBuilder
 from attribution_lib.observation.inbound import Context, Format, Observation, TimeInterval
 from attribution_lib.observation.inbound import Source as ObservationSource
 from attribution_lib.resources import Node, Replica, ResourceSet
 from attribution_lib.rule_types.definitions import RefinerContext
+from attribution_lib.rules_engine import process_observation_source
 from attribution_lib.sources import SourceSet, SymptomSet
 from test_support.helpers import line_entries
 
@@ -483,6 +488,65 @@ def test_timestamped_observations_choose_latest_traceback_in_either_order(batch_
         times.reverse()
     source, _ = batch_logs(logs[0], MemoryCheckpointBackend(), additional_logs=[logs[1]], observation_times=times)
     assert source.datum == "0: RuntimeError: training aborted"
+
+
+@pytest.mark.parametrize("newer_first", [False, True])
+def test_traceback_order_across_daylight_saving_rollback(event_manager, newer_first):
+    timezone = ZoneInfo("America/New_York")
+    start = datetime(2024, 11, 3, 5, tzinfo=UTC).astimezone(timezone)
+    end = datetime(2024, 11, 3, 8, tzinfo=UTC).astimezone(timezone)
+    job = (
+        JobInfoBuilder(
+            id="dst-traceback",
+            type="batch",
+            state="FAILED",
+            cluster="test",
+            framework="pytorch",
+            source_name="test",
+            timezone=timezone,
+            job_start_time=start,
+            node_to_ranks={"node01": [0]},
+        )
+        .interest_end_time(end)
+        .build()
+    )
+    context = Context(TimeInterval(start, end), ObservationSource.APPLOG, Format.ENTRY_TIMESERIES, timezone)
+    earlier = int(datetime(2024, 11, 3, 5, 55, tzinfo=UTC).timestamp()) * 1_000_000_000
+    later = int(datetime(2024, 11, 3, 6, 5, tzinfo=UTC).timestamp()) * 1_000_000_000
+    observations = [
+        Observation(context, [{"body": '0:   File "/app/train.py", line 10, in previous', "ts": earlier}]),
+        Observation(
+            context,
+            [
+                {"body": '0:   File "/app/train.py", line 20, in train', "ts": later},
+                {"body": "0: RuntimeError: training aborted", "ts": later},
+            ],
+        ),
+    ]
+    if newer_first:
+        observations.reverse()
+    attributor = Attributor.new(event_manager.create_stream(str(job.id)), job)
+    backend = MemoryCheckpointBackend()
+    attributor.ingest_batch(observations, backend)
+    source = attributor.attribute(backend).outcome_attr.one_source()
+    assert source.datum == "0: RuntimeError: training aborted"
+    assert source.time.timestamp() == later / 1_000_000_000
+
+
+@pytest.mark.parametrize("has_frame", [False, True])
+def test_ingestion_counts_escaped_continuations_only_when_consumed(attribution_test_builder, has_frame):
+    lines = ['0:   File "/app/train.py", line 20, in train'] if has_frame else []
+    lines.extend([r"0:     raise TrainingAbort('first\nsecond')", r"0: TrainingAbort: first\nsecond"])
+    summary = IngestSummary()
+    attribution_test_builder(
+        job_info=default_job_info(),
+        data=line_entries(lines),
+        source=ObservationSource.APPLOG,
+        insert_tflops_line=False,
+        check_fn=partial(process_observation_source, pre_filtered=False, summary=summary),
+    )
+    assert summary.accepted == (3 if has_frame else 0)
+    assert summary.dropped[DropReason.PRE_FILTERED] == (0 if has_frame else 2)
 
 
 @pytest.mark.parametrize("changed_observation", ["first", "last"])

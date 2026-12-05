@@ -139,6 +139,10 @@ class ObservationProcessor:
 
     # -- Main entry points --
 
+    def has_active_accumulators(self, rule_names: frozenset[str]) -> bool:
+        """Whether any named accumulator can receive a continuation."""
+        return any(name in self._active for name in rule_names)
+
     def process_accumulator_line(self, source: Source, rule_names: frozenset[str]) -> None:
         """Feed an otherwise filtered entry only to named, already-active accumulators."""
         self._feed_active(source, rule_names)

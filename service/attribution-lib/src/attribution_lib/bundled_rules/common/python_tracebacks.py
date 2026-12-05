@@ -48,7 +48,7 @@ def summary_matches_keyword(summary: Source, keyword: Source) -> bool:
     summary_labels = _PRODUCER_PREFIX.match(summary.datum).groupdict()
     if any(label is not None and label != summary_labels[name] for name, label in keyword_labels.items()):
         return False
-    if keyword.time is not None and summary.time is not None and summary.time < keyword.time:
+    if keyword.time is not None and summary.time is not None and summary.time.timestamp() < keyword.time.timestamp():
         return False
     if (
         keyword.source_context.id == summary.source_context.id
