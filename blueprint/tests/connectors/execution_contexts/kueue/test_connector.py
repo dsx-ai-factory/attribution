@@ -2530,14 +2530,25 @@ def test_unknown_workload_without_retained_history_is_skipped(mocker):
     assert adapter.discovery_incomplete is False
 
 
-def test_a_workload_lookup_path_the_server_does_not_serve_marks_discovery_incomplete_and_logs_the_cause(mocker):
+def test_a_workload_lookup_path_the_server_does_not_serve_skips_only_that_workload_marks_discovery_incomplete_and_warns(
+    mocker,
+):
     unserved = KubernetesClientError("Kubernetes API query failed with status 404: Not Found", status=404)
-    _wire_failing_kind(mocker, failing_kinds={"workload"}, error=unserved)
+    reader = _FailingKindReader(
+        _FakeKubernetesClient(),
+        unserved,
+        lambda kind, args: kind == "workload" and args["name"] == "job-train-mnist-abc12",
+    )
+    mocker.patch(
+        "attribution_blueprint.connectors.execution_contexts.kueue.connector.KubernetesClient",
+        return_value=reader,
+    )
     warning = mocker.patch("attribution_blueprint.connectors.execution_contexts.kueue.connector.logger.warning")
     adapter = KueueExecutionContextAdapter()
 
-    adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+    contexts = adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12", "team-alpha/job-llama-7b-pretrain-xyz77"])
 
+    assert [ctx["name"] for ctx in contexts] == ["job-llama-7b-pretrain-xyz77"]
     assert adapter.discovery_incomplete is True
     warning.assert_called_once_with(
         "live Workload lookup failed for team-alpha/job-train-mnist-abc12: "
