@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -836,6 +837,25 @@ class TestEnumPopulation:
 
 
 class TestEventRule:
+    def test_remove_observation_events_preserves_other_sources_and_jobs(self, event_stream, sample_source):
+        stream = event_stream("replayed-job")
+        other_stream = event_stream("other-job")
+        other_context = replace(sample_source.source_context, source=ObsSource.SYSLOG, id=Id(98765))
+        stream.register_observation_context(sample_source.source_context)
+        stream.register_observation_context(other_context)
+        other_stream.register_observation_context(sample_source.source_context)
+        event_type = "Attribution.node.bad"
+        stream.add_event(event_type, {}, sample_source)
+        stream.add_event(event_type, {}, sample_source._replace(source_context=other_context, datum="syslog"))
+        other_stream.add_event(event_type, {}, sample_source)
+
+        # Removal must also cover the target stream's buffered events.
+        stream.remove_observation_events(ObsSource.APPLOG)
+
+        type_id = stream.mgr.types.get_id(event_type)
+        assert [source.datum for _, _, _, source in query_events_with_source(stream, type_id)] == ["syslog"]
+        assert len(list(query_events_with_source(other_stream, type_id))) == 1
+
     def test_event_creation_with_source(self, event_stream, sample_source):
         """Test creating events with proper Source objects"""
         stream = event_stream("myjob")
