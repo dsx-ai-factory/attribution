@@ -5,6 +5,7 @@ from attribution_blueprint.connectors.attribution.client import (
     AttributionConnector,
     AttributorConflictError,
     ObservationConflictError,
+    ObservationRejectedError,
 )
 
-__all__ = ["AttributionConnector", "AttributorConflictError", "ObservationConflictError"]
+__all__ = ["AttributionConnector", "AttributorConflictError", "ObservationConflictError", "ObservationRejectedError"]

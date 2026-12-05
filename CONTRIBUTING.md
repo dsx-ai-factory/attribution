@@ -22,7 +22,70 @@ for scope, correctness, tests, and compatibility with the project.
 Create a branch for an accepted issue, make the change, and open a pull
 request that links the issue. Include the test commands and results in the
 pull request description. A maintainer reviews the pull request and must
-approve it before it can merge.
+approve it before it can merge. To keep a branch current, refer to
+[Keep your branch current](#keep-your-branch-current). To split a large change
+into dependent pull requests, refer to
+[Stack dependent pull requests](#stack-dependent-pull-requests).
+
+## Keep your branch current
+
+Rebase your branch onto `main` to bring in new changes. The
+[merge and branch policy](RELEASE.md#merge-and-branch-policy) explains the
+preference. Push the rebased branch with
+`git push --force-with-lease --force-if-includes`, not `--force`. After a
+`git fetch`, `--force-with-lease` alone accepts the fetched remote commits as
+expected and overwrites them. Adding `--force-if-includes` (Git 2.30 or later)
+makes the push fail when the remote branch has commits that you fetched but did
+not integrate into your local branch. If you share a branch with another
+contributor, tell them before you rebase.
+
+## Stack dependent pull requests
+
+Stacked pull requests are encouraged when a change is easier to review as a
+sequence of small pull requests than as one large one, or when later work
+depends on an earlier pull request that has not merged. Typical cases are a
+refactor followed by the feature that uses it, or a format or API change
+followed by its consumers. Keep each pull request in the stack reviewable on its
+own, keep the stack short enough to review, and merge from the bottom up. Land
+independent changes as separate pull requests, each branched from `main`,
+not as a stack.
+
+Create and maintain stacks with the `gh stack` extension for GitHub CLI. It
+requires GitHub CLI 2.0 or later and Git 2.36 or later. These steps were checked
+with `gh stack` v0.3.0. The extension is new and changing, so refer to its
+documentation when a command behaves differently.
+
+1. Install it with `gh extension install github/gh-stack`.
+2. Create the stack with `gh stack init`, and add a layer with `gh stack add`.
+   Commit your work to each layer before you add the next one.
+3. Open the pull requests with `gh stack submit`.
+4. Keep the stack current with `gh stack sync`. Run it when `main` has new
+   commits and after a lower pull request merges. It fast-forwards `main`,
+   rebases each layer onto its updated parent, and pushes the layers.
+5. Merge with `gh stack merge --squash`. In an interactive terminal, select
+   squash as the merge method. The `gh pr merge` command does not merge a pull
+   request that belongs to a stack.
+
+If `gh stack sync` hits a rebase conflict, it restores every branch to its
+original state and pushes nothing. Run `gh stack rebase`, resolve each conflict
+and stage the files with `git add`, then run `gh stack rebase --continue` and
+`gh stack push`. After you change a layer in the middle of a stack, run
+`gh stack rebase --upstack` from that layer, then `gh stack push`.
+
+Both pushes force-update the remote layers. Before you rebase, run `git fetch`
+and confirm that each layer matches its remote branch, so that the push does not
+overwrite a collaborator's commits. Do not fetch between the rebase and the
+push.
+
+For the full command reference, refer to the
+[`gh stack` documentation](https://github.github.com/gh-stack/) and the
+[GitHub stacked pull requests overview](https://gh.io/stacks), or run
+`gh stack --help`.
+
+Do not build a stack by hand. Branching from an unmerged feature branch, or
+merging one feature branch into another, breaks after a squash merge, because
+the dependent branch still carries the original commits. If you cannot use
+`gh stack`, wait for the lower pull request to merge and branch from `main`.
 
 ## Documentation review
 
@@ -229,12 +292,60 @@ bash .ci/run-tests.sh frontend
 | `attribution-lib`, `blueprint` | uv and Python 3.11+; use the pinned runtime above to match CI |
 | `service-app`, `service-app-client-drift` | uv and the pinned Service Python runtime |
 | `license-compliance`, `ci-tests` | uv and Python; use the pinned runtime above to match CI |
+| `symptom-docs` | uv, Python 3.11+, Git history and `origin/main`; checks real rule/catalog mappings |
 | `frontend` | Node.js 22 and pnpm 10.11.0; no host Python or Docker required |
 | `end-to-end` | uv, host Python, Git, `curl`, and a running Docker daemon; use the pinned runtime above |
 
 Python-only suites do not require Docker or frontend tools. A focused suite
 does not replace the full gate before review; state which checks you ran and
 which you could not run in the pull request.
+
+### Check symptom documentation
+
+Run `bash .ci/run-tests.sh symptom-docs` when changing symptoms or the failure
+catalog. The check loads the real registry and verifies document IDs, exact
+names/aliases for all documentable declarations in the loaded rules. It compares
+against the merge base with `origin/main`, so existing unrelated gaps do not block
+a change.
+Set `SYMPTOM_DOC_BASE` to a full commit SHA to select another baseline. Removing
+a document or alias that previously resolved is a regression too.
+Rule documentation mappings must use canonical catalog IDs. A documentation-site
+redirect alone does not resolve a verdict's catalog ID in the UI.
+
+Changing a symptom's outcome, name or document mapping rechecks its coverage,
+even if the previous declaration had a grandfathered gap. The baseline is
+evaluated with the same checker as the candidate. Specific runtime mapping
+examples belong in attribution-lib tests, so the coverage checker does not
+require particular rules to be loaded. A green comparison means no new coverage
+gaps; it does not mean the baseline has complete documentation.
+
+CI shows `Tests / Documentation coverage` on repository branch pushes. It runs validation
+when the library, catalog, checker, or its CI configuration changes.
+Unrelated changes report a successful skip, without installing dependencies or
+running validation. Manual workflow runs always run validation. Fork PRs need
+the existing repository branch/mirror process to run these self-hosted jobs.
+The check reports missing coverage as warning annotations and a summary with the
+affected symptoms and document IDs. It is advisory: coverage warnings do not
+fail the job or block merging. Ask a maintainer to coordinate a reviewed update
+if you cannot provide the documentation yourself. Operational errors still fail
+visibly and are not a clean coverage result. No Slack access is required.
+Local runs remain strict by default; set `SYMPTOM_DOC_ADVISORY=true` to reproduce
+the advisory CI behavior. New pushes rerun the comparison for the new commit.
+
+On a push to `main`, CI compares against the previous push commit. A manual run
+on `main` compares it with itself: it validates the snapshots and runs the tests,
+but cannot detect a commit-to-commit regression. Use `SYMPTOM_DOC_BASE` locally
+for a specific comparison. Rebase very old branches if their baseline predates
+the validation helpers; a baseline that cannot load is an error, not a pass.
+
+Fix new gaps in `blueprint/src/attribution_blueprint/data/failures.yml` or the
+rule's documentation mapping. Do not add an unrelated alias just to pass CI.
+The check verifies coverage in the failure catalog, not the technical accuracy or
+publication approval of guidance. Human review is still required.
+Symptom metadata and results are saved under `.symptom-doc-check/` and attached
+to the workflow run. The branch controls the checker and its output; these
+artifacts are diagnostic data, not an approval record. Configuring this job as
+a required merge check is a separate repository setting.
 
 ## Install the pre-commit hook
 
