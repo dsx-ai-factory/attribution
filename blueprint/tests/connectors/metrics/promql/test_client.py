@@ -9,6 +9,7 @@ from attribution_blueprint.connectors.metrics.promql.client import (
     promql_string,
     re2_escape,
 )
+from attribution_blueprint.exceptions import BlueprintComponentError
 
 
 def _mock_response(mocker, result, status="success", error=None):
@@ -46,6 +47,14 @@ def test_status_error_returns_empty_and_warns(mocker):
     _mock_response(mocker, [], status="error", error="query timeout")
     client = PrometheusClient(endpoint="https://prom.example")
     assert client.query(name="q", query="up", timestamp=0) == []
+
+
+def test_a_status_error_is_caught_as_a_blueprint_component_error(mocker):
+    """One except clause catches every Blueprint component error, the PromQL status error included."""
+    _mock_response(mocker, [], status="error", error="query timeout")
+    client = PrometheusClient(endpoint="https://prom.example")
+    with pytest.raises(BlueprintComponentError, match="^promql query 'q' returned status='error'$"):
+        client.query_range(name="q", query="up", start=0, end=60, step=15, raise_on_status=True)
 
 
 def test_non_list_result_returns_empty(mocker):

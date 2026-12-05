@@ -292,8 +292,9 @@ def test_configurations_are_connected_and_keep_exposure_local():
     assert set(services) == {"attribution-service", "collector", "prometheus", "grafana"}
     assert ":?" in services["collector"]["environment"]["MONITORING_SERVICE_TARGET"]
     assert "depends_on" not in services["collector"]
-    assert "ports" not in services["collector"]
-    for name in ("attribution-service", "prometheus", "grafana"):
+    # Only the OTLP receiver is published; the exporter port 8889 stays private to Prometheus.
+    assert services["collector"]["ports"] == ["127.0.0.1:${MONITORING_OTLP_PORT:-14318}:4318"]
+    for name in ("attribution-service", "collector", "prometheus", "grafana"):
         assert all(port.startswith("127.0.0.1:") for port in services[name]["ports"])
     assert "prometheus-data:/prometheus" in services["prometheus"]["volumes"]
     assert "grafana-data:/var/lib/grafana" in services["grafana"]["volumes"]
@@ -303,7 +304,11 @@ def test_configurations_are_connected_and_keep_exposure_local():
     collector = yaml.safe_load((ROOT / "collector.yaml").read_text())
     scrape = collector["receivers"]["prometheus"]["config"]["scrape_configs"][0]
     assert scrape["static_configs"][0]["targets"] == ["${env:MONITORING_SERVICE_TARGET}"]
-    assert collector["service"]["pipelines"]["metrics"]["exporters"] == ["prometheus"]
+    assert collector["service"]["pipelines"]["metrics"] == {
+        "receivers": ["prometheus"],
+        "processors": ["memory_limiter", "batch"],
+        "exporters": ["prometheus"],
+    }
     assert collector["exporters"]["prometheus"]["send_timestamps"] is True
     prometheus = yaml.safe_load((ROOT / "prometheus.yaml").read_text())
     assert prometheus["scrape_configs"][0]["static_configs"][0]["targets"] == ["collector:8889"]
@@ -311,6 +316,17 @@ def test_configurations_are_connected_and_keep_exposure_local():
     datasource = yaml.safe_load((ROOT / "grafana/datasources.yaml").read_text())["datasources"][0]
     assert datasource["uid"] == smoke.DATASOURCE
     assert datasource["url"] == "http://prometheus:9090"
+
+
+def test_blueprint_pushes_are_converted_to_bounded_cumulative_totals_in_their_own_pipeline():
+    collector = yaml.safe_load((ROOT / "collector.yaml").read_text())
+    assert collector["receivers"]["otlp"] == {"protocols": {"http": {"endpoint": "0.0.0.0:4318"}}}
+    assert collector["service"]["pipelines"]["metrics/blueprint"] == {
+        "receivers": ["otlp"],
+        "processors": ["memory_limiter", "delta_to_cumulative", "batch"],
+        "exporters": ["prometheus"],
+    }
+    assert collector["processors"]["delta_to_cumulative"] == {"max_stale": "25h", "max_streams": 10_000}
 
 
 def test_existing_scraper_example_needs_no_collector_or_reference_stack():

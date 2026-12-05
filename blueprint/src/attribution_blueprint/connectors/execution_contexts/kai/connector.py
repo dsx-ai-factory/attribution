@@ -46,8 +46,9 @@ DynamoGraphDeployment; the owner must still exist with the same UID.
 Discovery reads only the owner resource kind referenced by each PodGroup
 (`get` on that owner resource, plus `list` on `batch/v1` Jobs when the
 owner is a JobSet). Owner lookups that return NotFound are skipped as
-absent, and owner lookups denied with Forbidden (403) log a warning and
-skip that PodGroup; any other failed Kubernetes read raises.
+absent. An owner read denied with Forbidden (403) logs a warning, skips
+that PodGroup or takes it only from retained history, and sets
+`discovery_incomplete`; any other failed owner read raises.
 """
 
 from __future__ import annotations
@@ -1280,8 +1281,8 @@ class KaiExecutionContextAdapter:
         self.placement_records_enabled = placement_records_enabled
         self.placement_reader = placement_reader
         self.history_reader = history_reader
-        # Set when a discovery had to rely on retained history because the live API could not be read, so the
-        # pass reports incomplete discovery instead of looking complete.
+        # Set when the live API could not be read and a discovery had to rely on retained history or skip a
+        # PodGroup, so the pass reports incomplete discovery instead of looking complete.
         self.discovery_incomplete = False
         self._kubernetes = KubernetesClient(
             kubeconfig=kubeconfig,
@@ -1635,6 +1636,7 @@ class KaiExecutionContextAdapter:
                 f"podgroup {namespace}/{meta.get('name')}: "
                 f"owner {owner['kind']} {owner['name']!r} lookup forbidden; skipping: {error}"
             )
+            self.discovery_incomplete = True
             return None, None
         owner_job_uids = {uid for job in owner_jobs if (uid := (job.get("metadata") or {}).get("uid")) is not None}
         members = _member_pods(owner, owner_job_uids, pods, owner_object or {})

@@ -107,12 +107,17 @@ Blueprint taxonomy fields derived from that outcome. `raw_result_json` stores
 the full enriched result payload, including connector reports, ingestion
 reports, and `evidence_status`.
 
-Each ingestion report counts that connector's observation POSTs in `attempted`
-(failed POSTs included) and the failures in `failed`. It also carries the
+Each ingestion report counts that connector's observations in `attempted`
+(failed ones included) and the ones not delivered in `failed`. Within `failed`,
+`rejected` counts Service rejections (an HTTP 4xx status other than a duplicate
+409) and `invalid` counts observations that failed validation in Blueprint and
+were never sent. `duplicates` counts observations the Service already held
+(HTTP 409), which are not failures. The report also carries the
 Service's ingest counts for that connector: `accepted` (entries read, summed), `dropped` (discarded entries by
-reason), and `empty` (delivered observations with zero accepted entries). See
-[Missing signals and data gaps](../ATTRIBUTION_GUIDE.md#missing-signals-and-data-gaps)
-for how these set `status`.
+reason), and `empty` (delivered observations with zero accepted entries).
+Results stored by earlier Blueprint versions lack `rejected`, `duplicates` and
+`invalid`. For how these set `status`, refer to
+[Missing signals and data gaps](../ATTRIBUTION_GUIDE.md#missing-signals-and-data-gaps).
 `responsible_nodes_json` stores the extracted responsible-node list as JSON.
 
 ## Indexes

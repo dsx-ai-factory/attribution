@@ -32,20 +32,23 @@ Each entry in `ingestion_reports` describes one connector's delivery to the Serv
 
 | Field | Meaning |
 |---|---|
-| `attempted` | Observation POSTs made, failed ones included. |
-| `failed` | POSTs that did not reach the Service. A duplicate rejection (HTTP 409) is not treated as a failure: the Service already holds that observation. |
+| `attempted` | Observations the connector collected, whether or not they were delivered. Invalid observations count here although they are never sent. |
+| `failed` | Observations that were not delivered: invalid ones, Service rejections, transport errors and HTTP 5xx responses. A duplicate (HTTP 409) is not treated as a failure: the Service already holds that observation. |
+| `rejected` | Observations the Service rejected with an HTTP 4xx status other than a duplicate 409. They are also counted in `failed`. |
+| `duplicates` | Observations the Service already held (HTTP 409). They are not counted in `failed` or `rejected`. |
+| `invalid` | Observations that failed validation in Blueprint and were never sent. They are also counted in `failed`. |
 | `empty` | Delivered observations from which the Service accepted 0 entries. |
 | `accepted` | Entries the Service read, summed over delivered observations. |
 | `dropped` | Entries the Service discarded, counted by reason. |
-| `reason` | The first transport failure, or reports when nothing failed but nothing was accepted. |
+| `reason` | The first failure: for a Service rejection, its HTTP status; for an HTTP 5xx, its status and reason phrase; for a transport error, the error text; for an invalid observation, `observation failed validation and was not sent:` followed by each failed field and its error type, such as `body (string_type)`. It does not include the body of a Service error response. When nothing failed and observations were sent but no entries were accepted, it is `service accepted 0 entries`. Otherwise it is empty. |
 | `status` | Delivery outcome, one of `ok`, `partial`, `error`, `empty`. See below. |
 
 | `status` | When |
 |---|---|
-| `ok` | Everything delivered, every observation had accepted entries. |
-| `partial` | Some observations delivered with accepted entries; the rest failed or were empty. |
+| `ok` | Nothing failed, no delivered observation was empty, and entries were accepted. Duplicates may be present. |
+| `partial` | Some observations were delivered with accepted entries, and at least one other failed or was empty. Duplicates may also be present. |
 | `error` | Something failed and nothing was delivered with accepted entries. |
-| `empty` | Nothing failed, but the Service accepted 0 entries from every observation. |
+| `empty` | Nothing failed and no entries were accepted: every observation sent was empty or a duplicate, or the connector had no observations to send. |
 
 Two further consequences:
 

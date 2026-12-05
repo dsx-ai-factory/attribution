@@ -5,23 +5,61 @@ import json
 import re
 import time
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
+from enum import Enum
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 
 from attribution_blueprint.operations import (
-    SCHEMA_VERSION,
     STATUSES_BY_KIND,
     Component,
+    InvalidRecordError,
     InvalidTimestampError,
     Kind,
     OperationalRecord,
     SignalSource,
+    new_record,
     records as records_module,
     utc_timestamp,
+    validate_record,
 )
 
+from .test_operations_credentials import PASSWORD, TOKENS
+
 REFERENCE = Path(__file__).parents[1] / "docs" / "operational_status.md"
+EVIDENCE = {
+    "schema_version": "1",
+    "record_id": "0b4f1c3e9a6d4e0f8c2b5a7d1e3f9a04",
+    "kind": "evidence",
+    "installation_id": "example-slurm",
+    "component": "blueprint",
+    "path": "production",
+    "source": "report",
+    "status": "ok",
+    "observed_at": "2026-11-10T08:00:00.000Z",
+}
+UNKNOWN_KIND_PROBLEM = (
+    "kind must be one of ['context_finished', 'context_started', 'delivery', 'evidence', 'heartbeat', 'pass_finished', "
+    "'pass_started', 'probe']"
+)
+LABEL_FORMAT = "must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+# The problem of each field of EVIDENCE that validate_record checks by value, in the order that it reports them.
+EVIDENCE_PROBLEMS = {
+    "schema_version": "schema_version must be '1'",
+    "status": (
+        "status must be one of ['collection_failed', 'empty', 'not_sent', 'ok', 'partial', 'rejected', 'truncated', "
+        "'unavailable'] for evidence records"
+    ),
+    "source": "source must be one of ['report'] for evidence records",
+    "component": "component must be one of ['attribution_service', 'blueprint', 'kubernetes_daemon']",
+    "installation_id": f"installation_id {LABEL_FORMAT}",
+    "path": f"path {LABEL_FORMAT}",
+    "record_id": "record_id must match [!-~]{1,512}",
+    "observed_at": "observed_at must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp",
+}
+TOKEN = TOKENS["github-token"]
+PASSWORD_PAIR = "password=" + PASSWORD
 
 
 def _section(heading: str) -> str:
@@ -41,14 +79,8 @@ def _documented_values(heading: str, field: str | None) -> list[str]:
 
 def test_the_reference_page_example_is_a_record_of_the_documented_format():
     record = json.loads(re.search(r"```json\n(.*?)```", REFERENCE.read_text(), flags=re.S).group(1))
-    kind = record["kind"]
 
-    assert OperationalRecord.__required_keys__ <= set(record) <= set(OperationalRecord.__annotations__)
-    assert record["schema_version"] == SCHEMA_VERSION
-    assert record["status"] in STATUSES_BY_KIND[kind]
-    assert record["source"] in records_module.SOURCES_BY_KIND[kind]
-    assert record["component"] in set(Component)
-    assert utc_timestamp(datetime.fromisoformat(record["observed_at"])) == record["observed_at"]
+    assert validate_record(record) == []
 
 
 def test_reference_page_record_fields_match_the_record_type():
@@ -112,6 +144,158 @@ def test_reference_page_sources_match_the_sources_of_each_kind():
     other_sources = {kind: sources for kind, sources in records_module.SOURCES_BY_KIND.items() if sources != {default}}
 
     assert {kind: {first, second} for kind, first, second in rows} == other_sources
+
+
+# Building records
+
+
+def test_new_record_generates_the_envelope_and_adds_no_path():
+    before = datetime.now(UTC)
+    running = {"installation_id": "example-slurm", "component": Component.BLUEPRINT, "status": "running"}
+
+    first, second = new_record(Kind.HEARTBEAT, **running), new_record(Kind.HEARTBEAT, **running)
+    record_id, observed_at = first.pop("record_id"), first.pop("observed_at")
+
+    # The enum members dump as their values.
+    assert json.dumps(first) == (
+        '{"schema_version": "1", "kind": "heartbeat", "installation_id": "example-slurm", "component": "blueprint", '
+        '"source": "report", "status": "running"}'
+    )
+    assert re.fullmatch(r"[0-9a-f]{32}", record_id)
+    assert record_id != second["record_id"]
+    # The stamp keeps whole milliseconds, so it can be up to a millisecond before the call.
+    assert before - timedelta(milliseconds=1) <= datetime.fromisoformat(observed_at) <= datetime.now(UTC)
+
+
+def test_new_record_keeps_the_path_and_observed_at_it_is_given():
+    running = {"installation_id": "example-slurm", "component": Component.BLUEPRINT, "status": "running"}
+    given = {"path": "test", "observed_at": "2026-01-02T03:04:05.006Z"}
+
+    assert new_record(Kind.HEARTBEAT, **running, **given).items() >= given.items()
+
+
+def test_new_record_raises_the_problems_of_the_fields_it_is_given():
+    given = {"source": "probe", "status": "ok", "path": "", "observed_at": ""}
+
+    with pytest.raises(InvalidRecordError) as raised:
+        new_record("heartbeat", installation_id="example-slurm", component="blueprint", **given)
+
+    assert str(raised.value) == (
+        "status must be one of ['running'] for heartbeat records; "
+        "source must be one of ['report'] for heartbeat records; "
+        f"path {LABEL_FORMAT}; observed_at must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp"
+    )
+
+
+# Valid and rejected records
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        pytest.param(EVIDENCE | {"kind": "probe", "source": "scrape"}, id="scraped-probe"),
+        pytest.param(EVIDENCE | {"record_id": "blueprint/host-1/" + "4" * 495}, id="512-character-record-id"),
+        pytest.param(EVIDENCE | {"installation_id": "a" * 64, "path": "t" * 63 + "2"}, id="64-character-labels"),
+        pytest.param(EVIDENCE | {"path": "test_2.b-c"}, id="label-punctuation"),
+        pytest.param(EVIDENCE | {"observed_at": "0001-01-01T00:00:00.000Z"}, id="first-moment"),
+        pytest.param(EVIDENCE | {"observed_at": "9999-12-31T23:59:59.999Z"}, id="last-moment"),
+    ],
+)
+def test_a_record_at_the_edges_of_the_format_is_valid(record):
+    assert validate_record(record) == []
+
+
+@pytest.mark.parametrize(
+    ("record", "problems"),
+    [
+        pytest.param(["not", "a", "record"], ["record must be a JSON object"], id="list"),
+        pytest.param(MappingProxyType(EVIDENCE), ["record must be a JSON object"], id="read-only-mapping"),
+        pytest.param({}, [UNKNOWN_KIND_PROBLEM], id="empty-object"),
+        pytest.param(EVIDENCE | {"kind": "pass_paused", "verdict": "x"}, [UNKNOWN_KIND_PROBLEM], id="unknown-kind"),
+        pytest.param(
+            {k: v for k, v in EVIDENCE.items() if k in ("kind", "source", "path")},
+            [
+                "field 'schema_version' is required for evidence records",
+                "field 'record_id' is required for evidence records",
+                "field 'installation_id' is required for evidence records",
+                "field 'component' is required for evidence records",
+                "field 'status' is required for evidence records",
+                "field 'observed_at' is required for evidence records",
+            ],
+            id="missing-fields",
+        ),
+        pytest.param(
+            EVIDENCE | {"verdict": "x", "x" * 64: 1, "\x1b[2J": 2, "x" * 65: 3, 4: 5, "vérdict": 6},
+            [
+                "field 'verdict' is not allowed for evidence records",
+                f"field '{'x' * 64}' is not allowed for evidence records",
+                *["field <redacted name> is not allowed for evidence records"] * 4,
+            ],
+            id="fields-outside-the-format",
+        ),
+        pytest.param(
+            EVIDENCE | {TOKEN: 1},
+            ["field <redacted name> is not allowed for evidence records"],
+            id="field-named-with-credential-like-text",
+        ),
+        pytest.param(
+            EVIDENCE | {"installation_id": TOKEN, "record_id": PASSWORD_PAIR},
+            ["installation_id contains credential-like text", "record_id contains credential-like text"],
+            id="token-label-and-password-record-id",
+        ),
+    ],
+)
+def test_a_record_that_breaks_the_format_is_rejected_with_its_problems(record, problems):
+    assert validate_record(record) == problems
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        pytest.param("schema_version", "2", id="another-version"),
+        pytest.param("component", "scheduler", id="unknown-component"),
+        pytest.param("installation_id", "a" * 65, id="65-character-label"),
+        pytest.param("installation_id", "slurm\n", id="label-ending-in-a-newline"),
+        pytest.param("path", "-", id="label-starting-with-a-hyphen"),
+        pytest.param("record_id", "a b", id="record-id-with-a-space"),
+        pytest.param("record_id", PASSWORD_PAIR + " x", id="record-id-with-a-space-and-a-password"),
+        pytest.param("record_id", "r" * 513, id="513-character-record-id"),
+        pytest.param("observed_at", "2026-11-10T08:00:00.000+00:00", id="offset-not-z"),
+        pytest.param("observed_at", "2026-11-10T08:00:00.000", id="no-utc-offset"),
+        pytest.param("observed_at", "2026-11-10T08:00:00Z", id="no-milliseconds"),
+        pytest.param("observed_at", "2026-11-10T08:00:00.123456Z", id="microseconds"),
+        pytest.param("observed_at", "2026-11-10 08:00:00.000Z", id="space-not-t"),
+        # Some Python versions read 24:00 as the next midnight.
+        pytest.param("observed_at", "2026-11-10T24:00:00.000Z", id="hour-24"),
+        pytest.param("observed_at", "2026-02-30T08:00:00.000Z", id="february-30"),
+        pytest.param("observed_at", "９９９９-12-31T23:59:59.999Z", id="fullwidth-digits"),
+    ],
+)
+def test_a_value_outside_the_format_of_its_field_is_rejected_with_its_problem(field, value):
+    assert validate_record(EVIDENCE | {field: value}) == [EVIDENCE_PROBLEMS[field]]
+
+
+@pytest.mark.parametrize("value", [["evidence"], None], ids=["list", "null"])
+def test_a_value_of_another_json_type_is_rejected_with_the_problem_of_each_field(value):
+    assert validate_record(EVIDENCE | {"kind": value}) == [UNKNOWN_KIND_PROBLEM]
+    assert validate_record(EVIDENCE | dict.fromkeys(EVIDENCE_PROBLEMS, value)) == list(EVIDENCE_PROBLEMS.values())
+
+
+class UnhashableStr(str):
+    """A str subclass that cannot be hashed, so a set or dict lookup of it raises TypeError."""
+
+    __hash__ = None
+
+
+class MixedKind(str, Enum):
+    """A str subclass whose own __str__ gives 'MixedKind.EVIDENCE', while json.dumps writes its value."""
+
+    EVIDENCE = "evidence"
+
+
+def test_a_str_subclass_is_checked_by_the_value_that_json_writes():
+    assert validate_record({key: UnhashableStr(value) for key, value in EVIDENCE.items()}) == []
+    assert validate_record(EVIDENCE | {"kind": MixedKind.EVIDENCE}) == []
 
 
 # Timestamps
