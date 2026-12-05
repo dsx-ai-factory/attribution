@@ -21,7 +21,7 @@ from common.refiner_helpers import (
 from loguru import logger
 
 from attribution_lib.attr_types import JobNodeAttributions
-from attribution_lib.bundled_rules.common.python_tracebacks import PYTHON_EXCEPTION_EVENT
+from attribution_lib.bundled_rules.common.python_tracebacks import PYTHON_EXCEPTION_EVENT, summary_matches_keyword
 from attribution_lib.event_helpers import query_events_with_source
 from attribution_lib.events import BAD_PAIR_EVENT_TYPES, EventStream, sql_placeholders
 from attribution_lib.failed_node_provenance import FailedNodeResolution
@@ -1289,8 +1289,9 @@ def python_exception_from_file(context: RefinerContext):
             if stream is not None:
                 event_type = stream.mgr.types.get_id(PYTHON_EXCEPTION_EVENT)
                 for _, _, _, summary_source in query_events_with_source(stream, event_type, order_by="e.id DESC"):
-                    source = summary_source
-                    break
+                    if any(summary_matches_keyword(summary_source, keyword_source) for keyword_source in sources):
+                        source = summary_source
+                        break
             symptoms.add(SourceSet.new_one("Python Exception", source))
 
 

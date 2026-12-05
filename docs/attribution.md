@@ -34,15 +34,22 @@ Primary data for attribution comes from logs, metrics, and telemetry. It is impo
 
 For a generic `Python Exception` root cause, the bundled rules retain the final
 exception line as source evidence when it follows a traceback frame from the
-same declared node and explicit worker labels in one observation. Unlabelled
+same declared node, replica, and explicit worker labels in one observation. Unlabelled
 tracebacks can also supply evidence when no producer identity is available.
 The source carries the exception type
 and message, original line number, and available timestamp. The symptom remains
 `Python Exception`, and more specific failure rules retain their priority.
-An incomplete traceback keeps the existing keyword-based source.
+The rules recognize capitalized exception names and qualified custom names,
+excluding ordinary log levels and prompt labels. When keyword evidence carries
+node, replica, worker, or position information, the selected summary must match
+it. An incomplete traceback keeps the existing keyword-based source.
 When an observation grows, sources with accumulator rules are re-extracted
 from their complete input so tracebacks can span a cache boundary without
-losing their original line numbers. Other cached sources are retained.
+losing their original line numbers. This also replays small appends without
+completed accumulator events, because a pending match is not checkpointed.
+Other cached sources are retained. Batches with multiple observations of one
+source fingerprint every sibling and use full extraction when any sibling
+changes, avoiding partial replay that drops the other observations' evidence.
 
 `JobInfoBuilder` accepts two optional inputs for a record that represents part of an allocation, such as an array task's participation in an NVRx cycle. `allocation_failure` is a `SchedulerFailure`: the allocation's ID, state, failed node and source. Its time is when the scheduler reported the failure, not when the failure began. `execution_cancellation` is an `ExecutionCancellation` that the caller has established for this record: the record ID, who cancelled it, and a timezone-aware source time. A mismatched record ID or a missing identity or timestamp is rejected.
 

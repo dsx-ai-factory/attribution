@@ -13,6 +13,7 @@ from attribution_lib.bundled_rules.common.python_tracebacks import (
 from attribution_lib.job_info import JobInfo
 from attribution_lib.observation.inbound import Source as ObservationSource
 from attribution_lib.observation.processing import EntryBase
+from attribution_lib.resources import Replica
 from attribution_lib.rules import (
     EventTriple,
     ExtractorAccumulator,
@@ -36,6 +37,7 @@ register_pre_filter(ObservationSource.APPLOG, PreFilterSpec(callables=[_exclude_
 
 class _Producer(NamedTuple):
     declared_node: str | None
+    replicas: frozenset[str]
     slurm_rank: str | None
     local_rank: str | None
     rank: str | None
@@ -70,7 +72,11 @@ class PythonExceptionSummary(ExtractorAccumulator):
         # frame and summary. Only declared nodes and explicit labels identify
         # their producer; local torchrun ranks also need the outer srun label.
         producer = _Producer(
-            source.declared_node, match.group("slurm_rank"), match.group("local_rank"), match.group("rank")
+            source.declared_node,
+            frozenset(resource.name for resource in source.resources if isinstance(resource, Replica)),
+            match.group("slurm_rank"),
+            match.group("local_rank"),
+            match.group("rank"),
         )
         if frame is not None:
             self._pending.add(producer)

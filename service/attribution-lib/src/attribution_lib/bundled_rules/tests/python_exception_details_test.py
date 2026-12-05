@@ -3,10 +3,12 @@
 
 """Retain exception summaries as evidence for the generic Python fallback."""
 
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 
+import attribution_lib
 from attribution_lib import core
 from attribution_lib.attributor import Attributor
 from attribution_lib.bundled_rules.common.python_tracebacks import PYTHON_EXCEPTION_EVENT
@@ -17,6 +19,9 @@ from attribution_lib.decision_trace_recorder import DecisionRecorder
 from attribution_lib.event_helpers import query_events_with_source
 from attribution_lib.observation.inbound import Context, Format, Observation, TimeInterval
 from attribution_lib.observation.inbound import Source as ObservationSource
+from attribution_lib.resources import Node, Replica, ResourceSet
+from attribution_lib.rule_types.definitions import RefinerContext
+from attribution_lib.sources import SourceSet, SymptomSet
 from test_support.helpers import line_entries
 
 
@@ -24,7 +29,7 @@ from test_support.helpers import line_entries
 def attribute_logs(attribution_test_builder):
     """Attribute synthetic logs without an application-specific error rule."""
 
-    def _attribute(lines, *, declared_node=None, declared_nodes=None, timestamp_ns=None):
+    def _attribute(lines, *, declared_node=None, declared_nodes=None, declared_replicas=None, timestamp_ns=None):
         job = default_job_info(nodes=["node01", "node02"], ranks_per_node=2, exit_code_signal=None)
         entries = line_entries(lines)
         if declared_node is not None:
@@ -36,6 +41,9 @@ def attribute_logs(attribution_test_builder):
         if timestamp_ns is not None:
             for entry in entries:
                 entry["ts"] = timestamp_ns
+        if declared_replicas is not None:
+            for entry, replica in zip(entries, declared_replicas, strict=True):
+                entry.setdefault("resources", []).append({"kind": "replica", "name": replica})
         extracted = attribution_test_builder(
             job_info=job, data=entries, source=ObservationSource.APPLOG, insert_tflops_line=False
         )
@@ -138,9 +146,7 @@ def test_summary_preserves_declared_timestamp_and_node(attribute_logs):
     assert {node.hostname for node in source.resources} == {"node02"}
 
 
-@pytest.mark.parametrize(
-    "tail", [[], ["0: handled ValueError: bad input"], ["0:     raise ValueError('bad input')"]]
-)
+@pytest.mark.parametrize("tail", [[], ["0: handled ValueError: bad input"], ["0:     raise ValueError('bad input')"]])
 def test_incomplete_traceback_keeps_keyword_fallback(attribute_logs, tail):
     frame = '0:   File "/app/train.py", line 20, in train'
     result, _ = attribute_logs([frame, *tail])
@@ -175,9 +181,7 @@ def test_specific_exception_retains_priority(attribute_logs):
         ("0: [rank0]: ", "1: [rank0]: "),
     ],
 )
-def test_interleaved_worker_labels_do_not_supply_another_workers_summary(
-    attribute_logs, worker, other_worker
-):
+def test_interleaved_worker_labels_do_not_supply_another_workers_summary(attribute_logs, worker, other_worker):
     result, _ = attribute_logs(
         [
             worker + '  File "/app/train.py", line 20, in train',
@@ -213,8 +217,9 @@ def test_same_local_rank_on_different_declared_nodes_does_not_supply_summary(att
     assert {node.hostname for node in source.resources} == {"node01"}
 
 
-def test_escaped_prompt_containing_traceback_text_stays_filtered(attribute_logs):
-    result, _ = attribute_logs([r'0: input prompt: File "/app/train.py", line 20\nValueError: example'])
+@pytest.mark.parametrize("label", ["input prompt", "prompt", "Prompt", "INFO", "srun"])
+def test_escaped_prompt_containing_traceback_text_stays_filtered(attribute_logs, label):
+    result, _ = attribute_logs([label + r': File "/app/train.py", line 20\nValueError: example'])
 
     assert "Python Exception" not in result.symptoms
 
@@ -268,16 +273,17 @@ def batch_logs(event_manager):
     )
     managers = set()
 
-    def _attribute(lines, backend):
+    def _attribute(lines, backend, *, additional_logs=()):
         attributor = Attributor.new(event_manager.create_stream(str(job.id)), job)
-        attributor.ingest_batch([Observation(context, line_entries(lines))], backend)
+        observations = [Observation(context, line_entries(lines))]
+        observations.extend(Observation(context, line_entries(other)) for other in additional_logs)
+        attributor.ingest_batch(observations, backend)
         managers.add(attributor.event_stream.mgr)
         result = attributor.attribute(backend)
         stream = attributor.event_stream
         event_type = stream.mgr.types.get_id(PYTHON_EXCEPTION_EVENT)
         summaries = [
-            source
-            for _, _, _, source in query_events_with_source(stream, event_type, order_by="e.line_num ASC")
+            source for _, _, _, source in query_events_with_source(stream, event_type, order_by="e.line_num ASC")
         ]
         return result.outcome_attr.one_source(), summaries
 
@@ -326,3 +332,98 @@ def test_cached_chained_traceback_replaces_earlier_summary(batch_logs):
         ("0: ValueError: invalid batch", 2),
         ("0: RuntimeError: training aborted", 5),
     ]
+
+
+@pytest.mark.parametrize(
+    "noise", ["WARNING:root:retrying", "INFO: still running", "srun: error: task exited", "progress", "prompt: example"]
+)
+@pytest.mark.parametrize("complete", [False, True])
+def test_log_messages_do_not_complete_a_traceback(attribute_logs, noise, complete):
+    lines = ['0:   File "/app/train.py", line 20, in train', "0: " + noise]
+    if complete:
+        lines.append("0: ValueError: invalid batch")
+    result, _ = attribute_logs(lines)
+    assert result.outcome_attr.one_source().datum == ("0: ValueError: invalid batch" if complete else "")
+
+
+def test_pods_on_same_node_do_not_share_pending_tracebacks(attribute_logs):
+    result, _ = attribute_logs(
+        ['  File "/app/train.py", line 20, in train', "ValueError: unrelated pod", "RuntimeError: training aborted"],
+        declared_node="node01",
+        declared_replicas=["trainer-a", "trainer-b", "trainer-a"],
+    )
+    assert result.outcome_attr.one_source().datum == "RuntimeError: training aborted"
+
+
+@pytest.mark.parametrize("changed_observation", ["first", "last"])
+def test_cached_sibling_logs_preserve_all_exception_evidence(batch_logs, changed_observation):
+    first = ['0:   File "/app/train.py", line 20, in train', "0: ValueError: invalid batch"]
+    last = ["1: routine output"]
+    backend = MemoryCheckpointBackend()
+    batch_logs(first, backend, additional_logs=[last])
+    if changed_observation == "first":
+        first = [*first, "0: cleanup finished"]
+    else:
+        last = [*last, "1: cleanup finished"]
+    cached, summaries = batch_logs(first, backend, additional_logs=[last])
+    cold, cold_summaries = batch_logs(first, MemoryCheckpointBackend(), additional_logs=[last])
+    assert cached.datum == cold.datum == "0: ValueError: invalid batch"
+    assert summaries == cold_summaries
+    assert len(summaries) == 1
+
+
+def test_cached_changes_to_earlier_sibling_are_not_hidden_by_unchanged_last_log(batch_logs):
+    first = ['0:   File "/app/train.py", line 20, in train', "0: ValueError: old input"]
+    last = ["1: routine output"]
+    backend = MemoryCheckpointBackend()
+    batch_logs(first, backend, additional_logs=[last])
+    updated = [first[0], "0: ValueError: new input"]
+    cached, _ = batch_logs(updated, backend, additional_logs=[last])
+    assert cached.datum == "0: ValueError: new input"
+
+
+def test_removing_a_sibling_log_does_not_reuse_its_cached_summary(batch_logs):
+    backend = MemoryCheckpointBackend()
+    batch_logs(
+        ['0:   File "/app/train.py", line 20, in train', "0: ValueError: old input"],
+        backend,
+        additional_logs=[["1: routine output"]],
+    )
+    _, summaries = batch_logs(["1: routine output"], backend)
+    assert summaries == []
+
+
+@pytest.mark.parametrize("mismatch", ["node", "rank", "replica", "older"])
+@pytest.mark.parametrize("has_matching", [False, True])
+def test_refiner_prefers_summary_matching_keyword_provenance(event_manager, mismatch, has_matching):
+    job = default_job_info(nodes=["node01", "node02"], ranks_per_node=2, exit_code_signal=None)
+    keyword = job.source('0: File "', "raw keywords")._replace(
+        source_context=replace(job.context(), source=ObservationSource.APPLOG, format=Format.ENTRY_TIMESERIES),
+        line_num=10,
+        declared_node="node01",
+        resources=ResourceSet([Node(hostname="node01"), Replica(name="trainer-a")]),
+    )
+    matching = keyword._replace(datum="0: ValueError: matching input", line_num=12)
+    other = matching._replace(datum="0: ValueError: unrelated input", line_num=20)
+    if mismatch == "node":
+        other = other._replace(
+            declared_node="node02", resources=ResourceSet([Node(hostname="node02"), Replica(name="trainer-a")])
+        )
+    elif mismatch == "rank":
+        other = other._replace(datum="1: ValueError: unrelated input")
+    elif mismatch == "replica":
+        other = other._replace(resources=ResourceSet([Node(hostname="node01"), Replica(name="trainer-b")]))
+    else:
+        other = other._replace(line_num=5)
+    stream = event_manager.create_stream(str(job.id))
+    stream.register_observation_context(keyword.source_context)
+    if has_matching:
+        stream.add_event(PYTHON_EXCEPTION_EVENT, {}, matching)
+    stream.add_event(PYTHON_EXCEPTION_EVENT, {}, other)
+    keywords = SymptomSet()
+    keywords.add(SourceSet.new_one('File "', keyword))
+    symptoms = SymptomSet()
+    context = RefinerContext(job_info=job, event_stream=stream, raw_keywords=keywords, symptoms=symptoms)
+    attribution_lib.get_rules_engine().rules["PythonExceptionFromFile"].process(context)
+    expected = "0: ValueError: matching input" if has_matching else '0: File "'
+    assert symptoms["Python Exception"].one_source().datum == expected
