@@ -166,6 +166,7 @@ Versions come from `blueprint/uv.lock`.
 | kubernetes | 36.0.3 | Apache-2.0 | [Source](https://github.com/kubernetes-client/python), [PyPI release](https://pypi.org/project/kubernetes/36.0.3/) | Installed separately |
 | loguru | 0.7.3 | MIT | [Source](https://github.com/Delgan/loguru), [PyPI release](https://pypi.org/project/loguru/0.7.3/) | Installed separately |
 | opentelemetry-api | 1.45.2 | Apache-2.0 | [Source](https://github.com/open-telemetry/opentelemetry-python), [PyPI release](https://pypi.org/project/opentelemetry-api/1.45.2/) | Installed separately |
+| pydantic | 2.13.4 | MIT | [Source](https://github.com/pydantic/pydantic), [PyPI release](https://pypi.org/project/pydantic/2.13.4/) | Installed separately |
 | PyYAML | 6.0.3 | MIT | [Source](https://github.com/yaml/pyyaml), [PyPI release](https://pypi.org/project/PyYAML/6.0.3/) | Installed separately |
 | requests | 2.33.1 | Apache-2.0 | [Source](https://github.com/psf/requests), [PyPI release](https://pypi.org/project/requests/2.33.1/) | Installed separately |
 | aws-msk-iam-sasl-signer-python | 1.0.2 | Apache-2.0 | [Source](https://github.com/aws/aws-msk-iam-sasl-signer-python), [PyPI release](https://pypi.org/project/aws-msk-iam-sasl-signer-python/1.0.2/) | Installed separately (`kafka-aws` extra); included in the Blueprint container image |

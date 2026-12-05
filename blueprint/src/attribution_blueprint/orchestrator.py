@@ -7,12 +7,14 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from loguru import logger
-from nvidia_attribution_client import AttributorInfoV2, ObservationV2, Scheduler
+from nvidia_attribution_client import ApiException, AttributorInfoV2, ObservationV2, Scheduler
+from pydantic import ValidationError
 
 from attribution_blueprint.connectors.attribution import (
     AttributionConnector,
     AttributorConflictError,
     ObservationConflictError,
+    ObservationRejectedError,
 )
 from attribution_blueprint.connectors.execution_contexts import ExecutionContextAdapter
 from attribution_blueprint.connectors.logs import LogConnector
@@ -26,7 +28,7 @@ from attribution_blueprint.taxonomy import taxonomy_for_service_value
 # the generated client so the values are not retyped here.
 _SUPPORTED_WORKLOAD_SCHEDULERS = frozenset(s.value for s in Scheduler if s is not Scheduler.EMPTY)
 
-# Bounds persisted ingestion reasons; non-HTTP errors such as validation failures can be long.
+# Bounds persisted ingestion reasons; transport errors, which keep their own text, can be long.
 _MAX_REASON_CHARS = 500
 
 
@@ -154,7 +156,7 @@ class AttributionOrchestrator:
                     logger.warning(f"attribution conflict for ctx {summary['context_id']}: {e}")
                     continue
                 except Exception as e:
-                    logger.warning(f"processing failed for ctx {ctx.get('id', '?')}: {e}")
+                    logger.warning(f"processing failed for ctx {ctx.get('id', '?')}: {_without_response_body(e)}")
                     continue
                 if processed is None:
                     continue
@@ -199,45 +201,7 @@ class AttributionOrchestrator:
         # clean up. A duplicate belongs to another caller and must be preserved.
         attributor_id = self.attribution.create_attributor(info)
 
-        ingestion_reports: list[IngestionReport] = []
-        for report, collected in batches:
-            failed = 0
-            empty = 0
-            accepted = 0
-            dropped: dict[str, int] = {}
-            first_reason = ""
-            for obs in collected:
-                try:
-                    service_obs = ObservationV2.model_validate(obs)
-                    response = self.attribution.ingest_observation(attributor_id, service_obs)
-                except ObservationConflictError:
-                    # The identical observation already reached the service, so this one is delivered, not failed.
-                    continue
-                except Exception as e:
-                    logger.warning(
-                        f"ingest_observation failed for ctx {ctx['id']} source={_observation_source(obs)}: {e}"
-                    )
-                    if failed == 0:
-                        first_reason = str(e) or type(e).__name__
-                    failed += 1
-                    continue
-                ingest = response.ingest
-                accepted += ingest.accepted
-                for drop_reason, count in ingest.dropped.items():
-                    dropped[drop_reason] = dropped.get(drop_reason, 0) + count
-                if ingest.accepted == 0:
-                    empty += 1
-            ingestion_reports.append(
-                _ingestion_report(
-                    report,
-                    attempted=len(collected),
-                    failed=failed,
-                    empty=empty,
-                    accepted=accepted,
-                    dropped=dropped,
-                    reason=first_reason,
-                )
-            )
+        ingestion_reports = [self._ingest_batch(ctx, attributor_id, report, collected) for report, collected in batches]
 
         # Get the verdict, then ALWAYS clean up via a finally so we don't
         # leave attributors behind on the service even when get_attribution
@@ -247,12 +211,12 @@ class AttributionOrchestrator:
         try:
             result = self.attribution.get_attribution(attributor_id)
         except Exception as e:
-            logger.warning(f"get_attribution failed for ctx {ctx['id']}: {e}")
+            logger.warning(f"get_attribution failed for ctx {ctx['id']}: {_without_response_body(e)}")
         finally:
             try:
                 self.attribution.delete_attributor(attributor_id)
             except Exception as e:
-                logger.warning(f"delete_attributor failed for {attributor_id}: {e}")
+                logger.warning(f"delete_attributor failed for {attributor_id}: {_without_response_body(e)}")
 
         if result is None:
             return None
@@ -271,6 +235,57 @@ class AttributionOrchestrator:
                 continue
             output_succeeded = True
         return result, output_succeeded
+
+    def _ingest_batch(
+        self, ctx: dict, attributor_id: str, report: ConnectorReport, collected: list[dict]
+    ) -> IngestionReport:
+        """Send one connector's observations to the session and count each outcome in its ingestion report."""
+        failed = rejected = duplicates = invalid = empty = accepted = 0
+        dropped: dict[str, int] = {}
+        first_reason = ""
+        for obs in collected:
+            try:
+                service_obs = ObservationV2.model_validate(obs)
+            except ValidationError as e:
+                reason = _invalid_observation_reason(e)
+                logger.warning(f"ingest_observation failed for ctx {ctx['id']} source={report['source']}: {reason}")
+                if failed == 0:
+                    first_reason = reason
+                invalid += 1
+                failed += 1
+                continue
+            try:
+                response = self.attribution.ingest_observation(attributor_id, service_obs)
+            except ObservationConflictError:
+                # The identical observation already reached the service, so this one is delivered, not failed.
+                duplicates += 1
+                continue
+            except Exception as e:
+                logger.warning(f"ingest_observation failed for ctx {ctx['id']} source={_observation_source(obs)}: {e}")
+                if failed == 0:
+                    first_reason = str(e) or type(e).__name__
+                if isinstance(e, ObservationRejectedError):
+                    rejected += 1
+                failed += 1
+                continue
+            ingest = response.ingest
+            accepted += ingest.accepted
+            for drop_reason, count in ingest.dropped.items():
+                dropped[drop_reason] = dropped.get(drop_reason, 0) + count
+            if ingest.accepted == 0:
+                empty += 1
+        return _ingestion_report(
+            report,
+            attempted=len(collected),
+            failed=failed,
+            rejected=rejected,
+            duplicates=duplicates,
+            invalid=invalid,
+            empty=empty,
+            accepted=accepted,
+            dropped=dropped,
+            reason=first_reason,
+        )
 
     def _close_outputs(self) -> None:
         for sink in self.outputs:
@@ -402,6 +417,19 @@ def _observation_source(obs: dict) -> str:
     return str(source.value if hasattr(source, "value") else source)
 
 
+def _invalid_observation_reason(error: ValidationError) -> str:
+    """Name each failed field and its error type, never the input values that the validation message echoes."""
+    failures = ", ".join(f"{'.'.join(map(str, item['loc']))} ({item['type']})" for item in error.errors())
+    return f"observation failed validation and was not sent: {failures}"
+
+
+def _without_response_body(error: Exception) -> str:
+    """Describe an error, naming a Service client error by class, status and reason: its text adds the response body."""
+    if isinstance(error, ApiException):
+        return f"{type(error).__name__} HTTP {error.status} {error.reason}"
+    return str(error)
+
+
 def _context_with_workload_gpu_defaults(ctx: dict, gpus_per_node: int | None) -> dict:
     """Add workload GPU metadata to the output context when available.
 
@@ -446,8 +474,12 @@ def _connector_report(
 
 def _ingestion_report(
     report: ConnectorReport,
+    *,
     attempted: int,
     failed: int,
+    rejected: int,
+    duplicates: int,
+    invalid: int,
     empty: int,
     accepted: int,
     dropped: dict[str, int],
@@ -463,7 +495,8 @@ def _ingestion_report(
     else:
         status = "empty"
 
-    if status == "empty":
+    # An empty report has no failures, so any attempted observation was sent and the service answered it.
+    if status == "empty" and attempted > 0:
         reason = "service accepted 0 entries"
 
     return {
@@ -472,6 +505,9 @@ def _ingestion_report(
         "status": status,
         "attempted": attempted,
         "failed": failed,
+        "rejected": rejected,
+        "duplicates": duplicates,
+        "invalid": invalid,
         "empty": empty,
         "accepted": accepted,
         "dropped": dropped,

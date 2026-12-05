@@ -35,6 +35,7 @@ jobs:
     # trigger workflows (nothing listens on tags anyway).
     permissions:
       contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -53,6 +54,20 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
       - name: Tag released components
+        shell: bash
         env:
           BEFORE: ${{ github.event.before }}
-        run: uv run .ci/release.py tag --before "$BEFORE"
+        run: uv run .ci/release.py tag --before "$BEFORE" | tee "$RUNNER_TEMP/tag-report.md"
+      - name: Comment the tag report on the merged pull request
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          report="$RUNNER_TEMP/tag-report.md"
+          if [ "$(head -n 1 "$report")" = "nothing to tag" ]; then
+            exit 0
+          fi
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq '.[] | select(.merge_commit_sha == env.GITHUB_SHA) | .number')"
+          printf '\nRun: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> "$report"
+          gh pr comment "${pr:?no merged pull request for $GITHUB_SHA}" --body-file "$report"
