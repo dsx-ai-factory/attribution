@@ -86,6 +86,7 @@ declare_event_types(
     "Application.hca.command_failure",
     "Application.mfu",
     PYTHON_EXCEPTION_EVENT,
+    PYTHON_TRACEBACK_FRAME_EVENT,
     *NODE_FAILURE_IDS,
 )
 
