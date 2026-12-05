@@ -16,6 +16,7 @@ from nvidia_attribution_client import (
     ObservationV2,
 )
 
+from attribution_blueprint.exceptions import BlueprintComponentError
 from attribution_blueprint.telemetry import track
 
 # Set to "slightly larger than a multiple of 3" as per
@@ -44,6 +45,18 @@ class ObservationConflictError(RuntimeError):
     def __init__(self, observation_id: int):
         super().__init__(f"observation {observation_id} already ingested")
         self.observation_id = observation_id
+
+
+class ObservationRejectedError(BlueprintComponentError, RuntimeError):
+    """The service rejected an observation with an HTTP 4xx status other than a duplicate 409."""
+
+    def __init__(self, status: int):
+        super().__init__(f"Service rejected the observation with HTTP {status}")
+        self.status = status
+
+    def __reduce__(self):
+        """Rebuild from the status rather than the formatted message."""
+        return type(self), (self.status,), self.__dict__
 
 
 class AttributionConnector:
@@ -99,6 +112,8 @@ class AttributionConnector:
 
         Raises:
             ObservationConflictError: The service rejected the POST as a duplicate (HTTP 409).
+            ObservationRejectedError: The service answered with any other HTTP 4xx status.
+            RuntimeError: Any other service error, such as a 5xx, named by its status and reason phrase.
         """
         try:
             response = self._call(
@@ -110,8 +125,10 @@ class AttributionConnector:
         except ApiException as e:
             if e.status == HTTPStatus.CONFLICT and isinstance(e.data, DuplicateObservationError):
                 raise ObservationConflictError(e.data.obs_id) from e
-            body = e.body or ""
-            raise RuntimeError(f"HTTP {e.status} {e.reason}: {body[:300]}") from e
+            # Neither error copies the response body, which can echo the observation's content.
+            if HTTPStatus.BAD_REQUEST <= e.status < HTTPStatus.INTERNAL_SERVER_ERROR:
+                raise ObservationRejectedError(e.status) from e
+            raise RuntimeError(f"HTTP {e.status} {e.reason}") from e
         return response
 
     def get_attribution(self, attributor_id: str) -> dict:
