@@ -275,23 +275,31 @@ def test_http_protocol_failures_become_safe_retryable_smoke_failures(error):
     assert "private-backend-detail" not in str(failure.value)
 
 
-def test_cli_retries_safe_transport_failure_and_then_succeeds():
+def test_cli_retries_safe_transport_failure_and_then_succeeds(capsys):
     with (
         patch("sys.argv", ["smoke.py", "--target", TARGET]),
         patch.object(smoke, "check", side_effect=[smoke.SmokeFailure("datasource unavailable"), None]) as check,
+        patch.object(smoke, "query", return_value=point("0")),
         patch.object(smoke.time, "sleep"),
     ):
         smoke.main()
     assert check.call_count == 2
+    assert "Service readiness: not ready." in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
     ("rows", "state"),
-    [(point("1"), "ready"), (point("0"), "not ready"), ([], "unknown")],
-    ids=["ready", "not-ready", "no-readiness-gauge"],
+    [
+        (point("1"), "ready"),
+        (point("0"), "not ready"),
+        ([], "unknown"),
+        (smoke.SmokeFailure("datasource unavailable"), "unknown (datasource unavailable)"),
+        (ValueError("private-backend-detail"), "unknown (malformed or unavailable monitoring data)"),
+    ],
+    ids=["ready", "not-ready", "no-readiness-gauge", "safe-query-failure", "unsafe-query-failure"],
 )
 def test_readiness_is_reported_and_a_missing_gauge_is_unknown(rows, state):
-    with patch.object(smoke, "query", return_value=rows) as query:
+    with patch.object(smoke, "query", side_effect=[rows]) as query:
         assert smoke.readiness("http://localhost", target=TARGET) == state
     assert query.call_args.args[1] == smoke.service_query(smoke.READY_QUERY, TARGET)
 

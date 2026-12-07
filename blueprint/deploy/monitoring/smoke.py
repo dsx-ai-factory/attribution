@@ -153,8 +153,9 @@ def readiness(grafana_url: str, *, target: str) -> str:
     """Report Service readiness without judging it; a Service without the gauge is unknown, not failed."""
     try:
         rows = query(grafana_url, service_query(READY_QUERY, target))
-    except SmokeFailure:
-        return "unknown"
+    except ValueError as error:
+        reason = str(error) if isinstance(error, SmokeFailure) else "malformed or unavailable monitoring data"
+        return f"unknown ({reason})"
     if len(rows) != 1:
         return "unknown"
     return "ready" if rows[0].value == 1 else "not ready"
