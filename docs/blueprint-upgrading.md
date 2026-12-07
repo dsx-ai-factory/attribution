@@ -199,3 +199,34 @@ error class, status and reason phrase, for example
 instead of including the response headers and body. Other errors, such as
 transport errors, keep their text. For what each field means, refer to
 [Missing signals and data gaps](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/ATTRIBUTION_GUIDE.md#missing-signals-and-data-gaps).
+
+## Pod log cap validation in kubectl_logs
+
+This change affects callers upgrading from versions where the `kubectl_logs`
+log connector accepted a `max_bytes_per_pod` value that is not a positive
+size:
+
+- `0`, a TOML `false`, or a size string that rounds down to 0 bytes, such as
+  `"0.5"`, kept each pod's whole log;
+- a negative TOML integer `-N` dropped the first `N` bytes of each pod log;
+- a TOML `true` kept only the last byte.
+
+Any other value that is not a size, such as the TOML float `1.5`, the string
+`16XB`, or `-1` set from the CLI or environment, stopped the command with a
+Python traceback.
+
+Each of these values is now a configuration error. The command exits with
+code 2 and names the setting and the value, for example:
+
+```text
+nvidia-attribution-blueprint: error: log.applog.kubectl_logs.max_bytes_per_pod must be a positive byte count or size string such as 16MB, got 0
+```
+
+Set a positive cap, or remove the setting to keep the 16 MiB default.
+Configuration cannot disable the cap.
+
+### Direct connector callers
+
+`KubectlLogsConnector` raises `ValueError` when `max_bytes_per_pod` is 0,
+negative, or a size string that rounds down to 0 bytes, and `TypeError` when
+it is a boolean. `None` still disables the cap.

@@ -339,6 +339,39 @@ def test_invalid_slurm_cluster_tz_reports_cli_error(tmp_path, capsys, clean_env)
     assert "Traceback" not in captured.err
 
 
+_CAP_FROM_CLI = ["--connector", "log", "applog", "kubectl_logs", "max_bytes_per_pod"]
+
+
+@pytest.mark.parametrize(
+    ("toml_setting", "cli_args", "shown"),
+    [
+        pytest.param("max_bytes_per_pod = 0", [], "0", id="zero"),
+        pytest.param("max_bytes_per_pod = -1", [], "-1", id="negative"),
+        pytest.param("max_bytes_per_pod = true", [], "True", id="boolean"),
+        pytest.param("", [*_CAP_FROM_CLI, "0"], "'0'", id="zero-from-cli"),
+        pytest.param("", [*_CAP_FROM_CLI, "-1"], "'-1'", id="negative-from-cli"),
+    ],
+)
+def test_kubectl_logs_cap_that_is_not_a_positive_size_reports_cli_error(
+    toml_setting, cli_args, shown, tmp_path, capsys, monkeypatch, clean_env
+):
+    """A cap of 0 would keep each pod's whole log, and a negative one would cut its head."""
+    monkeypatch.setenv("PYTHON_COLORS", "0")  # Python 3.14 colours argparse errors under FORCE_COLOR
+    cfg = tmp_path / "kubectl-logs-cap.toml"
+    cfg.write_text(f'[log.applog]\ncomponent = "kubectl_logs"\n[log.applog.kubectl_logs]\n{toml_setting}\n')
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--config", str(cfg), *cli_args])
+
+    captured = capsys.readouterr()
+    assert exc.value.code == 2
+    assert (
+        "error: log.applog.kubectl_logs.max_bytes_per_pod must be a positive byte count "
+        f"or size string such as 16MB, got {shown}\n"
+    ) in captured.err
+    assert "Traceback" not in captured.err
+
+
 def test_malformed_toml_reports_cli_error_without_traceback(tmp_path, capsys, clean_env):
     cfg = tmp_path / "bad.toml"
     cfg.write_text('[attribution\nservice_url = "http://127.0.0.1:8000"\n')

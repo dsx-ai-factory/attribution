@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from attribution_blueprint import mca_registry
 from attribution_blueprint.connectors.logs.kubectl_logs import KubectlLogsConnector
 from attribution_blueprint.types import Source
 
@@ -189,6 +190,28 @@ def test_truncates_large_bodies_to_last_n_bytes(mocker):
     # 60000-byte noise prefix is fully discarded; only a tail of "noise"
     # lines that still fit under the cap (alongside the crash output)
     # survives. The byte-length assertion above is the load-bearing check.
+
+
+def test_a_configured_cap_of_one_byte_keeps_the_last_byte(mocker):
+    _stub_logs(mocker, {"train-abc-trainer-0-0": "rank=1"})
+    conn = mca_registry.get_component("log", "kubectl_logs").build(
+        {"max_bytes_per_pod": 1}, ctx={"framework": "log", "source": Source.APPLOG}
+    )
+    obs = conn.collect(_ctx(pod_names=["train-abc-trainer-0-0"]))
+    assert _text(obs[0]) == "1"
+
+
+@pytest.mark.parametrize(
+    ("cap", "error"),
+    [
+        pytest.param(0, ValueError, id="zero"),
+        pytest.param(-1, ValueError, id="negative"),
+        pytest.param(True, TypeError, id="boolean"),
+    ],
+)
+def test_the_connector_rejects_a_cap_that_is_not_a_positive_size(cap, error):
+    with pytest.raises(error, match="size must be"):
+        KubectlLogsConnector(max_bytes_per_pod=cap)
 
 
 def test_since_time_bounds_to_context_start(mocker):
