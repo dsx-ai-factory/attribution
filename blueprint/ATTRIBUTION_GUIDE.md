@@ -18,7 +18,7 @@ section. It is part of the distributed source tree.
 
 ## Missing signals and data gaps
 
-Attribution output quality scales with the quantity and coverage of the logs the Service sees. If a signal source is missing entirely (no PromQL backend configured, Loki not reachable, sacct StdOut paths not resolvable), the affected collector reports zero observations in `connector_reports` and the rules that depended on that source don't fire. Attribution continues on partial evidence by design: if a collector errors or a collected observation fails to reach the Service, the verdict is still issued. Delivery outcomes are recorded in `ingestion_reports`, one entry per connector in the same order as `connector_reports`, and the verdict-level flag is `evidence_status`:
+Attribution output quality scales with the quantity and coverage of the logs the Service sees. If a signal source is missing entirely, the rules that depended on that source do not fire. A source with no configured collector, such as one with no PromQL backend configured, has no entry in `connector_reports`. When Loki is not reachable, its collector reports `status: "error"` with `observation_count: 0`. When sacct StdOut paths are not resolvable, the collector that reads them skips those paths and still reports `status: "ok"`. Attribution continues on partial evidence by design: if a collector errors or a collected observation fails to reach the Service, the verdict is still issued. Delivery outcomes are recorded in `ingestion_reports`, one entry per connector in the same order as `connector_reports`, and the verdict-level flag is `evidence_status`:
 
 | `evidence_status` | When |
 |---|---|
@@ -26,7 +26,13 @@ Attribution output quality scales with the quantity and coverage of the logs the
 | `partial` | Some collector or ingestion report has a `status` other than `ok`, but at least one connector delivered evidence (an ingestion report with `attempted > 0` and `status` of `ok` or `partial`). |
 | `none` | No evidence was confirmed as accepted: the collectors returned no observations, or every ingestion report has `status` of `error` or `empty`. |
 
-**NOTE:** Anything other than `complete` means the verdict was issued without some of its evidence. Check `connector_reports` and `ingestion_reports` for the connector and reason.
+**NOTE:** An empty result is not by itself missing or failed evidence. A collector whose queries or reads succeed but return no records reports `status: "ok"` with `observation_count: 0`, and its ingestion report has `status: "empty"`, so `evidence_status` is `partial` or `none`. The source may hold no records for that workload. Check `connector_reports` and `ingestion_reports` for the connector and reason, and the run logs for warnings.
+
+`complete` means that every collector and every ingestion report has `status: "ok"`. It does not prove that every expected log or telemetry record exists: a successful query returns only the records that the source holds. An ingestion report can also be `ok` when the Service discarded some delivered entries, which `dropped` counts by reason. A connector can also skip or cut records without reporting it in `connector_reports`, for example in the cases below. They do not by themselves change its `status`, so `evidence_status` can still be `complete` when that connector delivers any evidence:
+
+* `kubectl_logs` treats a `kubectl logs` call that exits with a non-zero code or times out after `timeout_seconds` as empty output: it logs a warning and skips that pod.
+* When a file's own permissions deny `local_file` reading it, or a directory's own permissions deny listing it, it logs a warning and skips it. It does the same for a `.jsonl` file with a line that is not JSON.
+* `kubectl_logs` keeps only the last `max_bytes_per_pod` of each pod's log, and `local_file` only the last `max_bytes` of each file. Neither logs a warning when it cuts a log.
 
 Each entry in `ingestion_reports` describes one connector's delivery to the Service:
 
@@ -53,7 +59,7 @@ Each entry in `ingestion_reports` describes one connector's delivery to the Serv
 Two further consequences:
 
 * **Coverage matters more than completeness.** Better to have applog from Loki and node_metrics from Prometheus than to wait until syslog is also wired up. Attribution returns a verdict from whatever it has.
-* **The `connector_reports` field is the collector coverage record.** A diagnosis that ran with one collector erroring out is honestly different from one that ran with all collectors green. Downstream consumers should inspect `connector_reports`, `ingestion_reports`, and `evidence_status` when treating verdicts as evidence.
+* **The `connector_reports` field is the collector coverage record.** A diagnosis that ran with one collector erroring out is honestly different from one that ran with all collectors green. Downstream consumers should inspect `connector_reports`, `ingestion_reports`, `evidence_status`, and the run logs when treating verdicts as evidence.
 
 ## Taxonomy: terminal_state and sub_domain
 
