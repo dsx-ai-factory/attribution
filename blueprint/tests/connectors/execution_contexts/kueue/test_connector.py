@@ -513,6 +513,24 @@ def test_discover_by_ids_carries_zero_gpu_count_for_cpu_only_kueue_workload(mock
         ),
         pytest.param(
             1,
+            {
+                "requests": {"nvidia.com/mig-1g.10gb": "2"},
+                "limits": {"nvidia.com/mig-1g.10gb": "2", "nvidia.com/gpu": "1"},
+            },
+            3,
+            id="whole_gpu_declared_only_in_limits_still_counts_next_to_requested_instances",
+        ),
+        pytest.param(
+            1,
+            {
+                "requests": {"nvidia.com/gpu": "1", "nvidia.com/mig-1g.10gb": "2"},
+                "limits": {"nvidia.com/gpu": "1", "nvidia.com/mig-1g.10gb": "2"},
+            },
+            3,
+            id="a_resource_in_both_requests_and_limits_counts_once",
+        ),
+        pytest.param(
+            1,
             {"requests": {"nvidia.com/mig-1g.10gb": "0"}},
             0,
             id="zero_instances",

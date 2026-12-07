@@ -569,16 +569,21 @@ def _resource_gpu_count(resources: object) -> int:
 
 
 def _container_gpu_count(container: object) -> int:
-    """Return GPU count requested by one container, falling back to limits when requests are absent."""
+    """Return GPU count requested by one container, taking limits for resources that have no request."""
     if not isinstance(container, dict):
         return 0
     resources = container.get("resources")
     if not isinstance(resources, dict):
         return 0
-    requests_count = _resource_gpu_count(resources.get("requests"))
-    if requests_count > 0:
-        return requests_count
-    return _resource_gpu_count(resources.get("limits"))
+    requests = resources.get("requests")
+    limits = resources.get("limits")
+    # Per resource, a request overrides the limit and a limit fills the gaps, so a whole GPU that is declared
+    # only as a limit still counts next to MIG instances that are requested.
+    effective = {
+        **(limits if isinstance(limits, dict) else {}),
+        **(requests if isinstance(requests, dict) else {}),
+    }
+    return _resource_gpu_count(effective)
 
 
 def _workload_gpu_count(workload: dict) -> int | None:
