@@ -49,9 +49,10 @@ If every attempted query fails without returning a response, the first request
 exception propagates as an error. Reordering queries does not turn retained
 evidence into a complete collection or prevent later queries from running.
 
-Missing template arguments, malformed response records, and rows with invalid
-`_time` or non-string `_msg` also report partial coverage. Blank response lines
-are ignored. When no valid entries remain, partial collection carries no observations.
+A missing template argument while another query returns a response, malformed
+response records, and rows with invalid `_time` or non-string `_msg` also
+report partial coverage. Blank response lines are ignored. When no valid
+entries remain, partial collection carries no observations.
 
 ## Loki and PromQL partial collection reporting
 
@@ -66,8 +67,8 @@ full page.
 ### Direct connector callers
 
 `LokiConnector.collect()` and `PromQLMetricsConnector.collect()` now raise
-`PartialCollectionError` when one configured query fails while another
-returns, or when a template argument is missing, and keep the observations of
+`PartialCollectionError` when one configured query fails or a template
+argument is missing while another query returns, and keep the observations of
 the queries that returned. Only request failures count: a transport, HTTP or
 JSON error (`RequestException`), which for Loki includes a response without a
 result list (`InvalidJSONError`), and for PromQL an HTTP 2xx response without
@@ -113,7 +114,7 @@ instead of possibly raising `AttributeError`.
 
 The Blueprint orchestrator records these collections as `partial` in
 `connector_reports`. Loki no longer counts a `window_start` truncation in the
-`attribution.connector.query.truncations` metric; VictoriaLogs still does.
+`attribution.connector.query.truncations` metric.
 Loki now also counts `timestamp_tie`, which includes a full page that holds
 only entries at the window start, and `request_error`.
 
@@ -215,3 +216,73 @@ error class, status and reason phrase, for example
 instead of including the response headers and body. Other errors, such as
 transport errors, keep their text. For what each field means, refer to
 [Missing signals and data gaps](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/ATTRIBUTION_GUIDE.md#missing-signals-and-data-gaps).
+
+## Loki, PromQL and VictoriaLogs query sets where no template renders
+
+This change affects callers upgrading from versions where a Loki, PromQL or
+VictoriaLogs query set in which every template was skipped for a missing
+argument was not reported as an error. VictoriaLogs raised
+`PartialCollectionError` with no observations. Loki and PromQL did the same
+after the
+[partial collection reporting](#loki-and-promql-partial-collection-reporting)
+change above, and returned an empty list before it. No query ran, so the cause
+is the configuration, not partial evidence.
+
+### Direct connector callers
+
+`LokiConnector.collect()`, `PromQLMetricsConnector.collect()` and
+`VictoriaLogsConnector.collect()` raise `MCAError` from
+`attribution_blueprint.exceptions` when the template set is not empty and
+every template is skipped because it has a named placeholder with no value,
+such as a key missing from `query_kwargs`. For VictoriaLogs with
+`cluster_from_context`, this includes a `{cluster}` placeholder when neither
+`query_kwargs` nor the execution context has a cluster. No request is sent.
+The message names the connector and each skipped template with its missing
+argument, for example
+`no loki query template rendered: query 0 is missing 'service_name'`.
+`MCAError` is not a `PartialCollectionError`, so handle it where you handle
+other collection errors.
+
+This change leaves these cases as they are:
+
+- A skipped template while another query returns a response still raises
+  `PartialCollectionError` with the observations of the queries that returned.
+- When a template is skipped and every query that rendered fails, the first
+  request error still propagates.
+- An empty template set, such as `queries = []` for a Loki or VictoriaLogs
+  source with bundled templates, still runs no query and returns an empty
+  list, so its report stays `"ok"`. That set asks for no query, so nothing is
+  missing; a skipped template is a query that was asked for but could not run.
+- `PromQLMetricsConnector.collect()` still returns an empty list for a
+  context without nodes, before it renders any template.
+
+### Report consumers
+
+The Blueprint orchestrator records such a collection in `connector_reports`
+with `status: "error"` and the `MCAError` message as the `reason`. It was
+`"partial"`, or `"ok"` for Loki and PromQL before the partial collection
+reporting change. The orchestrator logs a warning that the collector failed,
+with the same message. `observation_count` stays `0`, and `evidence_status`,
+`ingestion_reports` and the verdict do not change.
+
+## VictoriaLogs window start reread
+
+This change affects callers upgrading from versions where a VictoriaLogs query
+whose full page reached the start of its window stopped there, and the
+collection was `partial` because entries at that timestamp might not have fit
+on the page.
+
+VictoriaLogs' `end` is exclusive, so the next page now ends at the window start
+plus 1 ns and reads the entries at that timestamp again; the repeated rows are
+deduplicated. When nothing else is missing, `VictoriaLogsConnector.collect()`
+returns the observations instead of raising `PartialCollectionError`, and the
+Blueprint orchestrator records the collection as `ok` instead of `partial`.
+
+When that next page is also full, it holds only entries at the window start, so
+the query stops with a timestamp tie and the collection stays `partial`. When
+the `max_pages` budget leaves no page for that reread, the query stops at the
+page limit and the collection also stays `partial`. The
+`attribution.connector.query.truncations` metric counts these as
+`timestamp_tie` and `page_limit`, and no longer has a `window_start` reason.
+`QueryTruncation` in `attribution_blueprint.telemetry` no longer has
+`WINDOW_START`.

@@ -141,8 +141,10 @@ class PromQLMetricsConnector:
     def collect(self, context: ExecutionContext) -> list[Observation]:
         """Render queries and combine samples into one observation, or none without nodes/data.
 
-        Missing template keys are logged and skipped; query, time-validation,
-        context-cluster and sample-conversion exceptions propagate.
+        Missing template keys are logged and skipped; MCAError is raised when every template of a non-empty set is
+        skipped. When every rendered query fails with RequestException or PromQLStatusError, the first failure
+        propagates; otherwise such a failure or a skipped template raises PartialCollectionError with the
+        observations. Time-validation, context-cluster and sample-conversion exceptions propagate.
         """
         # Drop empty strings: `re.escape("")` is `""`, which would render the
         # selector as `net_host_name=~""` and match every series in the cluster.
@@ -163,6 +165,7 @@ class PromQLMetricsConnector:
         issues: list[str] = []
         first_error: Exception | None = None
         answered = 0
+        skipped_templates = 0
         for name, tmpl in self._templates.items():
             try:
                 query = tmpl.format(
@@ -175,6 +178,7 @@ class PromQLMetricsConnector:
             except KeyError as e:
                 logger.warning(f"promql template {name!r} missing kwarg {e}; skipping")
                 issues.append(f"template {name!r} is missing {e}")
+                skipped_templates += 1
                 continue
             # One failed query leaves the others' evidence usable; the collection is then partial, not ok.
             try:
@@ -188,6 +192,8 @@ class PromQLMetricsConnector:
                 continue
             answered += 1
 
+        if skipped_templates and skipped_templates == len(self._templates):
+            raise MCAError(f"no promql query template rendered: {'; '.join(issues)}")
         if first_error is not None and answered == 0:
             raise first_error
         observations = self._observations(context, samples)

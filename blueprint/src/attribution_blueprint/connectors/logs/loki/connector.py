@@ -9,7 +9,7 @@ from attribution_blueprint.connectors.auth import Auth
 from attribution_blueprint.connectors.logs import DEFAULT_TIME_INTERVAL, log_observation, unix_ns
 from attribution_blueprint.connectors.logs.envelope import extract_body_and_node as _extract_body_and_node
 from attribution_blueprint.connectors.logs.loki.templates import TEMPLATES
-from attribution_blueprint.exceptions import PartialCollectionError
+from attribution_blueprint.exceptions import MCAError, PartialCollectionError
 from attribution_blueprint.telemetry import MeteredSession, QueryTruncation, record_paginated_query
 from attribution_blueprint.types import (
     ExecutionContext,
@@ -104,6 +104,13 @@ class LokiConnector:
         return self._source
 
     def collect(self, context: ExecutionContext) -> list[Observation]:
+        """Combine the values the configured queries return into one observation, or none when they return no value.
+
+        Raises:
+            MCAError: Every configured query template is missing an argument, so no query ran.
+            PartialCollectionError: Paging or a configured query was incomplete; retains available observations.
+            RequestException: Every attempted query failed without returning a response.
+        """
         # The service requires aware datetimes; reject naive at the boundary
         # rather than propagating them into the wire and triggering a 500.
         start = assert_aware(context["start_time"], "start_time")
@@ -122,6 +129,7 @@ class LokiConnector:
         first_error: Exception | None = None
         answered = 0
         truncations: set[QueryTruncation] = set()
+        skipped_templates = 0
         for index, tmpl in enumerate(self._templates):
             try:
                 query = tmpl.format(
@@ -131,6 +139,7 @@ class LokiConnector:
             except KeyError as e:
                 logger.warning(f"loki template missing kwarg {e}; skipping query")
                 issues.append(f"query {index} is missing {e}")
+                skipped_templates += 1
                 continue
 
             query = self._inject_node_filter(query, nodes)
@@ -147,6 +156,8 @@ class LokiConnector:
             truncations |= query_truncations
             all_streams.extend(streams)
 
+        if skipped_templates and skipped_templates == len(self._templates):
+            raise MCAError(f"no loki query template rendered: {'; '.join(issues)}")
         if first_error is not None and answered == 0:
             raise first_error
         observations = (
