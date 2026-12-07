@@ -343,20 +343,27 @@ _CAP_FROM_CLI = ["--connector", "log", "applog", "kubectl_logs", "max_bytes_per_
 
 
 @pytest.mark.parametrize(
-    ("toml_setting", "cli_args", "shown"),
+    ("toml_setting", "cli_args", "env", "shown"),
     [
-        pytest.param("max_bytes_per_pod = 0", [], "0", id="zero"),
-        pytest.param("max_bytes_per_pod = -1", [], "-1", id="negative"),
-        pytest.param("max_bytes_per_pod = true", [], "True", id="boolean"),
-        pytest.param("", [*_CAP_FROM_CLI, "0"], "'0'", id="zero-from-cli"),
-        pytest.param("", [*_CAP_FROM_CLI, "-1"], "'-1'", id="negative-from-cli"),
+        pytest.param("max_bytes_per_pod = 0", [], {}, "0", id="zero"),
+        pytest.param("max_bytes_per_pod = -1", [], {}, "-1", id="negative"),
+        pytest.param("max_bytes_per_pod = true", [], {}, "True", id="true"),
+        pytest.param("max_bytes_per_pod = false", [], {}, "False", id="false"),
+        pytest.param("max_bytes_per_pod = 1.5", [], {}, "1.5", id="float"),
+        pytest.param('max_bytes_per_pod = ""', [], {}, "''", id="empty-string"),
+        pytest.param('max_bytes_per_pod = "0.5"', [], {}, "'0.5'", id="fraction-rounding-to-zero"),
+        pytest.param('max_bytes_per_pod = "16XB"', [], {}, "'16XB'", id="unknown-suffix"),
+        pytest.param("", [*_CAP_FROM_CLI, "0"], {}, "'0'", id="zero-from-cli"),
+        pytest.param("", [*_CAP_FROM_CLI, "-1"], {}, "'-1'", id="negative-from-cli"),
+        pytest.param("", [], {"NVAB_LOG_APPLOG_KUBECTL_LOGS_MAX_BYTES_PER_POD": "-1"}, "'-1'", id="negative-from-env"),
     ],
 )
 def test_kubectl_logs_cap_that_is_not_a_positive_size_reports_cli_error(
-    toml_setting, cli_args, shown, tmp_path, capsys, monkeypatch, clean_env
+    toml_setting, cli_args, env, shown, tmp_path, capsys, monkeypatch, clean_env, mocker
 ):
     """A cap of 0 would keep each pod's whole log, and a negative one would cut its head."""
     monkeypatch.setenv("PYTHON_COLORS", "0")  # Python 3.14 colours argparse errors under FORCE_COLOR
+    mocker.patch.dict("os.environ", env)
     cfg = tmp_path / "kubectl-logs-cap.toml"
     cfg.write_text(f'[log.applog]\ncomponent = "kubectl_logs"\n[log.applog.kubectl_logs]\n{toml_setting}\n')
 

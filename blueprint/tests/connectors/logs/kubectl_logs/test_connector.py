@@ -18,6 +18,8 @@ import pytest
 
 from attribution_blueprint import mca_registry
 from attribution_blueprint.connectors.logs.kubectl_logs import KubectlLogsConnector
+from attribution_blueprint.exceptions import MCAError
+from attribution_blueprint.mca import build_config
 from attribution_blueprint.types import Source
 
 
@@ -206,12 +208,22 @@ def test_a_configured_cap_of_one_byte_keeps_the_last_byte(mocker):
     [
         pytest.param(0, ValueError, id="zero"),
         pytest.param(-1, ValueError, id="negative"),
+        pytest.param("0.5", ValueError, id="fraction-rounding-to-zero"),
         pytest.param(True, TypeError, id="boolean"),
     ],
 )
 def test_the_connector_rejects_a_cap_that_is_not_a_positive_size(cap, error):
     with pytest.raises(error, match="size must be"):
         KubectlLogsConnector(max_bytes_per_pod=cap)
+
+
+def test_an_explicit_none_cap_in_python_settings_is_a_configuration_error():
+    settings = {"log": {"applog": {"component": "kubectl_logs", "kubectl_logs": {"max_bytes_per_pod": None}}}}
+    with pytest.raises(MCAError) as exc:
+        build_config(settings)
+    assert str(exc.value) == (
+        "log.applog.kubectl_logs.max_bytes_per_pod must be a positive byte count or size string such as 16MB, got None"
+    )
 
 
 def test_since_time_bounds_to_context_start(mocker):

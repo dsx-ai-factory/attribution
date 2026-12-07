@@ -225,6 +225,13 @@ nvidia-attribution-blueprint: error: log.applog.kubectl_logs.max_bytes_per_pod m
 Set a positive cap, or remove the setting to keep the 16 MiB default.
 Configuration cannot disable the cap.
 
+### Python callers of build_config
+
+`None` for `max_bytes_per_pod` in a settings mapping passed to `build_config`
+disabled the cap. `build_config` now raises `MCAError` for it, as for the
+values above, with a message that names the setting and the value. Remove the
+key to keep the 16 MiB default, or set a positive cap.
+
 ### Direct connector callers
 
 `KubectlLogsConnector` raises `ValueError` when `max_bytes_per_pod` is 0,
