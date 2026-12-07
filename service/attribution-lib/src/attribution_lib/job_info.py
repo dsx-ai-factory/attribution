@@ -26,7 +26,7 @@ from attribution_lib.exceptions import (
 )
 from attribution_lib.execution_cancellation import ExecutionCancellation
 from attribution_lib.hostlist import parse_hostlist
-from attribution_lib.nodename_utils import is_ipv4, is_ipv6
+from attribution_lib.nodename_utils import canonical_ip
 from attribution_lib.observation import Context as ObservationContext
 from attribution_lib.observation.inbound import (
     Format as ObservationFormat,
@@ -180,8 +180,8 @@ class JobInfo(NamedTuple):
     # observations scoped to non-job cluster resources, where rules can consume
     # it through normal event, scrub, and cascade processing. Remove this field then.
     cluster_incident_context: Optional[ClusterIncidentContext] = None
-    # IP addresses that log lines name, such as Ray prefixes and NCCL peers, mapped to lowercase
-    # node names. A node may be outside `nodes`, because a peer can run on another job's node.
+    # Canonical IP addresses that log lines name, such as Ray prefixes and NCCL peers, mapped to
+    # lowercase node names. A node may be outside `nodes`, because a peer can run on another job's node.
     address_nodes: dict[str, str] | None = None
 
     @property
@@ -313,8 +313,9 @@ class JobInfo(NamedTuple):
         Returns:
             The node name, a normalized hostname, or the IP if nothing maps it.
         """
-        if self.address_nodes is not None and (node := self.address_nodes.get(ip_or_hostname)) is not None:
-            return node
+        if self.address_nodes is not None and (ip := canonical_ip(ip_or_hostname)) is not None:
+            if (node := self.address_nodes.get(ip)) is not None:
+                return node
         return utils.get_hostname(ip_or_hostname)
 
     def ray_emitter_node(self, line: str) -> Optional[str]:
@@ -680,19 +681,21 @@ class JobInfoBuilder:
         return self
 
     def address_nodes(self, in_address_nodes: Mapping[str, str]) -> "JobInfoBuilder":
-        """Set the map from IP addresses to node names, lowercasing the names.
+        """Set the map from IP addresses to node names, storing IPs in canonical form and names in lowercase.
 
         Raises:
-            JobInfoInvalidAddressNodesError: If a key is not an IP address or a node name is empty.
+            JobInfoInvalidAddressNodesError: If a key is not an IP address, a node name is empty, or two
+                spellings of one IP name different nodes.
         """
         if self._address_nodes is not None:
             raise JobInfoDuplicateFieldError("address_nodes")
         validated: dict[str, str] = {}
         for address, node in in_address_nodes.items():
+            ip = canonical_ip(address)
             name = node.strip().lower()
-            if not (is_ipv4(address) or is_ipv6(address)) or not name:
+            if ip is None or not name or validated.get(ip, name) != name:
                 raise JobInfoInvalidAddressNodesError(address, node)
-            validated[address] = name
+            validated[ip] = name
         self._address_nodes = validated
         return self
 

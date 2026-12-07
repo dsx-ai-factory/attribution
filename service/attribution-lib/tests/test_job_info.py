@@ -618,10 +618,21 @@ class TestJobInfoAddressNodes:
     def test_defaults_to_none(self, simple_job_factory):
         assert simple_job_factory().address_nodes is None
 
-    def test_node_names_are_lowercase(self, timezone):
-        job_info = self._job(timezone, {"2001:db8::1": "Node-2", "192.0.2.1": " NODE-1 "})
+    def test_ips_are_canonical_and_node_names_lowercase(self, timezone):
+        job_info = self._job(timezone, {"2001:0DB8:0:0:0:0:0:1": "Node-2", "192.0.2.1": " NODE-1 "})
 
         assert job_info.address_nodes == {"2001:db8::1": "node-2", "192.0.2.1": "node-1"}
+
+    def test_lookup_matches_any_spelling_of_the_ip(self, timezone):
+        job_info = self._job(timezone, {"2001:db8::1": "node-2"})
+
+        assert job_info.get_hostname("2001:0db8:0:0:0:0:0:1") == "node-2"
+
+    def test_rejects_two_spellings_of_one_ip_naming_different_nodes(self, timezone):
+        builder = _builder(timezone, node_to_ranks={"node-1": [0]})
+
+        with pytest.raises(JobInfoInvalidAddressNodesError):
+            builder.address_nodes({"2001:db8::1": "node-1", "2001:0db8::1": "node-2"})
 
     @pytest.mark.parametrize(
         ("address", "node"),

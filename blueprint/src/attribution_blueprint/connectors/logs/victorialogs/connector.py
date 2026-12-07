@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import UTC, datetime
+from ipaddress import ip_address
 from typing import Mapping
 
 from loguru import logger
@@ -407,11 +408,25 @@ def _rows_to_entries(
         if resources:
             entry["resources"] = resources
         entries_with_timestamps.append((timestamp, entry))
-        address = row.get(ip_field) if ip_field else None
-        if isinstance(address, str) and address and node is not None:
+        address = _row_ip(row, ip_field) if ip_field else None
+        if address is not None and node is not None:
             # Envelope hostnames are not normalized; one node spelled two ways must not look ambiguous.
             address_node_sets.setdefault(address, set()).add(node.lower())
 
     entries_with_timestamps.sort(key=lambda item: item[0])
     entries = [entry for _, entry in entries_with_timestamps]
     return entries, skipped, address_node_sets
+
+
+def _row_ip(row: dict, ip_field: str) -> str | None:
+    """Return the row's ``ip_field`` value in canonical form, or None if it is not an IP address.
+
+    The service rejects a job whose address map has a non-IP key, so one bad row must not reach it.
+    """
+    value = row.get(ip_field)
+    if not isinstance(value, str):
+        return None
+    try:
+        return str(ip_address(value))
+    except ValueError:
+        return None
