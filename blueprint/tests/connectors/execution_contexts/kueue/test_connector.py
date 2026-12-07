@@ -481,18 +481,54 @@ def test_discover_by_ids_carries_zero_gpu_count_for_cpu_only_kueue_workload(mock
 @pytest.mark.parametrize(
     ("pod_count", "resources", "expected_gpu_count"),
     [
-        # One MIG instance per pod.
-        (1, {"requests": {"cpu": "4", "nvidia.com/mig-1g.10gb": "1"}}, 1),
-        # Every pod of the pod set requests its own instances.
-        (2, {"requests": {"cpu": "4", "nvidia.com/mig-1g.10gb": "3"}}, 6),
-        # Mixed profiles in one container each count their instances.
-        (1, {"requests": {"nvidia.com/mig-1g.10gb": "2", "nvidia.com/mig-3g.40gb": "1"}}, 3),
-        # A whole GPU and a MIG instance are different devices, so both count.
-        (1, {"requests": {"nvidia.com/gpu": "1", "nvidia.com/mig-2g.20gb": "1"}}, 2),
-        # Limits are used when the container declares no requests.
-        (1, {"limits": {"nvidia.com/mig-1g.10gb": "2"}}, 2),
-        # Resources that only resemble MIG profiles are not GPUs.
-        (1, {"requests": {"cpu": "4", "example.com/mig-1g.10gb": "1", "nvidia.com/migration": "1"}}, 0),
+        pytest.param(
+            1,
+            {"requests": {"cpu": "4", "nvidia.com/mig-1g.10gb": "1"}},
+            1,
+            id="one_instance_per_pod",
+        ),
+        pytest.param(
+            2,
+            {"requests": {"cpu": "4", "nvidia.com/mig-1g.10gb": "3"}},
+            6,
+            id="every_pod_of_the_pod_set_requests_its_own_instances",
+        ),
+        pytest.param(
+            1,
+            {"requests": {"nvidia.com/mig-1g.10gb": "2", "nvidia.com/mig-3g.40gb": "1"}},
+            3,
+            id="mixed_profiles_each_count_their_instances",
+        ),
+        pytest.param(
+            1,
+            {"requests": {"nvidia.com/gpu": "1", "nvidia.com/mig-2g.20gb": "1"}},
+            2,
+            id="whole_gpu_and_mig_instance_are_different_devices",
+        ),
+        pytest.param(
+            1,
+            {"limits": {"nvidia.com/mig-1g.10gb": "2"}},
+            2,
+            id="limits_are_used_when_requests_are_absent",
+        ),
+        pytest.param(
+            1,
+            {"requests": {"nvidia.com/mig-1g.10gb": "0"}},
+            0,
+            id="zero_instances",
+        ),
+        pytest.param(
+            1,
+            {"requests": {"nvidia.com/mig-1g.10gb": "two"}},
+            0,
+            id="non_integer_quantity_is_ignored",
+        ),
+        pytest.param(
+            1,
+            {"requests": {"cpu": "4", "example.com/mig-1g.10gb": "1", "nvidia.com/migration": "1"}},
+            0,
+            id="names_that_only_resemble_mig_profiles_are_not_gpus",
+        ),
     ],
 )
 def test_discover_by_ids_counts_mig_instance_requests_in_kueue_gpu_count(
