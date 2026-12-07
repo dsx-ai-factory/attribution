@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Export the Kubernetes daemon's readiness, disabled watches and unrecovered history gaps as metrics.
+"""Export the Kubernetes daemon's readiness, disabled watches, unrecovered history gaps and version as metrics.
 
 The gauges are read when the metrics are collected, such as at each scrape, so
 they always show the current state. A failure to read the store leaves the gap
@@ -18,6 +18,7 @@ from loguru import logger
 from opentelemetry import metrics
 from opentelemetry.metrics import CallbackOptions, Observation
 
+from attribution_blueprint.build_info import installed_version
 from attribution_blueprint.kubernetes.daemon.health import HealthState
 
 _meter = metrics.get_meter("attribution_blueprint")
@@ -34,7 +35,7 @@ class GapCounter(Protocol):
 
 
 class DaemonMetrics:
-    """Report one daemon's health through observable gauges."""
+    """Report one daemon's health and version through observable gauges."""
 
     def __init__(self, health: HealthState, store: GapCounter, cluster_id: str, namespace: str) -> None:
         """Keep what the gauges read.
@@ -52,6 +53,7 @@ class DaemonMetrics:
         # Scrapers attach their own cluster and namespace labels, which would rename these to exported_*; distinct
         # names keep both. The namespace keeps daemons of one cluster apart when no instance label is attached.
         self._labels = {"cluster_id": cluster_id, "watch_namespace": namespace}
+        self._version_labels = {**self._labels, "version": installed_version()}
 
     def register(self) -> None:
         """Register the gauges with the process meter."""
@@ -70,12 +72,21 @@ class DaemonMetrics:
             unit="{gap}",
             description="History gaps detected and not yet recovered.",
         )
+        _meter.create_observable_gauge(
+            "attribution.daemon.version_info",
+            callbacks=[self._version_info],
+            unit="1",
+            description="1 for the running version, named in the version label.",
+        )
 
     def _ready(self, _options: CallbackOptions) -> Iterable[Observation]:
         return [Observation(1 if self._health.ready() else 0, self._labels)]
 
     def _disabled(self, _options: CallbackOptions) -> Iterable[Observation]:
         return [Observation(len(self._health.disabled_watch_status()), self._labels)]
+
+    def _version_info(self, _options: CallbackOptions) -> Iterable[Observation]:
+        return [Observation(1, self._version_labels)]
 
     def _gaps(self, _options: CallbackOptions) -> Iterable[Observation]:
         try:

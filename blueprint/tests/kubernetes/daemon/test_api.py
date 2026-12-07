@@ -6,6 +6,7 @@ import socket
 import pytest
 import requests
 
+from attribution_blueprint import build_info
 from attribution_blueprint.kubernetes.daemon.client import KubernetesDaemonClient
 from attribution_blueprint.kubernetes.daemon.health import HealthState
 from attribution_blueprint.kubernetes.daemon.models import (
@@ -185,7 +186,8 @@ def test_unknown_path_returns_404(tmp_path):
     assert response.status_code == 404
 
 
-def test_readiness_reports_disabled_optional_watches(tmp_path):
+def test_readiness_reports_disabled_optional_watches(tmp_path, monkeypatch):
+    monkeypatch.setattr(build_info, "version", {"nvidia-attribution-blueprint": "0.1.0+12"}.__getitem__)
     store = SQLitePlacementStore(str(tmp_path / "placements.db"))
     state = HealthState()
     state.update(initial_list_complete=True)
@@ -203,6 +205,7 @@ def test_readiness_reports_disabled_optional_watches(tmp_path):
     assert response.status_code == 200
     assert response.json() == {
         "status": "ready",
+        "version": "0.1.0+12",
         "disabledWatches": {"jobsets": "api-not-found"},
     }
 

@@ -178,6 +178,13 @@ resource `kind`, accepts an optional `name`, and returns matching retained
 controller histories with resource snapshots, Pod placements, and watch
 coverage. Each history item exposes snapshots under the `snapshots` key.
 
+`/readyz` answers `200` when the daemon is ready and `503` when it is not. Its
+JSON body gives the `status`, the daemon's `version` and the `disabledWatches`.
+The version is that of the installed `nvidia-attribution-blueprint` package,
+or the version committed in the source when the package is not installed. The
+daemon also logs it when it starts, as
+`starting KubernetesDaemon version <version>`.
+
 ### Metrics
 
 Set `metrics.enabled=true` in the chart to serve a Prometheus scrape endpoint on
@@ -196,6 +203,10 @@ them:
 | `attribution_daemon_ready` | 1 while `/readyz` would report ready, otherwise 0. |
 | `attribution_daemon_watches_disabled` | Optional watches the daemon has disabled, such as for a missing API. |
 | `attribution_daemon_coverage_gaps` | History gaps detected and not yet recovered. Left out of a scrape when the store cannot be read. |
+| `attribution_daemon_version_info` | `1`, with the daemon's version in the `version` label. |
+
+If a scrape has no `attribution_daemon_version_info` sample, the running
+version is unknown.
 
 Set `metrics.podAnnotations` to the annotations your scraper uses to discover
 the endpoint.
