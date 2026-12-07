@@ -1109,7 +1109,7 @@ Fields:
 | `timestamps`          | No       | `true`          | Include timestamps in `kubectl logs` output.                                                     |
 | `previous`            | No       | `false`         | Read logs from a previous container instance.                                                    |
 | `since_context_start` | No       | `false`         | Add `--since-time` using the execution context start time.                                       |
-| `max_bytes_per_pod`   | No       | `16MB`          | Tail cap applied to each pod log. Accepts an integer byte count or a size string such as `16MB`. |
+| `max_bytes_per_pod`   | No       | `16MB`          | Tail cap applied to each pod log: a positive integer byte count or a size string such as `16MB`. |
 | `timeout_seconds`     | No       | `60`            | Timeout for each `kubectl logs` command.                                                         |
 
 
@@ -1134,7 +1134,8 @@ the log connector.
 
 Omitting `max_bytes_per_pod` keeps the default 16 MiB cap. It does not disable
 truncation. The current TOML configuration surface supports changing the cap,
-but not disabling it entirely.
+but not disabling it entirely. A value that is not a positive size, such as `0`,
+`-1` or `true`, is a configuration error.
 
 ## Metrics Collection
 
