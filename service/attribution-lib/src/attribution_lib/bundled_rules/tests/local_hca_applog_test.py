@@ -281,6 +281,35 @@ def test_discarded_ib_error_drops_its_bad_pair(run):
     assert [(pair["src_node"], pair["dst_node"]) for pair in reported] == [("node-a", "node-b")]
 
 
+class TestRunningJob:
+    """JobStateFallback runs after DropOrphanBadPairs and discards every symptom."""
+
+    @pytest.fixture
+    def job(self, simple_job_factory):
+        """Return a RUNNING job on the two test nodes.
+
+        Args:
+            simple_job_factory: Factory for test jobs.
+
+        Returns:
+            The job info.
+        """
+        return simple_job_factory(state="RUNNING", nodes=["node-a", "node-b"], ranks_per_node=1)
+
+    def test_running_job_drops_bad_pair(self, run):
+        """DropOrphanBadPairsFinal drops the pair whose symptom JobStateFallback discards."""
+        line = (
+            "node-a:1:2 [0] NCCL WARN NET/IB: Got completion from peer 192.0.2.2<10> with status=12 opcode=129 "
+            "len=4 vendor err 129 (Recv) localGid ::ffff:192.0.2.1 remoteGids::ffff:192.0.2.2 hca mlx5_0"
+        )
+        result, stream = run([(line, 0)])
+        assert "running without error" in result.symptoms
+        assert "IB Error-12 Vendor-129 (IBV_WC_RETRY_EXC_ERR)" not in result.symptoms
+        pairs = events(stream, "Application.bad_pair.complete") + events(stream, "Application.bad_pair.partial")
+        assert pairs == []
+        assert not result.collectors.get("bad_pairs")
+
+
 def test_logged_emitter_takes_precedence_over_declared_metadata(run):
     result, _ = run([(verb("ibv_query_qp").replace("node-a:", "node-c:"), 0)])
     assert set(exported(result)[0]) == {"node-c"}
