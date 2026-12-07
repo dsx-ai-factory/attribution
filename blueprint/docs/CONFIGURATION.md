@@ -1013,7 +1013,7 @@ reaches `limit`; rows at a page boundary are deduplicated. The collector report 
 returns a response, invalid response records or rows with invalid `_time` or
 non-string `_msg` are skipped, the page budget is exhausted, a later request
 fails after rows have been fetched, or a saturated response cannot advance past
-one timestamp, has no parseable `_time`, or reaches the window start. Available
+one timestamp or has no parseable `_time`. Available
 entries are retained. When every template is missing an argument, no query runs
 and the report is `error`. Other configured queries still run after HTTP errors
 or timeouts. If all attempted queries fail without a response, the first request
@@ -1312,21 +1312,18 @@ reasons is counted once under each of them.
 
 - `page_limit`: the query fetched its page budget of full pages (20 by default;
   VictoriaLogs reads it from `max_pages`). With the default `limit` of 5000, this
-  is 100,000 entries. Entries older than the last page are missing from the
-  observation. To avoid it, narrow the template query so that it matches fewer
-  entries. For VictoriaLogs, you can also raise `limit` if your backend accepts
-  larger responses, or raise `max_pages`.
+  is 100,000 entries. Entries older than the last page, and more entries at its
+  oldest timestamp, may be missing from the observation. To avoid it, narrow the
+  template query so that it matches fewer entries. For VictoriaLogs, you can
+  also raise `limit` if your backend accepts larger responses, or raise
+  `max_pages`.
 - `missing_timestamp`: a full VictoriaLogs page had no parseable `_time` field,
   or held only malformed records, so the connector cannot request the next page.
 - `timestamp_tie`: a full Loki or VictoriaLogs page held only entries with the
   newest timestamp the request could return. The connector cannot page within
-  one timestamp, so it skips past it, and entries with that timestamp that did
-  not fit on the page are missing. To avoid it, narrow the template query; for
-  VictoriaLogs you can also raise `limit` above the number of entries per
-  timestamp.
-- `window_start`: a full VictoriaLogs page reached the start of the time
-  window.
-  Entries at the start boundary may be missing.
+  one timestamp, so more entries with that timestamp may be missing. To avoid
+  it, narrow the template query; for VictoriaLogs you can also raise `limit`
+  above the number of entries per timestamp.
 - `request_error`: a Loki or VictoriaLogs request failed after earlier pages had
   succeeded. The query keeps the entries it has. If the first request fails, the
   query records nothing.

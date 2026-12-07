@@ -94,7 +94,6 @@ class QueryTruncation(StrEnum):
     PAGE_LIMIT = "page_limit"
     MISSING_TIMESTAMP = "missing_timestamp"
     TIMESTAMP_TIE = "timestamp_tie"
-    WINDOW_START = "window_start"
     REQUEST_ERROR = "request_error"
 
 

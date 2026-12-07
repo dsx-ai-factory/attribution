@@ -114,7 +114,7 @@ instead of possibly raising `AttributeError`.
 
 The Blueprint orchestrator records these collections as `partial` in
 `connector_reports`. Loki no longer counts a `window_start` truncation in the
-`attribution.connector.query.truncations` metric; VictoriaLogs still does.
+`attribution.connector.query.truncations` metric.
 Loki now also counts `timestamp_tie`, which includes a full page that holds
 only entries at the window start, and `request_error`.
 
@@ -248,6 +248,28 @@ with `status: "error"` and the `MCAError` message as the `reason`. It was
 reporting change. The orchestrator logs a warning that the collector failed,
 with the same message. `observation_count` stays `0`, and `evidence_status`,
 `ingestion_reports` and the verdict do not change.
+
+## VictoriaLogs window start reread
+
+This change affects callers upgrading from versions where a VictoriaLogs query
+whose full page reached the start of its window stopped there, and the
+collection was `partial` because entries at that timestamp might not have fit
+on the page.
+
+VictoriaLogs' `end` is exclusive, so the next page now ends at the window start
+plus 1 ns and reads the entries at that timestamp again; the repeated rows are
+deduplicated. When nothing else is missing, `VictoriaLogsConnector.collect()`
+returns the observations instead of raising `PartialCollectionError`, and the
+Blueprint orchestrator records the collection as `ok` instead of `partial`.
+
+When that next page is also full, it holds only entries at the window start, so
+the query stops with a timestamp tie and the collection stays `partial`. When
+the `max_pages` budget leaves no page for that reread, the query stops at the
+page limit and the collection also stays `partial`. The
+`attribution.connector.query.truncations` metric counts these as
+`timestamp_tie` and `page_limit`, and no longer has a `window_start` reason.
+`QueryTruncation` in `attribution_blueprint.telemetry` no longer has
+`WINDOW_START`.
 
 ## Kafka output uncertain delivery
 

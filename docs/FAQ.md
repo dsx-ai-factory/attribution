@@ -10,10 +10,10 @@ Bundled rules are validated with synthetic fixtures and regression tests before 
 
 ## How does attribution quality degrade when log coverage is incomplete?
 
-Attribution returns a verdict from whatever signal coverage it has. A collector that errors out or returns zero observations shows up in `connector_reports` with a status and reason. Observation submission failures after collection are logged and skipped by the Blueprint, but they are not represented in `connector_reports`. Rules that depend on the missing source don't fire. Two practical consequences:
+Attribution returns a verdict from whatever signal coverage it has. A collector that errors out shows up in `connector_reports` with `status: "error"` and a reason. One whose queries or reads succeed but return no records reports `status: "ok"` with `observation_count: 0`. Observation submission failures after collection are logged and skipped by the Blueprint, and recorded for each connector in `ingestion_reports`. The verdict-level `evidence_status` summarizes both reports. Rules that depend on the missing source don't fire. Two practical consequences:
 
 * **Coverage matters more than completeness.** Better to have applog from Loki and node_metrics from Prometheus than to wait until syslog is also wired up. Attribution returns useful verdicts on partial coverage.
-* **The `connector_reports` field is the collector coverage record.** A diagnosis that ran with one collector erroring is honestly different from one that ran with all collectors green. Downstream consumers should inspect `connector_reports` and the run logs when treating verdicts as evidence.
+* **The `connector_reports` field is the collector coverage record.** A diagnosis that ran with one collector erroring is honestly different from one that ran with all collectors green. Downstream consumers should inspect `connector_reports`, `ingestion_reports`, `evidence_status`, and the run logs when treating verdicts as evidence. An `evidence_status` of `complete` does not prove that every expected record exists, as [Missing signals and data gaps](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/ATTRIBUTION_GUIDE.md#missing-signals-and-data-gaps) explains.
 
 The minimum useful set for most rules is one log source (applog or syslog) plus scheduler state. Adding node_metrics broadens cascade detection. Switch-log access is required only for the narrow multi-host NVLink cascade rules. The rest of the catalog runs without it.
 
