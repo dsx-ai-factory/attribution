@@ -285,6 +285,17 @@ def test_cli_retries_safe_transport_failure_and_then_succeeds():
     assert check.call_count == 2
 
 
+@pytest.mark.parametrize(
+    ("rows", "state"),
+    [(point("1"), "ready"), (point("0"), "not ready"), ([], "unknown")],
+    ids=["ready", "not-ready", "no-readiness-gauge"],
+)
+def test_readiness_is_reported_and_a_missing_gauge_is_unknown(rows, state):
+    with patch.object(smoke, "query", return_value=rows) as query:
+        assert smoke.readiness("http://localhost", target=TARGET) == state
+    assert query.call_args.args[1] == smoke.service_query(smoke.READY_QUERY, TARGET)
+
+
 def test_configurations_are_connected_and_keep_exposure_local():
     compose = yaml.safe_load((ROOT / "compose.yaml").read_text())
     services = compose["services"]
