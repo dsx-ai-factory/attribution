@@ -540,14 +540,27 @@ def _non_negative_int(value: object) -> int | None:
     return None
 
 
+# The NVIDIA device plugin advertises each MIG profile as its own extended resource.
+_MIG_RESOURCE_PREFIX = "nvidia.com/mig-"
+
+
+def _is_gpu_resource(name: str) -> bool:
+    """Return whether an extended resource name counts toward a workload's GPUs."""
+    return name == "gpu" or name.endswith("/gpu") or name.startswith(_MIG_RESOURCE_PREFIX)
+
+
 def _resource_gpu_count(resources: object) -> int:
-    """Return the sum of GPU-like extended resources in one `requests`/`limits` map."""
+    """Return the sum of GPU-like extended resources in one `requests`/`limits` map.
+
+    Whole-GPU resources such as `nvidia.com/gpu` count one per unit, and so does each
+    `nvidia.com/mig-<profile>` MIG instance, so a workload that requests only MIG
+    instances reports the number of instances it holds.
+    """
     if not isinstance(resources, dict):
         return 0
     total = 0
     for key, raw_value in resources.items():
-        key_text = str(key)
-        if key_text != "gpu" and key_text.endswith("/gpu") is False:
+        if _is_gpu_resource(str(key)) is False:
             continue
         value = _non_negative_int(raw_value)
         if value is not None:

@@ -478,6 +478,37 @@ def test_discover_by_ids_carries_zero_gpu_count_for_cpu_only_kueue_workload(mock
     assert contexts[0]["gpu_count"] == 0
 
 
+@pytest.mark.parametrize(
+    ("pod_count", "resources", "expected_gpu_count"),
+    [
+        # One MIG instance per pod.
+        (1, {"requests": {"cpu": "4", "nvidia.com/mig-1g.10gb": "1"}}, 1),
+        # Every pod of the pod set requests its own instances.
+        (2, {"requests": {"cpu": "4", "nvidia.com/mig-1g.10gb": "3"}}, 6),
+        # Mixed profiles in one container each count their instances.
+        (1, {"requests": {"nvidia.com/mig-1g.10gb": "2", "nvidia.com/mig-3g.40gb": "1"}}, 3),
+        # A whole GPU and a MIG instance are different devices, so both count.
+        (1, {"requests": {"nvidia.com/gpu": "1", "nvidia.com/mig-2g.20gb": "1"}}, 2),
+        # Limits are used when the container declares no requests.
+        (1, {"limits": {"nvidia.com/mig-1g.10gb": "2"}}, 2),
+        # Resources that only resemble MIG profiles are not GPUs.
+        (1, {"requests": {"cpu": "4", "example.com/mig-1g.10gb": "1", "nvidia.com/migration": "1"}}, 0),
+    ],
+)
+def test_discover_by_ids_counts_mig_instance_requests_in_kueue_gpu_count(
+    mocker, pod_count, resources, expected_gpu_count
+):
+    workloads = deepcopy(WORKLOADS)
+    pod_set = workloads["items"][0]["spec"]["podSets"][0]
+    pod_set["count"] = pod_count
+    pod_set["template"]["spec"]["containers"][0]["resources"] = resources
+    _wire_kubectl(mocker, workloads_payload=workloads)
+
+    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+
+    assert contexts[0]["gpu_count"] == expected_gpu_count
+
+
 def test_active_deadline_seconds_rounds_up_to_service_minutes(mocker):
     jobs = deepcopy(JOBS)
     jobs["items"][0]["spec"]["activeDeadlineSeconds"] = 61
