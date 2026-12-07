@@ -8,9 +8,9 @@ monitorLabels: {}
 # Scrape the Attribution Service's /metrics through the Kubernetes Service in front of it.
 service:
   enabled: true
-  # Labels of that Kubernetes Service.
-  selector:
-    app.kubernetes.io/name: attribution-service
+  # Labels of that Kubernetes Service; empty means
+  # app.kubernetes.io/name: attribution-service. A value replaces that default.
+  selector: {}
   # Namespaces to look in; empty means the release namespace.
   namespaces: []
   # Name of the Kubernetes Service port that serves /metrics.
@@ -20,8 +20,8 @@ service:
 # Scrape the kubernetes-daemon chart's metrics endpoint (set its metrics.enabled).
 daemon:
   enabled: false
-  selector:
-    app.kubernetes.io/name: kubernetes-daemon
+  # Pod labels; empty means app.kubernetes.io/name: kubernetes-daemon.
+  selector: {}
   namespaces: []
   port: metrics
   interval: 30s
@@ -42,7 +42,9 @@ collector:
   maxStale: 25h
   # Bound memory; points of new series beyond this are dropped.
   maxStreams: 10000
+  # Keep below resources.limits.memory, so the Collector sheds load before an OOM kill.
   memoryLimitMiB: 400
+  # Whole seconds. Pushed samples stay scrapeable for twice this, at least 30s.
   interval: 15s
   resources:
     requests:

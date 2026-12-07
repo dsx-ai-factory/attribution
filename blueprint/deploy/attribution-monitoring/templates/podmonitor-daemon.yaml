@@ -11,7 +11,7 @@ metadata:
 spec:
   selector:
     matchLabels:
-{{ toYaml .Values.daemon.selector | indent 6 }}
+{{ toYaml (.Values.daemon.selector | default (dict "app.kubernetes.io/name" "kubernetes-daemon")) | indent 6 }}
 {{- with .Values.daemon.namespaces }}
   namespaceSelector:
     matchNames:

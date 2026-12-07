@@ -19,23 +19,30 @@ It creates:
   `collector.lokiEndpoint` set, it also forwards the Service's logs to Loki.
   Its Service is ClusterIP only.
 
+It needs the Prometheus Operator CRDs (Prometheus Operator 0.72 or later).
+
 ```bash
 helm install attribution-monitoring blueprint/deploy/attribution-monitoring \
-  --namespace attribution \
+  --namespace attribution --create-namespace \
   --set monitorLabels.release=kube-prometheus-stack \
   --set collector.lokiEndpoint=http://loki-gateway.loki.svc/otlp
 ```
 
 Set `monitorLabels` to whatever your Prometheus uses to select monitors. The
 install notes print the endpoints to set on Blueprint
-(`ATTRIBUTION_METRICS_OTLP_ENDPOINT`) and the Service
+(`ATTRIBUTION_METRICS_OTLP_ENDPOINT`) and, when logs are on, the Service
 (`OTEL_EXPORTER_OTLP_ENDPOINT`).
+
+The Collector's OTLP ports take plain, unauthenticated traffic. ClusterIP keeps
+them inside the cluster, but any pod there can reach them, so restrict them
+with a NetworkPolicy on shared clusters.
 
 The Collector runs one replica on purpose: totals live in its memory, so a
 restart starts them again, and replicas would split them. Refer to
 [the reference setup](../monitoring/README.md#collect-blueprint-metrics) for
-what the conversion can lose, and for the signals and their meaning. Jobs are
-named `attribution-service` and `kubernetes-daemon`, as in that setup.
+what the conversion can lose, and for the signals and their meaning. The
+Service's job is `attribution-service`, as in that setup; the daemon's is
+`kubernetes-daemon`.
 
 Removal: `helm uninstall` deletes only these objects. Metrics already in
 Prometheus and logs in Loki stay until their own retention removes them.

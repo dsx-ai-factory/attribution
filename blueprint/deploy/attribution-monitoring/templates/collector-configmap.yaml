@@ -41,10 +41,11 @@ data:
       prometheus:
         endpoint: 0.0.0.0:8889
         send_timestamps: true
-        metric_expiration: 30s
+        # Outlive one scrape interval, so every pushed run is scraped at least once.
+        metric_expiration: {{ max 30 (mul 2 (trimSuffix "s" $c.interval | atoi)) }}s
     {{- if $c.lokiEndpoint }}
       otlp_http/loki:
-        endpoint: {{ $c.lokiEndpoint }}
+        endpoint: {{ $c.lokiEndpoint | quote }}
     {{- end }}
     service:
       extensions: [health_check]

@@ -1,10 +1,15 @@
 {{- if .Values.collector.enabled }}
-Point Blueprint and the Attribution Service at the Collector:
+Point Blueprint at the Collector:
 
   ATTRIBUTION_METRICS_OTLP_ENDPOINT=http://{{ .Release.Name }}-collector.{{ .Release.Namespace }}.svc:4318
-  OTEL_EXPORTER_OTLP_ENDPOINT=http://{{ .Release.Name }}-collector.{{ .Release.Namespace }}.svc:4317
-{{- if not .Values.collector.lokiEndpoint }}
+{{- if .Values.collector.lokiEndpoint }}
 
-collector.lokiEndpoint is empty, so Service logs are not forwarded.
+Point the Attribution Service's logs at it:
+
+  OTEL_EXPORTER_OTLP_ENDPOINT=http://{{ .Release.Name }}-collector.{{ .Release.Namespace }}.svc:4317
+{{- else }}
+
+collector.lokiEndpoint is empty, so the Collector does not accept Service logs.
+Set it before pointing the Service's OTEL_EXPORTER_OTLP_ENDPOINT here.
 {{- end }}
 {{- end }}

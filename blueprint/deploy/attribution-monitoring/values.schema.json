@@ -7,10 +7,10 @@
       "required": ["enabled", "selector", "port", "interval"],
       "properties": {
         "enabled": {"type": "boolean"},
-        "selector": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "string"}},
+        "selector": {"type": "object", "additionalProperties": {"type": "string"}},
         "namespaces": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "port": {"type": "string", "minLength": 1},
-        "interval": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"}
+        "interval": {"type": "string", "pattern": "^[1-9][0-9]*(ms|s|m|h)$"}
       }
     }
   },
@@ -22,11 +22,11 @@
       "type": "object",
       "properties": {
         "enabled": {"type": "boolean"},
-        "lokiEndpoint": {"type": "string", "pattern": "^(https?://.+)?$"},
-        "maxStale": {"type": "string", "pattern": "^[0-9]+(s|m|h)$"},
+        "lokiEndpoint": {"type": "string", "pattern": "^(https?://\\S+)?$"},
+        "maxStale": {"type": "string", "pattern": "^[1-9][0-9]*(s|m|h)$"},
         "maxStreams": {"type": "integer", "minimum": 1},
         "memoryLimitMiB": {"type": "integer", "minimum": 16},
-        "interval": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"}
+        "interval": {"type": "string", "pattern": "^[1-9][0-9]*s$"}
       }
     }
   }

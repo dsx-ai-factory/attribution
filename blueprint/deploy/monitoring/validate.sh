@@ -27,6 +27,8 @@ docker run --rm --network none \
     "${loki_image}" -config.file=/loki.yaml -verify-config
 # Validate the Collector configuration that the Kubernetes chart renders, with and without logs.
 chart_dir="$(cd "${monitoring_dir}/../attribution-monitoring" && pwd)"
+docker run --rm --network none -v "${chart_dir}:/chart:ro" alpine/helm:3.19.0 \
+    lint --strict /chart --set daemon.enabled=true --set collector.lokiEndpoint=http://loki:3100/otlp
 rendered="$(mktemp -d)"
 trap 'rm -rf "${rendered}"' EXIT
 for loki in "" "http://loki:3100/otlp"; do

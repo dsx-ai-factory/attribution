@@ -11,7 +11,7 @@ metadata:
 spec:
   selector:
     matchLabels:
-{{ toYaml .Values.service.selector | indent 6 }}
+{{ toYaml (.Values.service.selector | default (dict "app.kubernetes.io/name" "attribution-service")) | indent 6 }}
 {{- with .Values.service.namespaces }}
   namespaceSelector:
     matchNames:
