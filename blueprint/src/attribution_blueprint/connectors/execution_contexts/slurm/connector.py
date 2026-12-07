@@ -388,6 +388,8 @@ def _assign_attempt_ordinals(
 class SlurmExecutionContextAdapter:
     def __init__(self, sacct_path: str = "sacct", cluster_tz: str | None = None):
         self.sacct_path = sacct_path
+        # Set when a sacct query failed, so the pass reports incomplete discovery instead of looking complete.
+        self.discovery_incomplete = False
         if cluster_tz is None:
             self.cluster_tz: ZoneInfo | None = None
         else:
@@ -406,6 +408,7 @@ class SlurmExecutionContextAdapter:
         service, persist zero verdicts, exit cleanly. Callers that actually
         want results use `discover_by_ids` or `discover_by_time_range`.
         """
+        self.discovery_incomplete = False
         return []
 
     def _run_sacct(self, extra_args: list[str]) -> list[SlurmExecutionContext]:
@@ -421,15 +424,16 @@ class SlurmExecutionContextAdapter:
             "--noheader",
             "--duplicates",
         ]
-        # sacct exits non-zero when the query matches nothing (e.g. an unknown
-        # jobid, or a time range with no activity). Treat that as empty rather
-        # than letting CalledProcessError abort the per-context loop upstream.
+        # sacct exits 0 with no rows when nothing matches, so a non-zero exit
+        # means that sacct could not run the accounting query or the command
+        # line is not valid. Return no contexts and mark the discovery incomplete.
         try:
             with track("slurm", "sacct") as call:
                 result = subprocess.run(cmd, check=True, text=True, timeout=60, capture_output=True)
                 call.response_bytes = len(result.stdout.encode())
         except subprocess.CalledProcessError as e:
             logger.warning(f"sacct exited {e.returncode}: {(e.stderr or '').strip() or '<no stderr>'}")
+            self.discovery_incomplete = True
             return []
         contexts: list[SlurmExecutionContext] = []
         for row in result.stdout.splitlines():
@@ -450,6 +454,7 @@ class SlurmExecutionContextAdapter:
         return dt.strftime("%Y-%m-%dT%H:%M:%S")
 
     def discover_by_ids(self, ids: list[str]) -> list[SlurmExecutionContext]:
+        self.discovery_incomplete = False
         return self._run_sacct([f"--jobs={','.join(ids)}"])
 
     def discover_by_time_range(
@@ -458,6 +463,7 @@ class SlurmExecutionContextAdapter:
         end: datetime,
         nodelist: list[str] | None = None,
     ) -> list[SlurmExecutionContext]:
+        self.discovery_incomplete = False
         contexts = self._run_sacct(
             [f"--starttime={self._format_sacct_time(start)}", f"--endtime={self._format_sacct_time(end)}"]
         )

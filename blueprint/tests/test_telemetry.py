@@ -793,8 +793,11 @@ def victorialogs_page(*rows):
             {"queries": 1, "entries": 4, "pages": 2, "timestamp_tie": 1, "page_limit": 1},
         ),
         (
-            [victorialogs_page(("2026-01-15T00:00:05Z", "one"), ("2026-01-15T00:00:00Z", "two"))],
-            {"queries": 1, "entries": 2, "pages": 1, "window_start": 1},
+            [
+                victorialogs_page(("2026-01-15T00:00:05Z", "one"), ("2026-01-15T00:00:00Z", "two")),
+                victorialogs_page(("2026-01-15T00:00:00Z", "two"), ("2026-01-15T00:00:00Z", "three")),
+            ],
+            {"queries": 1, "entries": 4, "pages": 2, "timestamp_tie": 1},
         ),
         ([SimpleNamespace(text="", raise_for_status=lambda: None)], {"queries": 1, "pages": 1}),
         (
@@ -814,7 +817,7 @@ def victorialogs_page(*rows):
         "page-limit",
         "no-timestamp",
         "timestamp-tie",
-        "window-start",
+        "tie-at-window-start",
         "empty",
         "malformed-only",
         "request-error",
