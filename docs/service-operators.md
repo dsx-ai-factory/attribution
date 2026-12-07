@@ -241,6 +241,50 @@ Metrics:
 The gauges are read at each scrape and belong to the process. A deployed
 Service runs one application per process.
 
+A scrape and the Service's readiness are separate signals:
+
+| What you see | What it means |
+| --- | --- |
+| `up` is `1` | The scraper read `/metrics`, so the Service answers HTTP. It does not show that the Service is ready. |
+| `nvidia_attribution_service_ready` is `0` | The Service answered, and a readiness check failed at that scrape. `nvidia_attribution_service_readiness_check` shows which one. |
+| `up` is `0` | The scraper could not read the metrics, for example because the Service is stopped or unreachable from the scraper. This alone does not show that a readiness check failed. |
+| No sample, or only an old one | Unknown: neither ready nor failed. For `nvidia_attribution_service_version_info`, the running version is unknown. |
+
+Stored samples, including old `version` labels, can stay queryable after
+collection stops, so check the age of the latest sample. The
+[reference metrics setup](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/deploy/monitoring/README.md)
+includes a query for that age.
+
+Several Blueprint installations can call the same Service. It is still one
+Service, not one per installation: scrape each Service process once, and do
+not add a label per installation. Its metrics describe the whole process, and
+none of them names the installation that sent a request. To see how each
+installation reaches the Service, use that installation's Blueprint metrics
+with `connector="attribution_service"`. Installations that push to the same
+receiver must each set a different `service.namespace` (or
+`OTEL_SERVICE_NAME`), or their values are summed together, as
+[Push to an OTLP Receiver](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/CONFIGURATION.md#push-to-an-otlp-receiver)
+describes.
+
+The bundled image runs the Service and the web UI as two processes in one
+container. Scrape that Service on `ATTRIBUTION_SERVICE_PORT`, as you would
+scrape the service-only image on port `8000`. With either image, Blueprint runs
+as a separate process and calls the Service over HTTP at its configured
+`service_url`.
+
+The web UI has no health, readiness or metrics endpoint. A `200` from `GET /`
+does not show that the web UI can read the database: `GET /` returns the page
+without reading it, and the web UI answers paths such as `/healthz`, `/readyz`
+and `/metrics` with the same page and `200`.
+
+The `nvidia-attribution-blueprint` command exits when its run ends, and its
+scrape endpoint, when `ATTRIBUTION_METRICS_ADDR` sets one, closes with it. To
+keep a run's metrics after it exits, push them over OTLP, as
+[Push to an OTLP Receiver](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/CONFIGURATION.md#push-to-an-otlp-receiver)
+describes. Between runs, a missing endpoint for the command and no new pushed
+samples are expected. They do not show that Blueprint failed, and they do not
+show that it is healthy.
+
 ## Run Attribution Against The Service
 
 From the release bundle root, point the blueprint CLI at the running service and

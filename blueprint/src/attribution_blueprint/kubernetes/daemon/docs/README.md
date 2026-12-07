@@ -205,11 +205,17 @@ them:
 | `attribution_daemon_coverage_gaps` | History gaps detected and not yet recovered. Left out of a scrape when the store cannot be read. |
 | `attribution_daemon_version_info` | `1`, with the daemon's version in the `version` label. |
 
-If a scrape has no `attribution_daemon_version_info` sample, the running
-version is unknown.
+If a scrape fails, or `attribution_daemon_version_info` has no recent
+sample, the running version is unknown.
 
 Set `metrics.podAnnotations` to the annotations your scraper uses to discover
 the endpoint.
+
+The endpoint is a listener of its own, apart from the API that serves
+`/readyz`, so a successful scrape does not show that the daemon is ready. Read
+readiness from `attribution_daemon_ready`. When a scrape fails, or that gauge
+has no recent sample, the daemon's readiness is unknown: neither ready nor
+failed.
 
 ## Troubleshooting
 
