@@ -397,7 +397,10 @@ adapter supports standard Job and JobSet ownership. Pod garbage collection or
 an unsupported owner can leave no pod names for the log connector. The adapter
 can recover Pod names from `kubernetes-daemon` records, retained Prometheus metrics, or
 Kubernetes Events, but `kubectl logs` still returns `NotFound` after the Pod
-object is deleted.
+object is deleted. When `kubectl logs` returns `NotFound` or is denied for
+every pod, the `KubectlLogsConnector` report has `status="error"`, and its
+`reason` counts the pods for each cause, such as `exited 1 (NotFound)` or
+`permission denied (Forbidden)`.
 
 ### Loki returns no syslog observations
 
@@ -408,7 +411,8 @@ Kubernetes node names discovered from pods. A connector report with `status="ok"
 
 ### Only the end of a pod log is present
 
-The pod output exceeded the default 16 MiB per-pod limit. The connector retains
+The pod output exceeded the default 16 MiB per-pod limit, and the
+`KubectlLogsConnector` report has `status="partial"`. The connector retains
 the trailing bytes because crash symptoms commonly appear near the end. Add the
 optional `max_bytes_per_pod` setting when a different limit is required.
 Removing the setting keeps the 16 MiB default and does not disable the cap.

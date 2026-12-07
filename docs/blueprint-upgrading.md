@@ -324,3 +324,54 @@ key to keep the 16 MiB default, or set a positive cap.
 `KubectlLogsConnector` raises `ValueError` when `max_bytes_per_pod` is 0,
 negative, or a size string that rounds down to 0 bytes, and `TypeError` when
 it is a boolean. `None` still disables the cap.
+
+## kubectl pod log read failures and capped output
+
+This change affects callers upgrading from versions where
+`KubectlLogsConnector.collect()` skipped a pod whose `kubectl logs` command
+failed or timed out, including a pod already deleted, kept only the tail of a
+pod's output over `max_bytes_per_pod`, and returned the logs it read as a
+complete collection, or an empty list when no pod could be read.
+
+### Direct connector callers
+
+`KubectlLogsConnector.collect()` now raises `PartialCollectionError` when a
+pod's output exceeds `max_bytes_per_pod`, or when a pod's command fails or
+times out and another pod is read. The exception carries the observations of
+the pods read; handle it as the VictoriaLogs section above shows. Import it
+from `attribution_blueprint.exceptions`.
+
+When every pod's command fails or times out, `collect()` raises one of the
+Python built-in exceptions below: the one that matches the cause of every pod,
+or `RuntimeError` when the pods' causes match different ones.
+
+- `PermissionError`: the Kubernetes API forbids the read, kubectl is not
+  logged in to the server, or kubectl's credential plugin fails;
+- `ConnectionError`: kubectl reports that it cannot connect to the API server,
+  or the server answers `ServiceUnavailable` or `TooManyRequests`;
+- `TimeoutError`: the command times out;
+- `RuntimeError`: any other failure, such as `NotFound` for a deleted pod.
+
+`PartialCollectionError` derives from `RuntimeError`, so catch it first. A
+`kubectl` program that is missing or cannot be run still raises its
+`FileNotFoundError` or `PermissionError` at the first pod, as before. The
+messages count the pods for each cause and keep at most the Kubernetes reason
+from kubectl's error text.
+
+Every non-zero exit counts as a failed command, including `NotFound` for a
+deleted pod, with one exception. With `previous = true`, a pod with a container
+that has no previous terminated instance (without `container`, any of its
+containers, including init and sidecar containers) counts as read with no logs,
+so it adds no observation and no failure. It now logs an info line instead of a
+warning. A context with no `pod_names` or no `namespace` still returns an empty
+list without running a command. The warning that each failed command logs names
+the pod and its cause, without the rest of kubectl's error text.
+
+### Report consumers
+
+The Blueprint orchestrator records these collections as `partial` or `error` in
+`connector_reports`, with the message as `reason`. When the collection is
+`partial`, a verdict whose `evidence_status` was `complete` before is now
+`partial`. When it is `error`, `evidence_status` is the same as before. For the
+causes the reason names, refer to
+[Kubectl Pod Logs](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/CONFIGURATION.md#kubectl-pod-logs).
