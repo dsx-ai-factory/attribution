@@ -357,6 +357,23 @@ def test_ip_field_treats_one_node_in_two_cases_as_one_node(mocker):
     assert context["address_nodes"] == {"192.0.2.1": "node-11"}
 
 
+def test_ip_field_skips_values_that_are_not_ip_addresses(mocker):
+    text = _ndjson(
+        [
+            _row("2026-01-15T05:00:00Z", "a", host_name="node-11", pod_ip="<none>"),
+            _row("2026-01-15T05:00:01Z", "b", host_name="node-11", pod_ip=""),
+            _row("2026-01-15T05:00:02Z", "c", host_name="node-12", pod_ip="2001:0db8:0:0:0:0:0:1"),
+        ]
+    )
+    mocker.patch("requests.Session.post", return_value=_response(text, mocker))
+    context = _context()
+
+    observations = _connector(ip_field="pod_ip").collect(context)
+
+    assert context["address_nodes"] == {"2001:db8::1": "node-12"}
+    assert len(json.loads(observations[0]["body"])) == 3
+
+
 def test_ip_field_builds_one_map_for_the_job_across_sources(mocker):
     first = _ndjson(
         [
