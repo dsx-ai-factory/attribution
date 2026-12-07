@@ -142,6 +142,14 @@ def test_node_from_ip_names_the_job_node_at_the_captured_address(dummy_ctx, simp
     assert event.payload["node"] == expected
 
 
+def test_node_from_ip_resolves_through_the_jobs_address_map(dummy_ctx, simple_job_factory):
+    proc = compile_leaf({"type": "bad_node", "symptom": "s", "node_from_ip": "ip"}, rule_name="r")
+    job_info = simple_job_factory(nodes=["gpu-n01", "gpu-n02"])._replace(address_nodes={"192.0.2.24": "gpu-n02"})
+    ctx = RuleContext(job_info=job_info, hostname="gpu-n01")
+    (event,) = proc({"ip": "192.0.2.24"}, "gpu-n01", _src(dummy_ctx), ctx)
+    assert event.payload["node"] == "gpu-n02"
+
+
 def test_node_from_ip_matches_a_job_node_named_by_the_address(dummy_ctx, simple_job_factory):
     proc = compile_leaf({"type": "bad_node", "symptom": "s", "node_from_ip": "ip"}, rule_name="r")
     ctx = RuleContext(job_info=simple_job_factory(nodes=["198.51.100.7", "198.51.100.8"]), hostname="198.51.100.7")
