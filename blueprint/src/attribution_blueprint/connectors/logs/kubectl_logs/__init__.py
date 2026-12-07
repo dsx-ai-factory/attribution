@@ -32,7 +32,7 @@ from loguru import logger
 
 from attribution_blueprint.connectors.logs import entries_from_text, log_observation
 from attribution_blueprint.connectors.logs.syslog import syslog_entries_from_text
-from attribution_blueprint.exceptions import MCAError, PartialCollectionError
+from attribution_blueprint.exceptions import BlueprintComponentError, MCAError, PartialCollectionError
 from attribution_blueprint.telemetry import track
 from attribution_blueprint.types import (
     ExecutionContext,
@@ -72,10 +72,6 @@ _NO_PREVIOUS_CONTAINER_RE = re.compile(
     r'^Error from server \(BadRequest\): previous terminated container "[^"\n]*" in pod "[^"\n]*" not found$',
     re.MULTILINE,
 )
-# What `_read_pod_logs` raises for a pod it could not read, each chained to kubectl's exit or timeout.
-# An error starting kubectl (FileNotFoundError for a missing program, PermissionError for one that
-# cannot be run) is not chained, so it stops the collection.
-_READ_ERRORS = (PermissionError, ConnectionError, TimeoutError, RuntimeError)
 
 _SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([a-zA-Z]*)\s*$")
 _SIZE_SUFFIXES: dict[str, int] = {
@@ -88,6 +84,32 @@ _SIZE_SUFFIXES: dict[str, int] = {
     "g": 1024**3,
     "gb": 1024**3,
 }
+
+
+class KubectlLogsPermissionError(BlueprintComponentError, PermissionError):
+    """The API server forbade a read, kubectl was not logged in to it, or kubectl's credential plugin failed."""
+
+
+class KubectlLogsConnectionError(BlueprintComponentError, ConnectionError):
+    """kubectl could not connect to the API server, or the server answered ServiceUnavailable or TooManyRequests."""
+
+
+class KubectlLogsTimeoutError(BlueprintComponentError, TimeoutError):
+    """A `kubectl logs` command ran past `timeout_seconds`."""
+
+
+class KubectlLogsRuntimeError(BlueprintComponentError, RuntimeError):
+    """A `kubectl logs` command failed for another cause, or the pods failed with causes of different types."""
+
+
+# What `_read_pod_logs` raises for a pod it could not read. An error starting kubectl (FileNotFoundError
+# for a missing program, PermissionError for one that cannot be run) is none of them, so it stops the collection.
+_READ_ERRORS = (
+    KubectlLogsPermissionError,
+    KubectlLogsConnectionError,
+    KubectlLogsTimeoutError,
+    KubectlLogsRuntimeError,
+)
 
 
 def _parse_size(value: int | str) -> int:
@@ -109,24 +131,26 @@ def _parse_size(value: int | str) -> int:
     return size
 
 
-def _exit_error(error: subprocess.CalledProcessError) -> PermissionError | ConnectionError | RuntimeError:
+def _exit_error(
+    error: subprocess.CalledProcessError,
+) -> KubectlLogsPermissionError | KubectlLogsConnectionError | KubectlLogsRuntimeError:
     """Return the error for a failed `kubectl logs`, typed by its cause, keeping at most the Kubernetes reason."""
     stderr = error.stderr or ""
     if _NOT_LOGGED_IN_RE.search(stderr):
-        return PermissionError("permission denied (Unauthorized)")
+        return KubectlLogsPermissionError("permission denied (Unauthorized)")
     if _NO_CREDENTIALS_RE.search(stderr):
-        return PermissionError("unable to get credentials")
+        return KubectlLogsPermissionError("unable to get credentials")
     if _REFUSED_RE.search(stderr):
-        return ConnectionError("connection to the server refused")
+        return KubectlLogsConnectionError("connection to the server refused")
     if _CANNOT_CONNECT_RE.search(stderr):
-        return ConnectionError("unable to connect to the server")
+        return KubectlLogsConnectionError("unable to connect to the server")
     match = _SERVER_REASON_RE.search(stderr)
     if match is None:
-        return RuntimeError(f"exited {error.returncode}")
+        return KubectlLogsRuntimeError(f"exited {error.returncode}")
     if match[1] == _FORBIDDEN:
-        return PermissionError(f"permission denied ({_FORBIDDEN})")
+        return KubectlLogsPermissionError(f"permission denied ({_FORBIDDEN})")
     cause = f"exited {error.returncode} ({match[1]})"
-    return ConnectionError(cause) if match[1] in _UNAVAILABLE_REASONS else RuntimeError(cause)
+    return KubectlLogsConnectionError(cause) if match[1] in _UNAVAILABLE_REASONS else KubectlLogsRuntimeError(cause)
 
 
 def _tail_bytes(body: str, cap: int) -> str:
@@ -190,12 +214,12 @@ class KubectlLogsConnector:
             PartialCollectionError: When a pod's output exceeds `max_bytes_per_pod`,
                 or a pod's read fails or times out and another pod's read succeeds.
                 It carries the observations of the pods read.
-            PermissionError: When every pod's read fails because the API server forbids
+            KubectlLogsPermissionError: When every pod's read fails because the API server forbids
                 it, kubectl is not logged in to it, or kubectl's credential plugin fails.
-            ConnectionError: When every pod's read fails because kubectl cannot connect to
+            KubectlLogsConnectionError: When every pod's read fails because kubectl cannot connect to
                 the API server, or the server answers ServiceUnavailable or TooManyRequests.
-            TimeoutError: When every pod's read times out.
-            RuntimeError: When every pod's read fails for another cause, such as a deleted
+            KubectlLogsTimeoutError: When every pod's read times out.
+            KubectlLogsRuntimeError: When every pod's read fails for another cause, such as a deleted
                 pod, or when the pods fail with causes of different types above.
         """
         # Naive datetimes would break --since-time rendering, and the
@@ -224,8 +248,6 @@ class KubectlLogsConnector:
             try:
                 body = self._read_pod_logs(pod, namespace, context)
             except _READ_ERRORS as error:
-                if error.__cause__ is None:
-                    raise  # kubectl did not start
                 issues[str(error)] += 1
                 failure_types.add(type(error))
                 continue
@@ -246,7 +268,7 @@ class KubectlLogsConnector:
         )
         if pods_read == 0:
             # Not chained to one pod's error: the reason counts every pod's cause.
-            error_type = failure_types.pop() if len(failure_types) == 1 else RuntimeError
+            error_type = failure_types.pop() if len(failure_types) == 1 else KubectlLogsRuntimeError
             raise error_type(reason)
         raise PartialCollectionError(reason, observations)
 
@@ -281,12 +303,12 @@ class KubectlLogsConnector:
         Kubernetes reason from kubectl's error text.
 
         Raises:
-            PermissionError: When the API server forbids the read, kubectl is not logged in to it,
-                or kubectl's credential plugin fails.
-            ConnectionError: When kubectl cannot connect to the API server, or the server
+            KubectlLogsPermissionError: When the API server forbids the read, kubectl is not logged in
+                to it, or kubectl's credential plugin fails.
+            KubectlLogsConnectionError: When kubectl cannot connect to the API server, or the server
                 answers ServiceUnavailable or TooManyRequests.
-            TimeoutError: When the command times out.
-            RuntimeError: When the command fails for another cause.
+            KubectlLogsTimeoutError: When the command times out.
+            KubectlLogsRuntimeError: When the command fails for another cause.
         """
         argv = self._build_argv(pod, namespace, context)
         try:
@@ -310,7 +332,7 @@ class KubectlLogsConnector:
             logger.warning(
                 f"kubectl_logs: `kubectl logs {pod} -n {namespace}` timed out after {self._timeout_seconds}s"
             )
-            raise TimeoutError(f"timed out after {self._timeout_seconds}s") from e
+            raise KubectlLogsTimeoutError(f"timed out after {self._timeout_seconds}s") from e
         return result.stdout or ""
 
 
@@ -387,4 +409,11 @@ _registry.register_component(
 )
 
 
-__all__ = ["KubectlLogsConnector", "DEFAULT_MAX_BYTES_PER_POD"]
+__all__ = [
+    "KubectlLogsConnector",
+    "DEFAULT_MAX_BYTES_PER_POD",
+    "KubectlLogsPermissionError",
+    "KubectlLogsConnectionError",
+    "KubectlLogsTimeoutError",
+    "KubectlLogsRuntimeError",
+]

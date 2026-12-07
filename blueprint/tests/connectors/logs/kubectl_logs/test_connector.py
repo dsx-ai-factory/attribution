@@ -20,8 +20,14 @@ from loguru import logger
 from nvidia_attribution_client import IngestSummaryV2, ObservationResponseV2
 
 from attribution_blueprint import mca_registry
-from attribution_blueprint.connectors.logs.kubectl_logs import KubectlLogsConnector
-from attribution_blueprint.exceptions import MCAError, PartialCollectionError
+from attribution_blueprint.connectors.logs.kubectl_logs import (
+    KubectlLogsConnectionError,
+    KubectlLogsConnector,
+    KubectlLogsPermissionError,
+    KubectlLogsRuntimeError,
+    KubectlLogsTimeoutError,
+)
+from attribution_blueprint.exceptions import BlueprintComponentError, MCAError, PartialCollectionError
 from attribution_blueprint.mca import build_config
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.types import Source
@@ -65,6 +71,14 @@ _UNREACHABLE = subprocess.CalledProcessError(
     "Unable to connect to the server: dial tcp 192.0.2.10:6443: i/o timeout",
 )
 _TIMEOUT = subprocess.TimeoutExpired("kubectl", 5)
+# The built-in exception that each class of a failed read derives from, beside BlueprintComponentError, so that a
+# caller's `except PermissionError` and the like still catch it.
+_BUILT_IN = {
+    KubectlLogsPermissionError: PermissionError,
+    KubectlLogsConnectionError: ConnectionError,
+    KubectlLogsTimeoutError: TimeoutError,
+    KubectlLogsRuntimeError: RuntimeError,
+}
 
 
 def _text(observation: dict) -> str:
@@ -146,11 +160,14 @@ def test_skips_empty_bodies(mocker):
     ("error", "kind", "reason"),
     [
         pytest.param(
-            _FORBIDDEN, PermissionError, "kubectl logs: permission denied (Forbidden) for 1 of 1 pods", id="forbidden"
+            _FORBIDDEN,
+            KubectlLogsPermissionError,
+            "kubectl logs: permission denied (Forbidden) for 1 of 1 pods",
+            id="forbidden",
         ),
         pytest.param(
             _NOT_LOGGED_IN,
-            PermissionError,
+            KubectlLogsPermissionError,
             "kubectl logs: permission denied (Unauthorized) for 1 of 1 pods",
             id="not-logged-in",
         ),
@@ -165,7 +182,7 @@ def test_skips_empty_bodies(mocker):
                 "Unable to connect to the server: getting credentials: exec: executable example-plugin failed with "
                 "exit code 1",
             ),
-            PermissionError,
+            KubectlLogsPermissionError,
             "kubectl logs: unable to get credentials for 1 of 1 pods",
             id="credential-plugin-failed",
         ),
@@ -177,13 +194,13 @@ def test_skips_empty_bodies(mocker):
                 'Get "https://192.0.2.10:6443/api?timeout=32s": dial tcp 192.0.2.10:6443: connect: connection refused\n'
                 "The connection to the server 192.0.2.10:6443 was refused - did you specify the right host or port?",
             ),
-            ConnectionError,
+            KubectlLogsConnectionError,
             "kubectl logs: connection to the server refused for 1 of 1 pods",
             id="connection-refused",
         ),
         pytest.param(
             _UNREACHABLE,
-            ConnectionError,
+            KubectlLogsConnectionError,
             "kubectl logs: unable to connect to the server for 1 of 1 pods",
             id="unable-to-connect",
         ),
@@ -193,7 +210,7 @@ def test_skips_empty_bodies(mocker):
                 "kubectl",
                 stderr="Error from server (ServiceUnavailable): the server is currently unable to handle the request",
             ),
-            ConnectionError,
+            KubectlLogsConnectionError,
             "kubectl logs: exited 1 (ServiceUnavailable) for 1 of 1 pods",
             id="service-unavailable",
         ),
@@ -201,29 +218,34 @@ def test_skips_empty_bodies(mocker):
             subprocess.CalledProcessError(
                 1, "kubectl", stderr="Error from server (TooManyRequests): the server has received too many requests"
             ),
-            ConnectionError,
+            KubectlLogsConnectionError,
             "kubectl logs: exited 1 (TooManyRequests) for 1 of 1 pods",
             id="too-many-requests",
         ),
-        pytest.param(_NOT_FOUND, RuntimeError, "kubectl logs: exited 1 (NotFound) for 1 of 1 pods", id="deleted-pod"),
+        pytest.param(
+            _NOT_FOUND, KubectlLogsRuntimeError, "kubectl logs: exited 1 (NotFound) for 1 of 1 pods", id="deleted-pod"
+        ),
         pytest.param(
             _NOT_FOUND_KUBECTL_1_30,
-            RuntimeError,
+            KubectlLogsRuntimeError,
             "kubectl logs: exited 1 (NotFound) for 1 of 1 pods",
             id="deleted-pod-kubectl-1.30",
         ),
         pytest.param(
-            _WAITING, RuntimeError, "kubectl logs: exited 1 (BadRequest) for 1 of 1 pods", id="container-waiting"
+            _WAITING,
+            KubectlLogsRuntimeError,
+            "kubectl logs: exited 1 (BadRequest) for 1 of 1 pods",
+            id="container-waiting",
         ),
         pytest.param(
             subprocess.CalledProcessError(1, "kubectl", stderr=f"Error from server ({'A' * 33}): x"),
-            RuntimeError,
+            KubectlLogsRuntimeError,
             "kubectl logs: exited 1 for 1 of 1 pods",
             id="reason-over-32-letters",
         ),
         pytest.param(
             subprocess.CalledProcessError(1, "kubectl", stderr="Error from server (dial tcp 192.0.2.10:6443): x"),
-            RuntimeError,
+            KubectlLogsRuntimeError,
             "kubectl logs: exited 1 for 1 of 1 pods",
             id="reason-not-letters",
         ),
@@ -237,27 +259,31 @@ def test_skips_empty_bodies(mocker):
                 "The connection to the server x was refused; "
                 'Error from server (BadRequest): previous terminated container "c" in pod "p" not found',
             ),
-            RuntimeError,
+            KubectlLogsRuntimeError,
             "kubectl logs: exited 1 for 1 of 1 pods",
             id="kubectl-texts-not-at-line-start",
         ),
         pytest.param(
             subprocess.CalledProcessError(2, "kubectl", stderr=""),
-            RuntimeError,
+            KubectlLogsRuntimeError,
             "kubectl logs: exited 2 for 1 of 1 pods",
             id="exit-code-not-1",
         ),
-        pytest.param(_TIMEOUT, TimeoutError, "kubectl logs: timed out after 5s for 1 of 1 pods", id="timeout"),
+        pytest.param(
+            _TIMEOUT, KubectlLogsTimeoutError, "kubectl logs: timed out after 5s for 1 of 1 pods", id="timeout"
+        ),
     ],
 )
 def test_a_failed_read_of_the_only_pod_raises_the_error_type_of_its_cause(mocker, error, kind, reason):
     """The reason names the cause without kubectl's error text."""
     _stub_logs(mocker, {}, errors={_POD_0: error})
 
-    with pytest.raises(kind) as excinfo:
+    with pytest.raises(_BUILT_IN[kind]) as excinfo:
         KubectlLogsConnector(timeout_seconds=5).collect(_ctx(pod_names=[_POD_0]))
 
-    assert (type(excinfo.value), str(excinfo.value)) == (kind, reason)
+    assert type(excinfo.value) is kind
+    assert isinstance(excinfo.value, BlueprintComponentError)
+    assert str(excinfo.value) == reason
 
 
 @pytest.mark.parametrize(
@@ -335,14 +361,14 @@ def test_an_empty_read_beside_a_failed_one_reports_partial_without_observations(
     [
         pytest.param(
             {_POD_0: _FORBIDDEN, _POD_1: _NOT_LOGGED_IN},
-            PermissionError,
+            KubectlLogsPermissionError,
             "kubectl logs: permission denied (Forbidden) for 1 of 2 pods; permission denied (Unauthorized) for 1 of 2 "
             "pods",
             id="causes-of-one-type",
         ),
         pytest.param(
             {_POD_0: _FORBIDDEN, _POD_1: _TIMEOUT},
-            RuntimeError,
+            KubectlLogsRuntimeError,
             "kubectl logs: permission denied (Forbidden) for 1 of 2 pods; timed out after 5s for 1 of 2 pods",
             id="causes-of-different-types",
         ),
@@ -352,10 +378,12 @@ def test_every_pod_read_failing_raises_the_type_the_pods_share_else_runtime_erro
     """The error counts each cause and is not chained to one pod's error."""
     _stub_logs(mocker, {}, errors=errors)
 
-    with pytest.raises(kind) as excinfo:
+    with pytest.raises(_BUILT_IN[kind]) as excinfo:
         KubectlLogsConnector(timeout_seconds=5).collect(_ctx())
 
-    assert (type(excinfo.value), str(excinfo.value), excinfo.value.__cause__) == (kind, reason, None)
+    assert type(excinfo.value) is kind
+    assert isinstance(excinfo.value, BlueprintComponentError)
+    assert (str(excinfo.value), excinfo.value.__cause__) == (reason, None)
 
 
 @pytest.mark.parametrize(

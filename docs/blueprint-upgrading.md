@@ -342,21 +342,30 @@ the pods read; handle it as the VictoriaLogs section above shows. Import it
 from `attribution_blueprint.exceptions`.
 
 When every pod's command fails or times out, `collect()` raises one of the
-Python built-in exceptions below: the one that matches the cause of every pod,
-or `RuntimeError` when the pods' causes match different ones.
+exceptions below: the one that matches the cause of every pod, or
+`KubectlLogsRuntimeError` when the pods' causes match different ones.
 
-- `PermissionError`: the Kubernetes API forbids the read, kubectl is not
-  logged in to the server, or kubectl's credential plugin fails;
-- `ConnectionError`: kubectl reports that it cannot connect to the API server,
-  or the server answers `ServiceUnavailable` or `TooManyRequests`;
-- `TimeoutError`: the command times out;
-- `RuntimeError`: any other failure, such as `NotFound` for a deleted pod.
+- `KubectlLogsPermissionError`: the Kubernetes API forbids the read, kubectl is
+  not logged in to the server, or kubectl's credential plugin fails;
+- `KubectlLogsConnectionError`: kubectl reports that it cannot connect to the
+  API server, or the server answers `ServiceUnavailable` or `TooManyRequests`;
+- `KubectlLogsTimeoutError`: the command times out;
+- `KubectlLogsRuntimeError`: any other failure, such as `NotFound` for a
+  deleted pod.
 
-`PartialCollectionError` derives from `RuntimeError`, so catch it first. A
-`kubectl` program that is missing or cannot be run still raises its
-`FileNotFoundError` or `PermissionError` at the first pod, as before. The
-messages count the pods for each cause and keep at most the Kubernetes reason
-from kubectl's error text.
+Each derives from `BlueprintComponentError` and from the Python built-in
+exception at the end of its name, so `except BlueprintComponentError` catches
+all four, and `except PermissionError`, for example, catches
+`KubectlLogsPermissionError`. Import them from
+`attribution_blueprint.connectors.logs.kubectl_logs`.
+
+`PartialCollectionError` derives from `RuntimeError`, not from
+`BlueprintComponentError`, so `except BlueprintComponentError` does not catch
+it, and `except RuntimeError` does; catch it first. A `kubectl` program that is
+missing or cannot be run still raises its `FileNotFoundError` or
+`PermissionError` at the first pod, as before; neither is a
+`BlueprintComponentError`. The messages count the pods for each cause and keep
+at most the Kubernetes reason from kubectl's error text.
 
 Every non-zero exit counts as a failed command, including `NotFound` for a
 deleted pod, with one exception. With `previous = true`, a pod with a container
