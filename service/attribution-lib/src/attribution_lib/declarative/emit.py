@@ -26,7 +26,6 @@ from attribution_lib.exceptions import UnknownNodeError
 from attribution_lib.rule_helpers import _bad, _interesting
 from attribution_lib.rule_types.definitions import EventTriple, ExtractorProcessor, RuleContext
 from attribution_lib.sources import Source
-from attribution_lib.utils import get_hostname
 
 # Re-exported for callers that import ``LoadError`` from this module (loader, tests).
 __all__ = [
@@ -365,13 +364,14 @@ def compile_processor(func: Callable[..., Any], *, rule_name: str) -> ExtractorP
 def _job_node_at(address: str, ctx: RuleContext) -> str | None:
     """Return the job node at *address*, or None when the address names no job node.
 
-    The hostname mapping resolves the address; an unmapped address matches only a
-    job node named by that address. A job with no node list has no node to name.
+    The job's address map, then the hostname mapping, resolves the address; an unmapped
+    address matches only a job node named by that address. A job with no node list has
+    no node to name.
     """
     if ctx.job_info is None or not ctx.job_info.nodes:
         return None
     try:
-        return ctx.job_info.verify_node(get_hostname(address))  # type: ignore[no-any-return]
+        return ctx.job_info.verify_node(ctx.job_info.get_hostname(address))  # type: ignore[no-any-return]
     except UnknownNodeError:
         return None
 
