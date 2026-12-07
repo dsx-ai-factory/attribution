@@ -288,6 +288,13 @@ There is a further sub-phase of `POST_OUTCOME` rules that take the computed outc
 
 Collector rules do not strictly affect the attribution result; instead, they exist to help surface useful information that may have been collected into the event stream during the attribution process. This may be relevant job parameters or component versions found during the attribution process. See [Collector](#collector) under Rule Types for more detail.
 
+The `bad_pairs` collector reports a pair only while the log line that produced it
+still backs a bad symptom on a node. A symptom that blames no node can still set
+the job outcome, but it does not keep its pair. If a refiner discards the symptom,
+for example a cascaded `IB Error-12`, the `DropOrphanBadPairs` and
+`DropOrphanBadPairsFinal` refiners also remove the pair. When `IBSymptomCleanup` treats an IB error and a
+node's `link down(east-west)` as a fabric outage, it removes every pair.
+
 For NCCL `Got completion from peer` errors, the `bad_pairs` collector preserves
 the explicit source hostname even when it is outside the workload's node list.
 When no hostname is printed, a mapped local GID can supply it. If neither

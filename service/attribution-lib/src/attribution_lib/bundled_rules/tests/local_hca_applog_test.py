@@ -239,10 +239,46 @@ def test_unidentified_emitter_never_blames_resolved_peer(run, errno):
 def test_mapped_local_gid_identifies_unlabeled_emitter(run, mapped):
     line = "Last error: " + modify().split("NCCL WARN ", 1)[1]
     result, stream = run([(line, 0)], mapping={"192.0.2.1": "node-a"} if mapped else {}, declared_nodes=False)
-    pair = events(stream, "Application.bad_pair.complete")[0]
-    assert pair[3].declared_node is None
-    assert pair[2]["local_node"] == ("node-a" if mapped else None)
-    assert set(exported(result)[0]) == ({"node-a"} if mapped else set())
+    pairs = events(stream, "Application.bad_pair.complete")
+    if mapped:
+        assert pairs[0][3].declared_node is None
+        assert pairs[0][2]["local_node"] == "node-a"
+        assert set(exported(result)[0]) == {"node-a"}
+    else:
+        # The line blames no node, so DropOrphanBadPairs removes the pair.
+        assert pairs == []
+        assert not exported(result)[0]
+
+
+def test_job_level_symptom_does_not_keep_bad_pair(run):
+    """A symptom that blames no node does not keep its pair active."""
+    line = "Last error: " + modify(110, local="N/A").split("NCCL WARN ", 1)[1]
+    result, stream = run([(line, 0)], declared_nodes=False, job_script="export NCCL_IB_TC=128")
+    assert "Overwrite NCCL parameters" in result.outcome_attr.value().root_cause_symptom
+    assert not exported(result)[0]
+    assert events(stream, "Application.bad_pair.partial") == []
+
+
+def test_discarded_ib_error_drops_its_bad_pair(run):
+    """A pair stays active only while its line still backs a bad symptom."""
+
+    def completion(node, local, peer, vendor):
+        return (
+            f"{node}:1:2 [0] NCCL WARN NET/IB: Got completion from peer {peer}<10> with status=12 opcode=129 "
+            f"len=4 vendor err {vendor} (Recv) localGid ::ffff:{local} remoteGids::ffff:{peer} hca mlx5_0"
+        )
+
+    kept = completion("node-a", "192.0.2.1", "192.0.2.2", 129)
+    # A different peer keeps Collect.BadPairs from merging the two pairs.
+    dropped = completion("node-b", "192.0.2.2", "192.0.2.3", 0)
+    result, stream = run([(kept, 0), (dropped, 1)])
+    assert "IB Error-12 Vendor-129 (IBV_WC_RETRY_EXC_ERR)" in result.symptoms
+    assert "IB Error-12 (IBV_WC_RETRY_EXC_ERR)" not in result.symptoms
+    pairs = events(stream, "Application.bad_pair.complete") + events(stream, "Application.bad_pair.partial")
+    assert pairs
+    assert {pair[3].datum for pair in pairs} == {kept}
+    reported = [ast.literal_eval(pair) for pair in result.collectors["bad_pairs"].split("; ")]
+    assert [(pair["src_node"], pair["dst_node"]) for pair in reported] == [("node-a", "node-b")]
 
 
 def test_logged_emitter_takes_precedence_over_declared_metadata(run):
