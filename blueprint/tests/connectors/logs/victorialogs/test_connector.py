@@ -419,20 +419,31 @@ def test_same_timestamp_overflow_warns_and_skips_boundary(mocker):
     assert any("possible truncation" in call.args[0] for call in warning.call_args_list)
 
 
-def test_pagination_stops_when_oldest_is_at_window_start(mocker):
-    """A saturated start boundary stops paging and reports its coverage as incomplete."""
-    start_time = _context()["start_time"]
-    rows = _ndjson(
-        [
-            _row(start_time.isoformat().replace("+00:00", "Z"), "at-start"),
-            _row("2026-01-15T00:00:01Z", "after-start"),
-        ]
-    )
-    post = mocker.patch("requests.Session.post", return_value=_response(rows, mocker))
+def test_a_full_page_that_reaches_the_window_start_reads_that_timestamp_again(mocker):
+    """Rows a full page cut at the window start are read by the next page, so the collection is complete."""
+    at_start = _row("2026-01-15T00:00:00Z", "c1")
+    first_page = _ndjson([_row("2026-01-15T00:00:02Z", "a"), _row("2026-01-15T00:00:01Z", "b"), at_start])
+    reread = _ndjson([at_start, _row("2026-01-15T00:00:00Z", "c2")])
+    post = mocker.patch("requests.Session.post", side_effect=[_response(first_page, mocker), _response(reread, mocker)])
 
-    with pytest.raises(PartialCollectionError, match="window start"):
+    [observation] = _connector(limit=3).collect(_context())
+
+    assert post.call_args_list[1].kwargs["data"]["end"] == 1_768_435_200_000_000_001
+    assert sorted(entry["body"] for entry in json.loads(observation["body"])) == ["a", "b", "c1", "c2"]
+
+
+def test_a_full_page_that_shares_the_window_start_is_a_tie_and_ends_the_query(mocker):
+    """Nothing older than the window start is left, so a tie there stops the query instead of reading [start, start)."""
+    first_page = _ndjson([_row("2026-01-15T00:00:01Z", "a"), _row("2026-01-15T00:00:00Z", "b")])
+    tie = _ndjson([_row("2026-01-15T00:00:00Z", "b"), _row("2026-01-15T00:00:00Z", "c")])
+    post = mocker.patch("requests.Session.post", side_effect=[_response(first_page, mocker), _response(tie, mocker)])
+
+    with pytest.raises(PartialCollectionError) as raised:
         _connector(limit=2).collect(_context())
-    post.assert_called_once()
+
+    assert str(raised.value) == "query 1: possible truncation at 2026-01-15T00:00:00.000000000Z"
+    assert post.call_count == 2
+    assert sorted(entry["body"] for entry in json.loads(raised.value.observations[0]["body"])) == ["a", "b", "c"]
 
 
 def test_saturated_page_without_parseable_timestamps_warns_and_stops(mocker):

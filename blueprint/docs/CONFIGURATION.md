@@ -1012,8 +1012,8 @@ reaches `limit`; rows at a page boundary are deduplicated. The collector report 
 `partial` with a reason when a template argument is missing, invalid response
 records or rows with invalid `_time` or non-string `_msg` are skipped, the page budget is
 exhausted, a later request fails after rows have been fetched, or a saturated
-response cannot advance past one timestamp, has no parseable `_time`, or reaches
-the window start. Available entries are retained. Other configured queries still
+response cannot advance past one timestamp or has no parseable `_time`.
+Available entries are retained. Other configured queries still
 run after HTTP errors or timeouts. If all attempted queries fail without a
 response, the first request error propagates. A successful empty query combined
 with a failed query reports partial coverage with no observations. Refer to the
@@ -1312,9 +1312,6 @@ reasons is counted once under each of them.
   not fit on the page are missing. To avoid it, narrow the template query; for
   VictoriaLogs you can also raise `limit` above the number of entries per
   timestamp.
-- `window_start`: a full VictoriaLogs page reached the start of the time
-  window.
-  Entries at the start boundary may be missing.
 - `request_error`: a Loki or VictoriaLogs request failed after earlier pages had
   succeeded. The query keeps the entries it has. If the first request fails, the
   query records nothing.

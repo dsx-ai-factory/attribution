@@ -292,15 +292,14 @@ class VictoriaLogsConnector:
                 truncations.add(QueryTruncation.MISSING_TIMESTAMP)
                 break
             oldest = min(timestamps)
-            if oldest <= start_ns:
-                issues.append("saturated page reaches window start; boundary records may be truncated")
-                truncations.add(QueryTruncation.WINDOW_START)
-                break
             next_end = oldest + 1
             if next_end >= cur_end:
                 issues.append(f"possible truncation at {_format_timestamp_ns(oldest)}")
                 logger.warning(f"victorialogs: {issues[-1]}")
                 truncations.add(QueryTruncation.TIMESTAMP_TIE)
+                if oldest <= start_ns:
+                    # Nothing older than the window start is left to read.
+                    break
                 next_end = oldest
             cur_end = next_end
         else:
