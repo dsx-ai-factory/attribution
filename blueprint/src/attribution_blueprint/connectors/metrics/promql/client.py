@@ -12,6 +12,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from attribution_blueprint.connectors.auth import Auth
+from attribution_blueprint.exceptions import BlueprintComponentError
 from attribution_blueprint.telemetry import MeteredSession, record_series
 
 # Prometheus and Mimir use RE2 for label-match regexes. Python's re.escape()
@@ -29,7 +30,7 @@ def promql_string(value: str) -> str:
     return f'"{escaped}"'
 
 
-class PromQLStatusError(RuntimeError):
+class PromQLStatusError(BlueprintComponentError):
     """The API answered a query without a usable success response.
 
     ``reason`` says how, without the query name: a status other than ``success``, or a success without a result list.
@@ -128,16 +129,16 @@ class PrometheusClient:
                 raise PromQLStatusError(name, reason=f"returned status={payload.get('status')!r}{kind}", detail=detail)
             logger.warning(f"promql query {name!r} returned status={payload.get('status')!r}: {detail}")
             return []
-        data = payload.get("data")
-        result = data.get("result") if isinstance(data, dict) else None
+        response_data = payload.get("data")
+        result = response_data.get("result") if isinstance(response_data, dict) else None
         if not isinstance(result, list):
             # A success without a result list is malformed: the query's evidence is missing, not empty.
             if raise_on_status:
                 raise PromQLStatusError(name, reason="returned success without a result list")
-            if result is not None or not isinstance(data, dict):
+            if result is not None or not isinstance(response_data, dict):
                 logger.warning(f"promql query {name!r} returned a non-list result")
             return []
         # Scalar and string results are a single [timestamp, value] pair, not series.
-        if data.get("resultType") in ("vector", "matrix"):
+        if response_data.get("resultType") in ("vector", "matrix"):
             record_series("promql", path, len(result))
         return result

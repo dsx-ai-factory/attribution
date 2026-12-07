@@ -25,6 +25,9 @@ services:
       MONITORING_SERVICE_TARGET: ${MONITORING_SERVICE_TARGET:?Set a Service host:port reachable from the Collector}
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    ports:
+      # OTLP/HTTP for Blueprint metrics. Port 8889 stays private to Prometheus.
+      - "127.0.0.1:${MONITORING_OTLP_PORT:-14318}:4318"
     mem_limit: 256m
 
   prometheus:

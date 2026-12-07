@@ -7,7 +7,7 @@
 # ///
 """Release check and tag-on-merge for the components in this repository.
 
-Needs a full clone with tags. Four subcommands:
+Needs a full clone with tags. Subcommands:
 
     status  per component: version literal, latest tag on any branch (any /
             stable-only), distance since that tag, PRs merged since.
@@ -32,6 +32,12 @@ Needs a full clone with tags. Four subcommands:
     shortlog  print a CHANGELOG.md skeleton for one component: the heading for
             its literal, the section headings and one line per commit since
             its latest tag.
+    prepare  run locally on a branch off the release branch. Writes the
+            release-relevant sections into the working tree.
+            - uses commit titles: `!` major, `feat` minor, `fix` patch
+                - a component that changed with no such title still gets a patch
+            - `--bump COMPONENT=LEVEL` overrides the computed bump
+            - `--kind`: use `rc` for X.Y.ZrcN and `stable` for X.Y.Z
 
 The rules are the executable form of RELEASE.md.
 """
@@ -59,11 +65,13 @@ from release_rules import (
     ComponentStatus,
     Pass,
     RuleResult,
+    check_release,
     check_release_pr,
     is_release_pr,
     releasing_components,
     violations,
 )
+from release_prepare import Level, prepare
 from release_tag import TagRow, nothing_to_tag, tag_push
 
 
@@ -208,6 +216,13 @@ def render_shortlog(repo: Path, name: str) -> str:
     )
 
 
+def _bump_override(text: str) -> tuple[str, Level]:
+    name, _, level = text.partition("=")
+    if name not in COMPONENTS:
+        raise argparse.ArgumentTypeError(f"unknown component {name!r}")
+    return name, Level(level)
+
+
 def _emit(text: str) -> None:
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -255,6 +270,39 @@ def main(argv: Optional[list[str]] = None) -> int:
     shortlog.add_argument("component", choices=list(COMPONENTS))
     shortlog.add_argument("--repo", type=Path, default=None, help="repository root")
 
+    prepare_help = (
+        "write the release commit's version literals and CHANGELOG.md sections "
+        "into the working tree, from the commit titles, then run the check rules"
+    )
+    prepare_parser = subparsers.add_parser(
+        "prepare",
+        help=prepare_help,
+        description=prepare_help,
+    )
+    prepare_parser.add_argument(
+        "--kind",
+        choices=["rc", "stable"],
+        required=True,
+        help="rc writes X.Y.ZrcN; stable writes X.Y.Z and merges its rc sections",
+    )
+    prepare_parser.add_argument(
+        "--date",
+        default=date.today().isoformat(),
+        help="date in the CHANGELOG.md headings (default: today)",
+    )
+    prepare_parser.add_argument(
+        "--bump",
+        action="append",
+        default=[],
+        type=_bump_override,
+        metavar="COMPONENT=LEVEL",
+        help="override the computed bump with major, minor or patch, such as "
+        "service-app=major for a breaking change titled without `!`; repeatable",
+    )
+    prepare_parser.add_argument(
+        "--repo", type=Path, default=None, help="repository root"
+    )
+
     args = parser.parse_args(argv)
 
     try:
@@ -276,6 +324,17 @@ def main(argv: Optional[list[str]] = None) -> int:
                 failed = any(r.outcome == "FAIL" for r in rows)
             case "shortlog":
                 report, failed = render_shortlog(repo, args.component), False
+            case "prepare":
+                lines = prepare(
+                    repo,
+                    stable=args.kind == "stable",
+                    day=args.date,
+                    overrides=dict(args.bump),
+                )
+                statuses = releasing_components(repo, "HEAD")
+                results = check_release(repo, statuses)
+                report = "\n".join([*lines, render_check(statuses, results)])
+                failed = bool(violations(results))
     except ReleaseError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
