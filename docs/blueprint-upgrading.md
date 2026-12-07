@@ -118,7 +118,7 @@ The Blueprint orchestrator records these collections as `partial` in
 Loki now also counts `timestamp_tie`, which includes a full page that holds
 only entries at the window start, and `request_error`.
 
-## Kueue and KAI incomplete discovery
+## Kueue, KAI and Slurm incomplete discovery
 
 When the live Kubernetes API cannot be read and the Kueue or KAI adapter falls
 back to retained history from the Kubernetes daemon, the adapter now sets
@@ -136,6 +136,22 @@ Workload or PodGroup is not a failure: when retained history has that
 object, the pass uses it and stays complete. A 404 that does not name the
 object, such as for an API removed after discovery, still marks discovery
 incomplete.
+
+When `sacct` exits with a non-zero code, the Slurm adapter now sets
+`discovery_incomplete` too. It still logs a warning with the exit code and the
+`sacct` error output and returns no execution contexts. The command then logs
+that execution-context discovery did not complete cleanly and exits with
+code 1. Before, it exited 0, as for a query that found no jobs. `sacct` exits
+0 with no rows when nothing matches, so a non-zero exit means that `sacct`
+could not run the accounting query, such as when `slurmdbd` cannot be reached,
+or that the command line is not valid. A later discovery whose `sacct` query
+succeeds, or a call to `discover()`, clears the flag. When discovery is
+incomplete and found no execution contexts, the command no longer logs
+`Attribution complete: 0 execution contexts discovered.` for any adapter.
+When the command runs more than one configuration,
+from a repeated `--config` or from `--configs`, the configurations after the
+one whose `sacct` query failed do not run, as after any configuration that
+exits 1.
 
 ## Service rejections and ingestion report counts
 
@@ -270,6 +286,44 @@ page limit and the collection also stays `partial`. The
 `timestamp_tie` and `page_limit`, and no longer has a `window_start` reason.
 `QueryTruncation` in `attribution_blueprint.telemetry` no longer has
 `WINDOW_START`.
+
+## Pod log cap validation in kubectl_logs
+
+This change affects callers upgrading from versions where the `kubectl_logs`
+log connector accepted a `max_bytes_per_pod` value that is not a positive
+size:
+
+- `0`, a TOML `false`, or a size string that rounds down to 0 bytes, such as
+  `"0.5"`, kept each pod's whole log;
+- a negative TOML integer `-N` dropped the first `N` bytes of each pod log;
+- a TOML `true` kept only the last byte.
+
+Any other value that is not a size, such as the TOML float `1.5`, the string
+`16XB`, or `-1` set from the CLI or environment, stopped the command with a
+Python traceback.
+
+Each of these values is now a configuration error. The command exits with
+code 2 and names the setting and the value, for example:
+
+```text
+nvidia-attribution-blueprint: error: log.applog.kubectl_logs.max_bytes_per_pod must be a positive byte count or size string such as 16MB, got 0
+```
+
+Set a positive cap, or remove the setting to keep the 16 MiB default.
+Configuration cannot disable the cap.
+
+### Python callers of build_config
+
+`None` for `max_bytes_per_pod` in a settings mapping passed to `build_config`
+disabled the cap. `build_config` now raises `MCAError` for it, as for the
+values above, with a message that names the setting and the value. Remove the
+key to keep the 16 MiB default, or set a positive cap.
+
+### Direct connector callers
+
+`KubectlLogsConnector` raises `ValueError` when `max_bytes_per_pod` is 0,
+negative, or a size string that rounds down to 0 bytes, and `TypeError` when
+it is a boolean. `None` still disables the cap.
 
 ## Kafka output uncertain delivery
 
