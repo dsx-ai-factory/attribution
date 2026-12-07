@@ -33,7 +33,6 @@ failures:
     double-bit ECC failures and may be followed by row remapping events.
 
     '
-  severity: critical
   summary: An uncorrectable GPU memory (double-bit ECC) error was detected; the affected GPU usually requires reset or node
     recovery.
   signals:
@@ -78,7 +77,6 @@ failures:
   technical_details: XID 94 and XID 95 occur on GPUs with error containment. XID 94 is contained to one application; restart
     that application and reset the GPU when convenient. XID 95 is uncontained; reset the affected GPU before applications
     restart.
-  severity: high
   summary: For a contained GPU memory error (XID 94), restart the application. For an uncontained error (XID 95), reset
     the GPU before applications restart.
   signals:
@@ -124,7 +122,6 @@ failures:
     PCIe link, power, or driver issues.
 
     '
-  severity: critical
   summary: The GPU driver lost PCIe access to a GPU; the affected node usually requires drain and hardware/driver recovery.
   signals:
   - kind: xid
@@ -175,7 +172,6 @@ failures:
     pair; otherwise it records the local and peer nodes.
 
     '
-  severity: high
   summary: An RDMA sender exhausted retries without acknowledgement; usually points to fabric, peer node, or link instability
     rather than the sender.
   signals:
@@ -238,7 +234,6 @@ failures:
         report or restricted logs are unavailable.
   technical_details: The watchdog can surface a CUDA/NCCL exception, a collective timeout, or a separate watchdog-heartbeat
     failure. The watchdog label alone does not establish which occurred, and none by itself proves a fabric or GPU fault.
-  severity: medium
   summary: PyTorch's NCCL watchdog reported a communication failure or stalled progress; inspect the full message and earlier
     errors across ranks.
   signals:
@@ -288,7 +283,6 @@ failures:
     - service_required
   technical_details: NVIDIA Attribution observes RDMA fabric flaps from application logs or fabric telemetry, often through
     NCCL NET/IB async port errors.
-  severity: high
   summary: NCCL or RDMA observed an unrecoverable link or port event from the fabric; multi-node jobs along the affected path
     may fail.
   signals:
@@ -341,7 +335,6 @@ failures:
     can safely resume.
 
     '
-  severity: low
   summary: The scheduler stopped the job at its configured time limit; this does not identify why the workload needed longer.
   signals:
   - kind: log
@@ -390,7 +383,6 @@ failures:
     cancellation metadata does not prove a crash, and an account name alone does not prove a manual action.
 
     '
-  severity: low
   summary: The scheduler recorded cancellation, but the state alone does not identify the person, service, or reason.
   signals:
   - kind: log
@@ -438,7 +430,6 @@ failures:
     and a requeued job need not resume application state automatically.
 
     '
-  severity: low
   summary: The scheduler interrupted the allocation under its configured preemption policy.
   signals:
   - kind: log
@@ -482,7 +473,6 @@ failures:
     startup error alone does not establish which of these caused the failure.
 
     '
-  severity: medium
   summary: Pyxis could not locate or read the image selected for the job.
   signals:
   - kind: log
@@ -528,7 +518,6 @@ failures:
     The generic message does not establish that all image preparation steps succeeded or diagnose a node fault.
 
     '
-  severity: medium
   summary: Pyxis or Enroot failed to start the requested container; the preceding error identifies the next check.
   signals:
   - kind: log
@@ -575,7 +564,6 @@ failures:
     worker failure.
 
     '
-  severity: medium
   summary: A data-loading exception prevented the workload from obtaining its next input batch.
   signals:
   - kind: log
@@ -618,7 +606,6 @@ failures:
     key for attribution.
 
     '
-  severity: high
   summary: Lustre forcibly disconnected the client from a storage target; file operations can hang or fail across the affected
     node.
   signals:
@@ -666,7 +653,6 @@ failures:
   technical_details: An unhandled Python exception reports its type and message with a traceback. Chained exceptions may show
     an earlier failure followed by another error during handling. This symptom alone does not establish whether application
     code, input, dependencies, or the environment caused the failure.
-  severity: medium
   summary: Python reported an unhandled exception; use the traceback and exception type to identify the failing application
     step.
   signals:
@@ -713,7 +699,6 @@ failures:
     defect; it records a failed job without a more specific surviving symptom.
 
     '
-  severity: low
   summary: The available evidence records a failed job but does not establish a specific underlying cause.
   signals:
   - kind: log
@@ -781,7 +766,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-qp-fatal
@@ -835,7 +819,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-qp-req-err
@@ -888,7 +871,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-qp-access-err
@@ -938,7 +920,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
   - title: Registering RDMA memory regions
     url: https://man7.org/linux/man-pages/man3/ibv_reg_mr.3.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: ibv-event-comm-est
@@ -980,7 +961,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: low
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-sq-drained
@@ -1021,7 +1001,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: low
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-path-mig
@@ -1064,7 +1043,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: low
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-path-mig-err
@@ -1111,7 +1089,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-device-fatal
@@ -1165,7 +1142,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-port-active
@@ -1212,7 +1188,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: low
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-port-err
@@ -1264,7 +1239,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-lid-change
@@ -1307,7 +1281,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-pkey-change
@@ -1352,7 +1325,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-sm-change
@@ -1394,7 +1366,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-srq-err
@@ -1442,7 +1413,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-srq-limit-reached
@@ -1484,7 +1454,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: low
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-qp-last-wqe-reached
@@ -1530,7 +1499,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-client-reregister
@@ -1575,7 +1543,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-event-gid-change
@@ -1617,7 +1584,6 @@ failures:
     url: https://www.rdmamojo.com/2012/08/02/ibv_get_async_event/
   - title: man7 - ibv_get_async_event(3)
     url: https://man7.org/linux/man-pages/man3/ibv_get_async_event.3.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-25
 - id: ncclinternalerror
@@ -1668,7 +1634,6 @@ failures:
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html
   - title: NCCL communicator lifecycle and error recovery
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/communicators.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-25
 - id: ncclsystemerror
@@ -1723,7 +1688,6 @@ failures:
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting.html
   - title: NCCL environment variables
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: ncclunhandledcudaerror
@@ -1776,7 +1740,6 @@ failures:
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html
   - title: NCCL communicator lifecycle and error recovery
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/communicators.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: ncclremoteerror
@@ -1821,7 +1784,6 @@ failures:
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/api/types.html
   - title: NCCL troubleshooting
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: connection-reset-by-peer
@@ -1871,7 +1833,6 @@ failures:
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting.html
   - title: NCCL environment variables
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: connection-timed-out
@@ -1922,7 +1883,6 @@ failures:
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting.html
   - title: NCCL environment variables
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html
-  severity: high
   verification: verified
   last_reviewed: 2026-09-09
 - id: broken-pipe
@@ -1971,7 +1931,6 @@ failures:
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting.html
   - title: NCCL environment variables
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html
-  severity: high
   verification: verified
   last_reviewed: 2026-09-09
 - id: port-error
@@ -2018,7 +1977,6 @@ failures:
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting.html
   - title: NCCL environment variables
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: ib-error-12-vendor-129
@@ -2080,7 +2038,6 @@ failures:
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting.html
   - title: NCCL environment variables
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: terminate-called
@@ -2128,7 +2085,6 @@ failures:
   references:
   - title: GNU C++ library exception handling
     url: https://gcc.gnu.org/onlinedocs/libstdc++/manual/using_exceptions.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-25
 - id: segmentation-fault
@@ -2180,7 +2136,6 @@ failures:
     url: https://man7.org/linux/man-pages/man7/signal.7.html
   - title: Linux core dumps
     url: https://man7.org/linux/man-pages/man5/core.5.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-25
 - id: ibv-wc-success
@@ -2226,7 +2181,6 @@ failures:
   references:
   - title: rdma-core manual - ibv_poll_cq(3)
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-25
 - id: ibv-wc-loc-len-err
@@ -2275,7 +2229,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
   - title: rdma-core completion status definitions
     url: https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/verbs.h
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: ibv-wc-loc-qp-op-err
@@ -2323,7 +2276,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
   - title: Modifying RDMA queue pairs
     url: https://man7.org/linux/man-pages/man3/ibv_modify_qp.3.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: ibv-wc-loc-prot-err
@@ -2371,7 +2323,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
   - title: Registering RDMA memory regions
     url: https://man7.org/linux/man-pages/man3/ibv_reg_mr.3.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: ibv-wc-wr-flush-err
@@ -2421,7 +2372,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
   - title: rdma-core completion status definitions
     url: https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/verbs.h
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-25
 - id: ib-error-5
@@ -2469,7 +2419,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
   - title: rdma-core completion status definitions
     url: https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/verbs.h
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: ibv-wc-mw-bind-err
@@ -2517,7 +2466,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_bind_mw.3.html
   - title: libibverbs completion status and valid error fields
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-25
 - id: ibv-wc-bad-resp-err
@@ -2567,7 +2515,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
   - title: rdma-core completion status definitions
     url: https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/verbs.h
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: ibv-wc-loc-access-err
@@ -2616,7 +2563,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_reg_mr.3.html
   - title: libibverbs completion status and valid error fields
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: ibv-wc-rem-inv-req-err
@@ -2665,7 +2611,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
   - title: rdma-core completion status definitions
     url: https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/verbs.h
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: ibv-wc-rem-access-err
@@ -2716,7 +2661,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_reg_mr.3.html
   - title: libibverbs completion status and valid error fields
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: ibv-wc-rem-op-err
@@ -2766,7 +2710,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
   - title: rdma-core completion status definitions
     url: https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/verbs.h
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: ibv-wc-retry-exc-err
@@ -2823,7 +2766,6 @@ failures:
     url: https://www.rdmamojo.com/2013/02/15/ibv_poll_cq/
   - title: man7 - ibv_poll_cq(3)
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-wc-rnr-retry-exc-err
@@ -2874,7 +2816,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
   - title: Modifying RDMA queue pairs
     url: https://man7.org/linux/man-pages/man3/ibv_modify_qp.3.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: ibv-wc-rem-abort-err
@@ -2924,7 +2865,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
   - title: rdma-core completion status definitions
     url: https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/verbs.h
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: ibv-wc-fatal-err
@@ -2976,7 +2916,6 @@ failures:
     url: https://www.rdmamojo.com/2013/02/15/ibv_poll_cq/
   - title: man7 - ibv_poll_cq(3)
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-25
 - id: ibv-wc-resp-timeout-err
@@ -3026,7 +2965,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
   - title: rdma-core completion status definitions
     url: https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/verbs.h
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: ibv-wc-general-err
@@ -3076,7 +3014,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_poll_cq.3.html
   - title: rdma-core completion status definitions
     url: https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/verbs.h
-  severity: critical
   verification: draft
   last_reviewed: 2026-04-25
 - id: rdma-cm-events
@@ -3117,7 +3054,6 @@ failures:
   references:
   - title: RDMA connection manager events
     url: https://man7.org/linux/man-pages/man3/rdma_get_cm_event.3.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-25
 - id: rdma-cm-event-addr-resolved
@@ -3160,7 +3096,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/rdma_resolve_addr.3.html
   - title: rdma-core manual - connection-manager event types
     url: https://man7.org/linux/man-pages/man3/rdma_get_cm_event.3.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-25
 - id: rdma-cm-event-addr-error
@@ -3200,7 +3135,6 @@ failures:
   references:
   - title: RDMA connection manager events
     url: https://man7.org/linux/man-pages/man3/rdma_get_cm_event.3.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: rdma-cm-event-route-resolved
@@ -3243,7 +3177,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/rdma_resolve_route.3.html
   - title: rdma-core manual - connection-manager event types
     url: https://man7.org/linux/man-pages/man3/rdma_get_cm_event.3.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-25
 - id: rdma-cm-event-route-error
@@ -3286,7 +3219,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/rdma_resolve_route.3.html
   - title: rdmamojo - ibv_poll_cq
     url: https://www.rdmamojo.com/2013/02/15/ibv_poll_cq/
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: rdma-cm-event-connect-request
@@ -3324,7 +3256,6 @@ failures:
   references:
   - title: RDMA connection manager events
     url: https://man7.org/linux/man-pages/man3/rdma_get_cm_event.3.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-25
 - id: rdma-cm-event-connect-response
@@ -3363,7 +3294,6 @@ failures:
   references:
   - title: RDMA connection manager events
     url: https://man7.org/linux/man-pages/man3/rdma_get_cm_event.3.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-25
 - id: rdma-cm-event-connect-error
@@ -3401,7 +3331,6 @@ failures:
   references:
   - title: RDMA connection manager events
     url: https://man7.org/linux/man-pages/man3/rdma_get_cm_event.3.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: rdma-cm-event-unreachable
@@ -3442,7 +3371,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/rdma_connect.3.html
   - title: rdmamojo - ibv_poll_cq
     url: https://www.rdmamojo.com/2013/02/15/ibv_poll_cq/
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: rdma-cm-event-rejected
@@ -3482,7 +3410,6 @@ failures:
   references:
   - title: RDMA connection manager events
     url: https://man7.org/linux/man-pages/man3/rdma_get_cm_event.3.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: rdma-cm-event-established
@@ -3526,7 +3453,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/rdma_connect.3.html
   - title: rdma-core manual - connection-manager event types
     url: https://man7.org/linux/man-pages/man3/rdma_get_cm_event.3.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-25
 - id: rdma-cm-event-disconnected
@@ -3565,7 +3491,6 @@ failures:
   references:
   - title: RDMA connection manager events
     url: https://man7.org/linux/man-pages/man3/rdma_get_cm_event.3.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: rdma-cm-event-device-removal
@@ -3612,7 +3537,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/rdma_get_cm_event.3.html
   - title: rdmamojo - ibv_poll_cq
     url: https://www.rdmamojo.com/2013/02/15/ibv_poll_cq/
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-25
 - id: rdma-cm-event-multicast-join
@@ -3648,7 +3572,6 @@ failures:
   references:
   - title: RDMA connection manager events
     url: https://man7.org/linux/man-pages/man3/rdma_get_cm_event.3.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-25
 - id: rdma-cm-event-multicast-error
@@ -3691,7 +3614,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/rdma_join_multicast.3.html
   - title: rdmamojo - ibv_poll_cq
     url: https://www.rdmamojo.com/2013/02/15/ibv_poll_cq/
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: rdma-cm-event-addr-change
@@ -3733,7 +3655,6 @@ failures:
   references:
   - title: RDMA connection manager events
     url: https://man7.org/linux/man-pages/man3/rdma_get_cm_event.3.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-25
 - id: rdma-cm-event-timewait-exit
@@ -3770,7 +3691,6 @@ failures:
   references:
   - title: RDMA connection manager events
     url: https://man7.org/linux/man-pages/man3/rdma_get_cm_event.3.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-25
 - id: xid-13
@@ -3815,7 +3735,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: Compute Sanitizer usage and memcheck
     url: https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-25
 - id: workflow-xid-13
@@ -3861,7 +3780,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-31
@@ -3906,7 +3824,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: Compute Sanitizer usage and memcheck
     url: https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-25
 - id: workflow-xid-31
@@ -3953,7 +3870,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-32
@@ -4009,7 +3925,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-37
@@ -4051,7 +3966,6 @@ failures:
   references:
   - title: NVIDIA XID error catalog
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-25
 - id: xid-38
@@ -4093,7 +4007,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-43
@@ -4138,7 +4051,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: Compute Sanitizer usage and memcheck
     url: https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-25
 - id: xid-44
@@ -4183,7 +4095,6 @@ failures:
   references:
   - title: NVIDIA XID error catalog
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-25
 - id: xid-45
@@ -4228,7 +4139,6 @@ failures:
   references:
   - title: NVIDIA XID error catalog
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-25
 - id: workflow-xid-45
@@ -4268,7 +4178,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA Fabric Manager user guide
     url: https://docs.nvidia.com/datacenter/tesla/pdf/fabric-manager-user-guide.pdf
-  severity: low
   verification: verified
   last_reviewed: 2026-04-25
 - id: workflow-xid-48
@@ -4313,7 +4222,6 @@ failures:
     url: https://docs.nvidia.com/deploy/a100-gpu-mem-error-mgmt/index.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-63
@@ -4358,7 +4266,6 @@ failures:
     url: https://docs.nvidia.com/deploy/a100-gpu-mem-error-mgmt/index.html
   - title: NVIDIA XID error catalog
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-64
@@ -4401,7 +4308,6 @@ failures:
     url: https://docs.nvidia.com/deploy/a100-gpu-mem-error-mgmt/index.html
   - title: NVIDIA XID error catalog
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-25
 - id: driverbug-xid-64
@@ -4447,7 +4353,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-62
@@ -4492,7 +4397,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: DCGM EUD user guide
     url: https://docs.nvidia.com/datacenter/dcgm/latest/user-guide/dcgm-eud.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: pmu-halt-error
@@ -4537,7 +4441,6 @@ failures:
     url: https://docs.nvidia.com/datacenter/dcgm/latest/user-guide/dcgm-eud.html
   - title: GPU debug guidelines - Report a GPU Issue
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-74
@@ -4584,7 +4487,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA Fabric Manager user guide
     url: https://docs.nvidia.com/datacenter/tesla/pdf/fabric-manager-user-guide.pdf
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: nvswitch-non-fatal-sxid-errors
@@ -4625,7 +4527,6 @@ failures:
     url: https://docs.nvidia.com/datacenter/tesla/pdf/fabric-manager-user-guide.pdf
   - title: NVIDIA XID error catalog
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
-  severity: low
   verification: verified
   last_reviewed: 2026-04-25
 - id: nvswitch-fatal-sxid-errors
@@ -4674,7 +4575,6 @@ failures:
     url: https://docs.nvidia.com/datacenter/tesla/pdf/fabric-manager-user-guide.pdf
   - title: NVIDIA XID error catalog
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-78
@@ -4714,7 +4614,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA virtual GPU software documentation
     url: https://docs.nvidia.com/grid/latest/index.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-25
 - id: gpu-is-lost-reported-by-slurm
@@ -4766,7 +4665,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-25
 - id: gsprmalloc-failed
@@ -4811,7 +4709,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: gpu-reset-required
@@ -4858,7 +4755,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-92
@@ -4899,7 +4795,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA A100 GPU memory error management
     url: https://docs.nvidia.com/deploy/a100-gpu-mem-error-mgmt/index.html
-  severity: low
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-93
@@ -4938,7 +4833,6 @@ failures:
   references:
   - title: NVIDIA XID error catalog
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
-  severity: low
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-95
@@ -4984,7 +4878,6 @@ failures:
     url: https://docs.nvidia.com/deploy/a100-gpu-mem-error-mgmt/index.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-109
@@ -5026,7 +4919,6 @@ failures:
   references:
   - title: NVIDIA XID error catalog
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-25
 - id: xid-110
@@ -5072,7 +4964,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-119
@@ -5118,7 +5009,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-120
@@ -5163,7 +5053,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-121
@@ -5204,7 +5093,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA Grace Hopper architecture documentation
     url: https://docs.nvidia.com/grace/index.html
-  severity: low
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-137
@@ -5248,7 +5136,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: Compute Sanitizer usage and memcheck
     url: https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-25
 - id: nvlink-fla-privilege-error
@@ -5292,7 +5179,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: Compute Sanitizer usage and memcheck
     url: https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-25
 - id: xid-140
@@ -5341,7 +5227,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-25
 - id: ecc-unrecovered-error
@@ -5389,7 +5274,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-171
@@ -5436,7 +5320,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA A100 GPU memory error management
     url: https://docs.nvidia.com/deploy/a100-gpu-mem-error-mgmt/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-172
@@ -5480,7 +5363,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA A100 GPU memory error management
     url: https://docs.nvidia.com/deploy/a100-gpu-mem-error-mgmt/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-25
 - id: xid-154
@@ -5524,7 +5406,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-25
 - id: gpu-recovery-action-changed
@@ -5566,7 +5447,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-25
 - id: gpu-uncorrectable-ecc-xid-handling-flowchart
@@ -5612,7 +5492,6 @@ failures:
     url: https://docs.nvidia.com/deploy/a100-gpu-mem-error-mgmt/index.html
   - title: GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-25
 - id: exit-code-signal
@@ -5648,7 +5527,6 @@ failures:
     is not proof of who sent the signal; correlate scheduler and process logs to identify the actor.
 
     '
-  severity: medium
   summary: The exit status records a signal, but it does not identify who sent it or why.
   signals:
   - kind: log
@@ -5703,7 +5581,6 @@ failures:
     does not prove a graceful shutdown, a completed checkpoint, or a Slurm-originated cancellation.
 
     '
-  severity: medium
   summary: SIGTERM requests process termination; the signal alone does not establish the sender or whether state was saved.
   signals:
   - kind: log
@@ -5756,7 +5633,6 @@ failures:
     information alone cannot distinguish a policy decision from an underlying problem that triggered automation.
 
     '
-  severity: medium
   summary: The recorded cancellation appears associated with site automation; the triggered policy needs confirmation.
   signals:
   - kind: log
@@ -5834,7 +5710,6 @@ failures:
     url: https://man7.org/linux/man-pages/man2/connect.2.html
   - title: NCCL networking troubleshooting
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting/networking_troubleshooting.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: eap-authentication-failed
@@ -5890,7 +5765,6 @@ failures:
     url: https://1.ieee802.org/security/802-1x/
   - title: wpa_supplicant documentation
     url: https://w1.fi/wpa_supplicant/
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: call-to-ibv-modify-qp-failed
@@ -5942,7 +5816,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_modify_qp.3.html
   - title: NCCL networking troubleshooting
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting/networking_troubleshooting.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: call-to-ibv-modify-qp-failed-eno-110-timeout
@@ -6013,7 +5886,6 @@ failures:
     url: https://www.rdmamojo.com/2013/01/12/ibv_modify_qp/
   - title: NCCL Troubleshooting
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: call-to-ibv-modify-qp-failed-eno-110-timeout-overwrite-nccl-parameters
@@ -6064,7 +5936,6 @@ failures:
     url: https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/verbs.h
   - title: NCCL Troubleshooting
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: call-to-ibv-modify-qp-failed-eno-22-invalid-argument
@@ -6115,7 +5986,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/ibv_modify_qp.3.html
   - title: NCCL networking troubleshooting
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting/networking_troubleshooting.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: call-to-ibv-modify-qp-failed-eno-22-invalid-argument-mismatched-gid
@@ -6185,7 +6055,6 @@ failures:
     url: https://www.rdmamojo.com/2013/01/12/ibv_modify_qp/
   - title: NCCL Troubleshooting - RoCE
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: high-bit-error-rate-ber
@@ -6245,7 +6114,6 @@ failures:
     url: https://docs.nvidia.com/networking/software/management-software/index.html
   - title: NVIDIA UFM Telemetry (IB cluster bring-up)
     url: https://docs.nvidia.com/networking/display/infinibandclusterbringupprocedure
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: high-symbol-effective-errors
@@ -6321,7 +6189,6 @@ failures:
     url: https://man7.org/linux/man-pages/man8/perfquery.8.html
   - title: NVIDIA UFM Enterprise Documentation
     url: https://docs.nvidia.com/networking/software/management-software/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: high-plr-receive-code-err
@@ -6393,7 +6260,6 @@ failures:
     url: https://man7.org/linux/man-pages/man8/perfquery.8.html
   - title: NVIDIA UFM Enterprise Documentation
     url: https://docs.nvidia.com/networking/software/management-software/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: high-plr-transmission-retry-events
@@ -6464,7 +6330,6 @@ failures:
     url: https://man7.org/linux/man-pages/man8/perfquery.8.html
   - title: NVIDIA UFM Enterprise Documentation
     url: https://docs.nvidia.com/networking/software/management-software/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: high-portxmitwait
@@ -6539,7 +6404,6 @@ failures:
     url: https://man7.org/linux/man-pages/man8/perfquery.8.html
   - title: NVIDIA UFM Enterprise Documentation
     url: https://docs.nvidia.com/networking/software/management-software/index.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-26
 - id: workflow-nvlink5-err
@@ -6603,7 +6467,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA Fabric Manager user guide
     url: https://docs.nvidia.com/datacenter/tesla/fabric-manager-user-guide/index.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-26
 - id: nvlink5-errors
@@ -6661,7 +6524,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA Fabric Manager user guide
     url: https://docs.nvidia.com/datacenter/tesla/fabric-manager-user-guide/index.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-26
 - id: xid-143
@@ -6716,7 +6578,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA Fabric Manager user guide
     url: https://docs.nvidia.com/datacenter/tesla/fabric-manager-user-guide/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-26
 - id: xid-144
@@ -6765,7 +6626,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA Fabric Manager user guide
     url: https://docs.nvidia.com/datacenter/tesla/fabric-manager-user-guide/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-26
 - id: xid-145
@@ -6821,7 +6681,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA Fabric Manager user guide
     url: https://docs.nvidia.com/datacenter/tesla/fabric-manager-user-guide/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-26
 - id: xid-146
@@ -6869,7 +6728,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA Fabric Manager user guide
     url: https://docs.nvidia.com/datacenter/tesla/fabric-manager-user-guide/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-26
 - id: xid-147
@@ -6917,7 +6775,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA Fabric Manager user guide
     url: https://docs.nvidia.com/datacenter/tesla/fabric-manager-user-guide/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-26
 - id: xid-148
@@ -6966,7 +6823,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA Fabric Manager user guide
     url: https://docs.nvidia.com/datacenter/tesla/fabric-manager-user-guide/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-26
 - id: xid-149
@@ -7025,7 +6881,6 @@ failures:
     url: https://docs.nvidia.com/datacenter/tesla/fabric-manager-user-guide/index.html
   - title: NVIDIA NVSwitch documentation
     url: https://docs.nvidia.com/datacenter/tesla/fabric-manager-user-guide/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-26
 - id: xid-150
@@ -7080,7 +6935,6 @@ failures:
     url: https://docs.nvidia.com/datacenter/tesla/fabric-manager-user-guide/index.html
   - title: NVIDIA NVSwitch documentation
     url: https://docs.nvidia.com/datacenter/tesla/fabric-manager-user-guide/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-26
 - id: bad-kernel-stack-frame-pointer
@@ -7135,7 +6989,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/bug-hunting.html
   - title: man7 - dmesg(1)
     url: https://man7.org/linux/man-pages/man1/dmesg.1.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: lustreerror
@@ -7195,7 +7048,6 @@ failures:
     url: https://doc.lustre.org/lustre_manual.xhtml
   - title: Linux error codes
     url: https://man7.org/linux/man-pages/man3/errno.3.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: stale-file-handle
@@ -7252,7 +7104,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/errno.3.html
   - title: Linux NFS semantics
     url: https://man7.org/linux/man-pages/man5/nfs.5.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: s3-exception
@@ -7306,7 +7157,6 @@ failures:
     url: https://docs.aws.amazon.com/AmazonS3/latest/developerguide/ErrorResponses.html
   - title: AWS SDK bounded retry behavior
     url: https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: pyxis-enroot-mount-failure
@@ -7356,7 +7206,6 @@ failures:
     The two aliases declare documentation coverage only; they do not merge the outcomes.
 
     '
-  severity: high
   summary: Enroot could not mount a container path; NVIDIA Attribution distinguishes user-directory (Fail User) and system-directory
     (Fail InfraSW) failures.
   signals:
@@ -7417,7 +7266,6 @@ failures:
     problems can share this final message; its presence alone does not assign responsibility.
 
     '
-  severity: medium
   summary: The generic Pyxis message does not identify the underlying container or plugin problem.
   signals:
   - kind: log
@@ -7468,7 +7316,6 @@ failures:
     It does not prove a registry outage, corrupt cached image, or node fault without additional evidence.
 
     '
-  severity: medium
   summary: A connection used by image import or the workload ended; nearby messages identify the peer and operation.
   signals:
   - kind: log
@@ -7530,7 +7377,6 @@ failures:
   references:
   - title: Linux kernel fault reports and call traces
     url: https://www.kernel.org/doc/html/latest/admin-guide/bug-hunting.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: general-protection-fault
@@ -7579,7 +7425,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/bug-hunting.html
   - title: Linux kernel admin guide
     url: https://www.kernel.org/doc/html/latest/admin-guide/
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: bus-error
@@ -7624,7 +7469,6 @@ failures:
     url: https://man7.org/linux/man-pages/man2/mmap.2.html
   - title: Linux signal semantics
     url: https://man7.org/linux/man-pages/man7/signal.7.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: ce-deadlock-detected
@@ -7675,7 +7519,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/
   - title: man7 - signal(7)
     url: https://man7.org/linux/man-pages/man7/signal.7.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-26
 - id: userbuffer-timeout
@@ -7720,7 +7563,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/
   - title: man7 - signal(7)
     url: https://man7.org/linux/man-pages/man7/signal.7.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: disk-quota-exceeded
@@ -7767,7 +7609,6 @@ failures:
     url: https://man7.org/linux/man-pages/man2/write.2.html
   - title: Quota usage and limits
     url: https://manpages.debian.org/trixie/quota/quota.1.en.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: system-out-of-memory
@@ -7826,7 +7667,6 @@ failures:
     url: https://slurm.schedmd.com/sacct.html
   - title: Kubernetes container memory limits and OOM termination
     url: https://kubernetes.io/docs/tasks/configure-pod-container/assign-memory-resource/
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: io-error
@@ -7868,7 +7708,6 @@ failures:
     url: https://man7.org/linux/man-pages/man3/errno.3.html
   - title: Linux kernel admin guide
     url: https://www.kernel.org/doc/html/latest/admin-guide/
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: iscsi-detected-conn-error
@@ -7911,7 +7750,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/
   - title: man7 - errno(3)
     url: https://man7.org/linux/man-pages/man3/errno.3.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: ncclinvalidargument
@@ -7954,7 +7792,6 @@ failures:
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/api/types.html
   - title: NCCL communicator lifecycle and error recovery
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/communicators.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: ncclinvalidusage
@@ -7995,7 +7832,6 @@ failures:
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/api/types.html
   - title: NCCL communicator lifecycle and error recovery
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/communicators.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: cudaerrorcontained
@@ -8043,7 +7879,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/
   - title: man7 - signal(7)
     url: https://man7.org/linux/man-pages/man7/signal.7.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: row-remap
@@ -8091,7 +7926,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/
   - title: man7 - errno(3)
     url: https://man7.org/linux/man-pages/man3/errno.3.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-26
 - id: page-retirement
@@ -8138,7 +7972,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/
   - title: man7 - errno(3)
     url: https://man7.org/linux/man-pages/man3/errno.3.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-26
 - id: ecc-error
@@ -8215,7 +8048,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-09-16
 - id: nmi-watchdog-hard-lockup
@@ -8264,7 +8096,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/lockup-watchdogs.html
   - title: Linux kernel admin guide
     url: https://www.kernel.org/doc/html/latest/admin-guide/
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-26
 - id: node-unexpectedly-rebooted
@@ -8316,7 +8147,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/lockup-watchdogs.html
   - title: Linux kernel admin guide
     url: https://www.kernel.org/doc/html/latest/admin-guide/
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-26
 - id: nv-err-insufficient-resources
@@ -8356,7 +8186,6 @@ failures:
   references:
   - title: NVIDIA open kernel module status definitions
     url: https://github.com/NVIDIA/open-gpu-kernel-modules/blob/main/src/common/sdk/nvidia/inc/nvstatuscodes.h
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: nv-err-invalid-state
@@ -8399,7 +8228,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/
   - title: man7 - errno(3)
     url: https://man7.org/linux/man-pages/man3/errno.3.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: nv-err-invalid-state-nv-gpu-ops-c
@@ -8445,7 +8273,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/
   - title: man7 - errno(3)
     url: https://man7.org/linux/man-pages/man3/errno.3.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: nv-err-fabric-manager-not-present
@@ -8492,7 +8319,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/
   - title: man7 - errno(3)
     url: https://man7.org/linux/man-pages/man3/errno.3.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-26
 - id: stopping-nvidia-imexservice
@@ -8537,7 +8363,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/
   - title: man7 - signal(7)
     url: https://man7.org/linux/man-pages/man7/signal.7.html
-  severity: low
   verification: verified
   last_reviewed: 2026-04-26
 - id: numa-node-memory-exhaustion
@@ -8581,7 +8406,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/
   - title: man7 - errno(3)
     url: https://man7.org/linux/man-pages/man3/errno.3.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-26
 - id: cancelled-by-pytorch-nccl-watchdog
@@ -8642,7 +8466,6 @@ failures:
     url: https://github.com/pytorch/pytorch/blob/main/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp
   - title: NCCL diagnostic logging environment variables
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: nan-reported-by-megatron
@@ -8688,7 +8511,6 @@ failures:
   references:
   - title: Megatron-Core distributed gradient checks
     url: https://docs.nvidia.com/megatron-core/developer-guide/latest/apidocs/core/core.distributed.distributed_data_parallel_config.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: job-didn-t-start
@@ -8740,7 +8562,6 @@ failures:
     url: https://slurm.schedmd.com/squeue.html
   - title: Slurm batch submission and time limits
     url: https://slurm.schedmd.com/sbatch.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: srun-didn-t-happen
@@ -8788,7 +8609,6 @@ failures:
     url: https://slurm.schedmd.com/sbatch.html
   - title: Slurm job-step launch
     url: https://slurm.schedmd.com/srun.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-26
 - id: missing-key-in-checkpoint
@@ -8842,7 +8662,6 @@ failures:
     url: https://docs.python.org/3/tutorial/errors.html
   - title: PyTorch saving and loading general checkpoints
     url: https://docs.pytorch.org/tutorials/beginner/saving_loading_models.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: bad-token
@@ -8883,7 +8702,6 @@ failures:
   references:
   - title: Python finite and infinite numerical values
     url: https://docs.python.org/3/library/math.html#math.isfinite
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: assert-number-image-tags-number-of-images
@@ -8931,7 +8749,6 @@ failures:
     url: https://huggingface.co/docs/transformers/main/en/chat_templating_multimodal
   - title: Python assertions
     url: https://docs.python.org/3/reference/simple_stmts.html#the-assert-statement
-  severity: low
   verification: draft
   last_reviewed: 2026-04-26
 - id: megatron-core-dist-checkpointing-core-checkpointingexception
@@ -8982,7 +8799,6 @@ failures:
   references:
   - title: Megatron-Core distributed checkpoint serialization
     url: https://docs.nvidia.com/megatron-core/developer-guide/latest/apidocs/core/core.dist_checkpointing.serialization.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: runtimeerror-numpy-is-not-available
@@ -9031,7 +8847,6 @@ failures:
     url: https://numpy.org/doc/stable/user/troubleshooting-importerror.html
   - title: PyTorch tensor-to-NumPy conversion
     url: https://pytorch.org/docs/stable/generated/torch.Tensor.numpy.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: no-cuda-runtime-is-found
@@ -9083,7 +8898,6 @@ failures:
     url: https://github.com/pytorch/pytorch/blob/main/torch/utils/cpp_extension.py
   - title: PyTorch C++ and CUDA extension prerequisites
     url: https://pytorch.org/docs/stable/cpp_extension.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: nccl-ib-device-incompatibility
@@ -9131,7 +8945,6 @@ failures:
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html
   - title: NCCL networking troubleshooting
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting/networking_troubleshooting.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: nccl-invalid-nic-selection
@@ -9180,7 +8993,6 @@ failures:
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html
   - title: NCCL networking troubleshooting
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting/networking_troubleshooting.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: no-such-file-or-directory
@@ -9233,7 +9045,6 @@ failures:
     url: https://docs.python.org/3/library/exceptions.html
   - title: Python errors and exceptions tutorial
     url: https://docs.python.org/3/tutorial/errors.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: file-write-failed
@@ -9284,7 +9095,6 @@ failures:
     url: https://man7.org/linux/man-pages/man2/write.2.html
   - title: Python built-in exceptions
     url: https://docs.python.org/3/library/exceptions.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: valueerror-tasks-not-found
@@ -9330,7 +9140,6 @@ failures:
   references:
   - title: Language Model Evaluation Harness CLI and tasks
     url: https://github.com/EleutherAI/lm-evaluation-harness/blob/main/docs/interface.md
-  severity: low
   verification: draft
   last_reviewed: 2026-04-26
 - id: eoferror-ran-out-of-input
@@ -9379,7 +9188,6 @@ failures:
     url: https://docs.python.org/3/library/exceptions.html
   - title: Python serialized-object input and trust requirements
     url: https://docs.python.org/3/library/pickle.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: http-client-remotedisconnected
@@ -9428,7 +9236,6 @@ failures:
     url: https://docs.python.org/3/library/http.client.html
   - title: HTTP idempotency and retry semantics
     url: https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: wandb-errors-commerror-run-initialization-has-timed-out
@@ -9479,7 +9286,6 @@ failures:
     url: https://github.com/wandb/wandb/blob/main/wandb/sdk/wandb_settings.py
   - title: W&B run initialization and offline behavior
     url: https://github.com/wandb/wandb/blob/main/wandb/sdk/wandb_init.py
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: unexpected-error-from-cudagetdevicecount
@@ -9530,7 +9336,6 @@ failures:
     url: https://pytorch.org/docs/stable/distributed.html
   - title: Python errors and exceptions tutorial
     url: https://docs.python.org/3/tutorial/errors.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: sigkill-handler-killing-subprocess
@@ -9582,7 +9387,6 @@ failures:
     url: https://pytorch.org/docs/stable/elastic/run.html
   - title: Linux signal semantics
     url: https://man7.org/linux/man-pages/man7/signal.7.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-26
 - id: address-already-in-use
@@ -9630,7 +9434,6 @@ failures:
     url: https://man7.org/linux/man-pages/man2/bind.2.html
   - title: PyTorch distributed launcher and rendezvous
     url: https://pytorch.org/docs/stable/elastic/run.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-26
 - id: brokenpipeerror
@@ -9679,7 +9482,6 @@ failures:
     url: https://docs.python.org/3/library/exceptions.html
   - title: Linux write completion and errors
     url: https://man7.org/linux/man-pages/man2/write.2.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-26
 - id: jsondecodeerror
@@ -9732,7 +9534,6 @@ failures:
     url: https://docs.python.org/3/library/json.html
   - title: Python built-in exceptions
     url: https://docs.python.org/3/library/exceptions.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-26
 - id: pmix-collective-timeout
@@ -9784,7 +9585,6 @@ failures:
     url: https://pmix.github.io/standard
   - title: Open MPI job-launching guidance
     url: https://www.open-mpi.org/faq/?category=running
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: python-bug
@@ -9835,7 +9635,6 @@ failures:
     url: https://docs.python.org/3/library/exceptions.html
   - title: Python fault-handler diagnostics
     url: https://docs.python.org/3/library/faulthandler.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: cmdaemon-not-ready-for-scheduling
@@ -9879,7 +9678,6 @@ failures:
     url: https://man7.org/linux/man-pages/man7/signal.7.html
   - title: NVIDIA Cluster Management Daemon (CMDaemon)
     url: https://docs.nvidia.com/dgx-superpod/administration-guide-dgx-h100/latest/cluster-management-daemon.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: failed-to-import-docker-image
@@ -9927,7 +9725,6 @@ failures:
     url: https://github.com/NVIDIA/enroot/blob/main/doc/cmd/import.md
   - title: NVIDIA Pyxis container options
     url: https://github.com/NVIDIA/pyxis
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: nccl-warn-cuda-failure
@@ -9978,7 +9775,6 @@ failures:
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html
   - title: NCCL communicator lifecycle and error recovery
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/communicators.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: unconvertible-nccl-type
@@ -10028,7 +9824,6 @@ failures:
     url: https://github.com/pytorch/pytorch/blob/main/torch/csrc/cuda/nccl.cpp
   - title: NCCL return codes and data types
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/api/types.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: silent-data-corruption
@@ -10076,7 +9871,6 @@ failures:
     url: https://pytorch.org/docs/stable/distributed.html
   - title: Linux signal(7)
     url: https://man7.org/linux/man-pages/man7/signal.7.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: error-running-nvidia-smi
@@ -10125,7 +9919,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: nvidia-smi reference
     url: https://docs.nvidia.com/deploy/nvidia-smi/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: gpu-unavailable
@@ -10173,7 +9966,6 @@ failures:
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
   - title: nvidia-smi reference
     url: https://docs.nvidia.com/deploy/nvidia-smi/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: gpu-idle
@@ -10217,7 +10009,6 @@ failures:
   references:
   - title: Nsight Systems user guide
     url: https://docs.nvidia.com/nsight-systems/UserGuide/index.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: link-down-east-west
@@ -10262,7 +10053,6 @@ failures:
   references:
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: link-down-nvlink
@@ -10313,7 +10103,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-26
 - id: network-address-cannot-be-retrieved
@@ -10352,7 +10141,6 @@ failures:
   references:
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: medium
   verification: verified
   last_reviewed: 2026-04-26
 - id: mellanox-links-are-down
@@ -10395,7 +10183,6 @@ failures:
   references:
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: software-caused-connection-abort
@@ -10436,7 +10223,6 @@ failures:
   references:
   - title: Linux error numbers
     url: https://man7.org/linux/man-pages/man3/errno.3.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-26
 - id: eap-authentication-recovery
@@ -10476,7 +10262,6 @@ failures:
   references:
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: low
   verification: verified
   last_reviewed: 2026-04-26
 - id: failed-to-collect-nvlink-status-info
@@ -10527,7 +10312,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: nvidia-smi reference
     url: https://docs.nvidia.com/deploy/nvidia-smi/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: imex-daemon-shutdown
@@ -10573,7 +10357,6 @@ failures:
   references:
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: collect-nvlink-status-failure
@@ -10624,7 +10407,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: update-rx-detect-link-mask-failure
@@ -10674,7 +10456,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: knvlinkupdatepostrxdetectlinkmask-impl-failed-to-update-rx-detect-link-mask
@@ -10721,7 +10502,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: bad-kernel-stack-frame-pointer-in-nsys
@@ -10763,7 +10543,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/livepatch/reliable-stacktrace.html
   - title: Nsight Systems user guide
     url: https://docs.nvidia.com/nsight-systems/UserGuide/index.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-26
 - id: bad-kernel-stack-frame-pointer-in-cudagpuinfodump
@@ -10800,7 +10579,6 @@ failures:
   references:
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: low
   verification: verified
   last_reviewed: 2026-04-26
 - id: bad-kernel-stack-frame-pointer-in-python
@@ -10839,7 +10617,6 @@ failures:
   references:
   - title: Linux reliable stack traces and unwinder limitations
     url: https://www.kernel.org/doc/html/latest/livepatch/reliable-stacktrace.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-26
 - id: stopping-cuda-profiler
@@ -10877,7 +10654,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__PROFILER.html
   - title: Nsight Systems user guide
     url: https://docs.nvidia.com/nsight-systems/UserGuide/index.html
-  severity: low
   verification: draft
   last_reviewed: 2026-04-26
 - id: fatal-link-flap
@@ -10921,7 +10697,6 @@ failures:
   references:
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: node-failure-reported-by-slurm
@@ -10972,7 +10747,6 @@ failures:
     url: https://slurm.schedmd.com/job_state_codes.html
   - title: 'Slurm example: job accounting'
     url: https://slurm.schedmd.com/sacct.html
-  severity: high
   verification: draft
   last_reviewed: 2026-04-26
 - id: not-responding
@@ -11021,7 +10795,6 @@ failures:
     url: https://slurm.schedmd.com/job_state_codes.html
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-09-08
 - id: corroborated-node-failure
@@ -11069,7 +10842,6 @@ failures:
     url: https://slurm.schedmd.com/job_state_codes.html
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-09-08
 - id: node-down-reported-by-ufm
@@ -11114,7 +10886,6 @@ failures:
   references:
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: fabric-manager-lost-connection-to-gpu
@@ -11164,7 +10935,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-26
 - id: fabric-manager-lost-connection-to-all-gpus
@@ -11213,7 +10983,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-26
 - id: node-offline
@@ -11259,7 +11028,6 @@ failures:
   references:
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: ns-network-connection-lost
@@ -11305,7 +11073,6 @@ failures:
   references:
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: system-is-powering-down
@@ -11348,7 +11115,6 @@ failures:
   references:
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-04-26
 - id: power-supply-unit-failure
@@ -11391,7 +11157,6 @@ failures:
     url: https://manpages.debian.org/bookworm/ipmitool/ipmitool.1.en.html
   - title: NVIDIA GPU debug guidelines
     url: https://docs.nvidia.com/deploy/gpu-debug-guidelines/index.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-04-26
 - id: client-socket-has-timed-out
@@ -11436,7 +11201,6 @@ failures:
     url: https://pytorch.org/docs/stable/distributed.html
   - title: Linux socket connection API
     url: https://man7.org/linux/man-pages/man2/connect.2.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: gloo-connectfullmesh-failed
@@ -11485,7 +11249,6 @@ failures:
   references:
   - title: PyTorch distributed - choosing the network interface
     url: https://pytorch.org/docs/stable/distributed.html#choosing-the-network-interface-to-use
-  severity: medium
   verification: draft
   last_reviewed: 2026-04-26
 - id: cudasuccess
@@ -11526,7 +11289,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - stream completion queries
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__STREAM.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidvalue
@@ -11567,7 +11329,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrormemoryallocation
@@ -11625,7 +11386,6 @@ failures:
     url: https://docs.pytorch.org/docs/stable/notes/cuda.html#cuda-memory-management
   - title: NVIDIA System Management Interface
     url: https://docs.nvidia.com/deploy/nvidia-smi/index.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerror-out-of-memory
@@ -11686,7 +11446,6 @@ failures:
     url: https://pytorch.org/docs/stable/notes/faq.html#my-model-reports-cuda-runtime-error-2-out-of-memory
   - title: PyTorch CUDA memory management
     url: https://docs.pytorch.org/docs/stable/notes/cuda.html#cuda-memory-management
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinitializationerror
@@ -11731,7 +11490,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - device management
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__DEVICE.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorcudartunloading
@@ -11770,7 +11528,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorprofilerdisabled
@@ -11809,7 +11566,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - profiler control
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__PROFILER.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorprofilernotinitialized
@@ -11850,7 +11606,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - profiler control
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__PROFILER.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorprofileralreadystarted
@@ -11890,7 +11645,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - profiler control
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__PROFILER.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorprofileralreadystopped
@@ -11931,7 +11685,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - profiler control
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__PROFILER.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidconfiguration
@@ -11972,7 +11725,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - device management
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__DEVICE.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidpitchvalue
@@ -12010,7 +11762,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - memory management
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidsymbol
@@ -12048,7 +11799,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - memory management
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidhostpointer
@@ -12086,7 +11836,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvaliddevicepointer
@@ -12124,7 +11873,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidtexture
@@ -12162,7 +11910,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - texture objects
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TEXTURE__OBJECT.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidtexturebinding
@@ -12201,7 +11948,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - texture objects
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TEXTURE__OBJECT.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidchanneldescriptor
@@ -12241,7 +11987,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TEXTURE__OBJECT.html
   - title: CUDA Runtime API - memory management
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidmemcpydirection
@@ -12279,7 +12024,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - memory management
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerroraddressofconstant
@@ -12318,7 +12062,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrortexturefetchfailed
@@ -12357,7 +12100,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrortexturenotbound
@@ -12396,7 +12138,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorsynchronizationerror
@@ -12435,7 +12176,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidfiltersetting
@@ -12474,7 +12214,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - texture objects
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TEXTURE__OBJECT.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidnormsetting
@@ -12512,7 +12251,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - texture objects
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TEXTURE__OBJECT.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrormixeddeviceexecution
@@ -12551,7 +12289,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrornotyetimplemented
@@ -12590,7 +12327,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrormemoryvaluetoolarge
@@ -12631,7 +12367,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorstublibrary
@@ -12671,7 +12406,6 @@ failures:
   references:
   - title: CUDA Runtime API - cudaError_t enum
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: medium
   verification: verified
   last_reviewed: '2026-04-27'
 - id: cudaerrorinsufficientdriver
@@ -12711,7 +12445,6 @@ failures:
   references:
   - title: CUDA Runtime API - cudaError_t enum
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: medium
   verification: verified
   last_reviewed: '2026-04-27'
 - id: cudaerrorcallrequiresnewerdriver
@@ -12746,7 +12479,6 @@ failures:
   references:
   - title: CUDA Runtime API - cudaError_t enum
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: medium
   verification: verified
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidsurface
@@ -12782,7 +12514,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorduplicatevariablename
@@ -12818,7 +12549,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorduplicatetexturename
@@ -12856,7 +12586,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA compiler driver - code generation
     url: https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorduplicatesurfacename
@@ -12893,7 +12622,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA compiler driver - code generation
     url: https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrordevicesunavailable
@@ -12937,7 +12665,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - device management
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__DEVICE.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorincompatibledrivercontext
@@ -12975,7 +12702,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - driver interoperability
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__DRIVER.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrormissingconfiguration
@@ -13013,7 +12739,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - execution control
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EXECUTION.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorpriorlaunchfailure
@@ -13050,7 +12775,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorlaunchmaxdepthexceeded
@@ -13088,7 +12812,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Programming Guide - dynamic parallelism
     url: https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/dynamic-parallelism.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorlaunchfilescopedtex
@@ -13126,7 +12849,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Programming Guide - dynamic parallelism
     url: https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/dynamic-parallelism.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorlaunchfilescopedsurf
@@ -13164,7 +12886,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Programming Guide - dynamic parallelism
     url: https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/dynamic-parallelism.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorsyncdepthexceeded
@@ -13205,7 +12926,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/dynamic-parallelism.html
   - title: CUDA Runtime API - device management
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__DEVICE.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorlaunchpendingcountexceeded
@@ -13245,7 +12965,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/dynamic-parallelism.html
   - title: CUDA Runtime API - device management
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__DEVICE.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvaliddevicefunction
@@ -13286,7 +13005,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA compiler driver - code generation
     url: https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrornodevice
@@ -13333,7 +13051,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - device management
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__DEVICE.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvaliddevice
@@ -13377,7 +13094,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - device management
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__DEVICE.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrordevicenotlicensed
@@ -13425,7 +13141,6 @@ failures:
   references:
   - title: CUDA Runtime API - cudaError enumeration
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: medium
   verification: verified
   last_reviewed: '2026-04-27'
 - id: cudaerrorsoftwarevaliditynotestablished
@@ -13466,7 +13181,6 @@ failures:
   references:
   - title: CUDA Runtime API - cudaError enumeration
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: medium
   verification: verified
   last_reviewed: '2026-04-27'
 - id: cudaerrorstartupfailure
@@ -13505,7 +13219,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidkernelimage
@@ -13548,7 +13261,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA compiler driver - code generation
     url: https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrordeviceuninitialized
@@ -13592,7 +13304,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - driver interoperability
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__DRIVER.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrormapbufferobjectfailed
@@ -13633,7 +13344,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - graphics interoperability
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__INTEROP.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorunmapbufferobjectfailed
@@ -13674,7 +13384,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - graphics interoperability
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__INTEROP.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorarrayismapped
@@ -13715,7 +13424,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - graphics interoperability
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__INTEROP.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerroralreadymapped
@@ -13755,7 +13463,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - graphics interoperability
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__INTEROP.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrornokernelimagefordevice
@@ -13798,7 +13505,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA compiler driver - code generation
     url: https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerroralreadyacquired
@@ -13836,7 +13542,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrornotmapped
@@ -13876,7 +13581,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - graphics interoperability
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__INTEROP.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrornotmappedasarray
@@ -13917,7 +13621,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - graphics interoperability
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__INTEROP.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrornotmappedaspointer
@@ -13958,7 +13661,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - graphics interoperability
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__INTEROP.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerroreccuncorrectable
@@ -14019,7 +13721,6 @@ failures:
   references:
   - title: CUDA Runtime API - cudaError enumeration
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: critical
   verification: verified
   last_reviewed: '2026-04-27'
 - id: cudaerrorunsupportedlimit
@@ -14059,7 +13760,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - device management
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__DEVICE.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrordevicealreadyinuse
@@ -14104,7 +13804,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - device management
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__DEVICE.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorpeeraccessunsupported
@@ -14150,7 +13849,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - peer memory access
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__PEER.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidptx
@@ -14195,7 +13893,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA compiler driver - code generation
     url: https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidgraphicscontext
@@ -14235,7 +13932,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - graphics interoperability
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__INTEROP.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrornvlinkuncorrectable
@@ -14288,7 +13984,6 @@ failures:
   references:
   - title: CUDA Runtime API - cudaError enumeration
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: high
   verification: verified
   last_reviewed: '2026-04-27'
 - id: cudaerrorjitcompilernotfound
@@ -14327,7 +14022,6 @@ failures:
   references:
   - title: CUDA Runtime API - cudaError enumeration
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: medium
   verification: verified
   last_reviewed: '2026-04-27'
 - id: cudaerrorunsupportedptxversion
@@ -14372,7 +14066,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html
   - title: CUDA compatibility
     url: https://docs.nvidia.com/cuda/cuda-compatibility/index.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorjitcompilationdisabled
@@ -14415,7 +14108,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html
   - title: CUDA Programming Guide - environment variables
     url: https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/environment-variables.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorunsupportedexecaffinity
@@ -14456,7 +14148,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - driver interoperability
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__DRIVER.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorunsupporteddevsidesync
@@ -14497,7 +14188,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Programming Guide - dynamic parallelism
     url: https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/dynamic-parallelism.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidsource
@@ -14537,7 +14227,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA compiler driver - code generation
     url: https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorfilenotfound
@@ -14576,7 +14265,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorsharedobjectsymbolnotfound
@@ -14616,7 +14304,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA compiler driver - code generation
     url: https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorsharedobjectinitfailed
@@ -14655,7 +14342,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerroroperatingsystem
@@ -14698,7 +14384,6 @@ failures:
   references:
   - title: CUDA Runtime API - cudaError enumeration
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: medium
   verification: verified
   last_reviewed: '2026-04-27'
 - id: cudaerrorinvalidresourcehandle
@@ -14739,7 +14424,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - driver interoperability
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__DRIVER.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorillegalstate
@@ -14777,7 +14461,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorlossyquery
@@ -14817,7 +14500,6 @@ failures:
   references:
   - title: CUDA Runtime API - error definitions
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorsymbolnotfound
@@ -14858,7 +14540,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA compiler driver - code generation
     url: https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrornotready
@@ -14907,7 +14588,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__STREAM.html
   - title: CUDA Runtime API - event completion queries
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EVENT.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorillegaladdress
@@ -14964,7 +14644,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: Compute Sanitizer - memory checking
     url: https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html
-  severity: high
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorlaunchoutofresources
@@ -15009,7 +14688,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - execution control
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EXECUTION.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorlaunchtimeout
@@ -15053,7 +14731,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - device management
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__DEVICE.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorlaunchincompatibletexturing
@@ -15094,7 +14771,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - texture objects
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TEXTURE__OBJECT.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorpeeraccessalreadyenabled
@@ -15135,7 +14811,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - peer memory access
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__PEER.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorpeeraccessnotenabled
@@ -15175,7 +14850,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html
   - title: CUDA Runtime API - peer memory access
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__PEER.html
-  severity: low
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorsetonactiveprocess
@@ -15219,7 +14893,6 @@ failures:
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__DEVICE.html
   - title: CUDA Runtime API - driver interoperability
     url: https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__DRIVER.html
-  severity: medium
   verification: draft
   last_reviewed: '2026-04-27'
 - id: cudaerrorcontextisdestroyed
@@ -15246,7 +14919,6 @@ failures:
   technical_details: cudaErrorContextIsDestroyed reports a destroyed current context or an uninitialized primary context.
     Reestablishing a context does not restore resources from a destroyed one; application lifecycle recovery must rebuild
     the resources it needs.
-  severity: medium
   summary: The current CUDA context was destroyed or the referenced primary context was not initialized.
   signals:
   - kind: log
@@ -15288,7 +14960,6 @@ failures:
   technical_details: cudaErrorAssert means a device-code assertion triggered. The CUDA reference requires terminating and
     relaunching the process and treats existing allocations as invalid. The assertion must be understood, not disabled merely
     to make a run continue.
-  severity: medium
   summary: A device-side assertion failed during kernel execution.
   signals:
   - kind: log
@@ -15328,7 +14999,6 @@ failures:
         the request because a diagnostic report or restricted logs are unavailable.
   technical_details: cudaErrorTooManyPeers reports exhaustion of resources for peer access. The limit is device- and configuration-dependent.
     Disabling relationships used by other components or assuming automatic host-staging fallback can break the application.
-  severity: medium
   summary: CUDA exhausted resources needed to enable additional peer-access relationships.
   signals:
   - kind: log
@@ -15366,7 +15036,6 @@ failures:
   technical_details: cudaErrorHostMemoryAlreadyRegistered identifies a memory range already registered by cudaHostRegister.
     It does not prove that every requested flag or ownership assumption of the second caller is satisfied; coordinate lifecycle
     rather than blindly unregistering and registering again.
-  severity: low
   summary: The host-memory range was already registered with CUDA.
   signals:
   - kind: log
@@ -15404,7 +15073,6 @@ failures:
   technical_details: cudaErrorHostMemoryNotRegistered means cudaHostUnregister did not find a matching currently registered
     region. The correct cleanup depends on how the memory was obtained; an unsuccessful unregister does not prove the rest
     of the application is unaffected.
-  severity: low
   summary: An unregister call did not identify a currently registered host-memory region.
   signals:
   - kind: log
@@ -15443,7 +15111,6 @@ failures:
   technical_details: cudaErrorHardwareStackError reports a call-stack problem such as corruption or exceeded stack size. It
     leaves the process inconsistent and requires termination and relaunch before more CUDA work. The word hardware in the
     status is not a hardware-fault verdict.
-  severity: high
   summary: A kernel encountered a device call-stack error.
   signals:
   - kind: log
@@ -15485,7 +15152,6 @@ failures:
   technical_details: cudaErrorIllegalInstruction reports an illegal instruction during device execution and leaves the process
     inconsistent. CUDA requires termination and relaunch before further work; the enum alone does not establish a device defect,
     a corrupt JIT cache, or one specific build cause.
-  severity: high
   summary: A kernel encountered an instruction it could not execute.
   signals:
   - kind: log
@@ -15529,7 +15195,6 @@ failures:
     Runtime error definition requires terminating and relaunching the application process because later CUDA work in that
     process remains unreliable. Pointer arithmetic and vector-width assumptions are useful application checks, not proof of
     the cause. Use a fresh process for permitted diagnostic tests; a GPU reset or host reboot is not the tenant recovery step.'
-  severity: high
   summary: A kernel accessed a memory address that does not meet the alignment required by its instruction.
   signals:
   - kind: log
@@ -15568,7 +15233,6 @@ failures:
     space. The runtime requires application-process termination and relaunch after this error; reissuing calls in the same
     process is not recovery. Check the instruction''s documented memory-space contract and the application''s pointer conversions
     rather than replacing pointers blindly or using an assumed conversion API.'
-  severity: high
   summary: A kernel supplied an address from a memory space that the executing instruction cannot use.
   signals:
   - kind: log
@@ -15608,7 +15272,6 @@ failures:
     and relaunching the process before further work. Earlier corruption or invalid control flow are investigation paths; this
     error alone neither identifies the source nor justifies a hardware diagnosis. Preserve preceding errors because the reporting
     API may not be the kernel that first failed.'
-  severity: high
   summary: Kernel execution encountered an invalid instruction address.
   signals:
   - kind: log
@@ -15650,7 +15313,6 @@ failures:
     and out-of-bounds shared-memory accesses are documented examples, but the code does not establish one cause. CUDA requires
     terminating and relaunching the process. Tenant investigation uses accessible application evidence; checking privileged
     kernel logs or changing the host belongs with the cluster administrator or cloud provider when needed.'
-  severity: high
   summary: A device-side exception prevented a CUDA kernel from completing normally.
   signals:
   - kind: log
@@ -15697,7 +15359,6 @@ failures:
     The documented limit uses active blocks per multiprocessor for the kernel and launch resources multiplied by the device
     multiprocessor count. Use the cooperative API supported by the installed CUDA version; do not assume ordinary-kernel grid
     limits apply or divide a cooperatively synchronized algorithm into arbitrary launches.'
-  severity: medium
   summary: A cooperative kernel requested more blocks than can be supported together for that launch.
   signals:
   - kind: log
@@ -15739,7 +15400,6 @@ failures:
     deallocated. CUDA requires terminating and relaunching the application process. Apply the tensor-memory instruction contract
     for the target architecture; tensor memory is not interchangeable with Tensor Memory Accelerator transfers, and the error
     alone does not imply a general device-memory leak or hardware fault.'
-  severity: medium
   summary: A kernel exited while some tensor memory it allocated remained undeallocated.
   signals:
   - kind: log
@@ -15776,7 +15436,6 @@ failures:
     elevate privileges. CUDA calls inside certain host callbacks are prohibited and may report this error, but that diagnostic
     is not guaranteed. Determine the cause from the specific API and installed version before changing application behavior
     or requesting provider action.'
-  severity: medium
   summary: CUDA rejected an operation that is not permitted in the current API context.
   signals:
   - kind: log
@@ -15814,7 +15473,6 @@ failures:
   technical_details: '`cudaErrorNotSupported` reports that the operation is unsupported on the current system or device. Capability
     requirements differ by API and CUDA release. Do not infer that unrelated work can safely continue, that a driver update
     is always sufficient, or that an untested fallback preserves application semantics.'
-  severity: medium
   summary: The requested CUDA operation is unsupported by the current device or system configuration.
   signals:
   - kind: log
@@ -15854,7 +15512,6 @@ failures:
     load.
 
     '
-  severity: high
   summary: The system is not ready to start CUDA work; check fabricmanager, persistenced, and driver state on the affected
     node.
   signals:
@@ -15897,7 +15554,6 @@ failures:
     driver upgrades are the usual cause.
 
     '
-  severity: high
   summary: Display driver and CUDA driver versions disagree; the node needs its driver stack realigned per the CUDA compatibility
     matrix.
   signals:
@@ -15933,7 +15589,6 @@ failures:
     supported hardware matrix; CUDA_VISIBLE_DEVICES can be used to restrict initialization to supported GPUs.
 
     '
-  severity: medium
   summary: CUDA forward-compatibility mode is enabled but the visible GPU does not support it; correct the hardware matrix
     or remove the compatibility shim.
   signals:
@@ -15970,7 +15625,6 @@ failures:
     of that directory are common failure modes.
 
     '
-  severity: medium
   summary: A CUDA client could not connect to the MPS control daemon or server; verify MPS is running and the pipe directory
     is reachable.
   signals:
@@ -16008,7 +15662,6 @@ failures:
     client failed. Causes include MPS server crashes, pipe corruption, and timeouts under heavy load.
 
     '
-  severity: medium
   summary: An MPS client/server RPC failed; retry and inspect MPS server logs if the failure recurs.
   signals:
   - kind: log
@@ -16043,7 +15696,6 @@ failures:
     XID poisoned the server.
 
     '
-  severity: high
   summary: The MPS server is recovering from a fatal failure and is not accepting clients; investigate the originating fault
     before retrying.
   signals:
@@ -16080,7 +15732,6 @@ failures:
     have been exhausted. The maximum is a function of the GPU architecture and the active MPS configuration.
 
     '
-  severity: medium
   summary: The MPS server hit its client ceiling; reduce concurrency or stagger workload starts on the affected GPU.
   signals:
   - kind: log
@@ -16114,7 +15765,6 @@ failures:
     connections have been exhausted. The limit is per-GPU and bounded by the architecture.
 
     '
-  severity: medium
   summary: MPS exhausted device-connection slots; reduce per-process concurrency or shard the workload across more GPUs.
   signals:
   - kind: log
@@ -16150,7 +15800,6 @@ failures:
     poisons the MPS server, which then tears down all attached clients.
 
     '
-  severity: high
   summary: The MPS server terminated the client, often as collateral from a peer crash or hardware fault; the process must
     restart and the originating fault must be identified.
   signals:
@@ -16192,7 +15841,6 @@ failures:
   technical_details: '`cudaErrorCdpNotSupported` identifies CUDA Dynamic Parallelism that is unsupported in the current configuration;
     the error definition gives MPS as an example. Support depends on the deployed CUDA and execution configuration. The tenant
     should not alter shared MPS services or assume that changing process count resolves the incompatibility.'
-  severity: medium
   summary: The current execution configuration does not support the program's CUDA Dynamic Parallelism use.
   signals:
   - kind: log
@@ -16232,7 +15880,6 @@ failures:
     CDP version selection and compatibility depend on toolkit, target architecture and compiler options; a common toolkit
     version alone is not proof of compatibility. Follow the installed-version Dynamic Parallelism rules when rebuilding or
     replacing a library.'
-  severity: medium
   summary: The program combines CUDA Dynamic Parallelism versions in an unsupported way.
   signals:
   - kind: log
@@ -16271,7 +15918,6 @@ failures:
     vary by CUDA release. An invalid operation can invalidate the capture graph; `cudaStreamEndCapture` ends an invalidated
     capture but returns an error and a null graph. Cleanup is required before reuse, not evidence of a successfully captured
     workload.'
-  severity: medium
   summary: An operation was attempted while stream capture rules did not permit it.
   signals:
   - kind: log
@@ -16312,7 +15958,6 @@ failures:
   technical_details: '`cudaErrorStreamCaptureInvalidated` means a previous error invalidated the capture. Associated captured
     streams and events cannot be used normally until capture ends. Ending that capture releases the capture state but returns
     an error and a null graph; it does not repair or execute the abandoned work. A corrected fresh capture is required.'
-  severity: medium
   summary: An earlier error invalidated the current stream-capture sequence.
   signals:
   - kind: log
@@ -16353,7 +15998,6 @@ failures:
     stream waiting on an event from another capture graph. Supported cross-stream capture starts with one origin and joins
     dependent streams into that graph. Relaxed capture mode does not authorize merging separate graphs; use supported capture
     topology and cleanup rules.'
-  severity: medium
   summary: A dependency would merge two independent CUDA capture sequences.
   signals:
   - kind: log
@@ -16393,7 +16037,6 @@ failures:
   technical_details: '`cudaErrorStreamCaptureUnmatched` identifies capture not initiated on the stream passed to the ending
     operation. Cross-stream participation does not change the origin stream on which capture must end. Do not assume the failed
     call leaves other capture state unaffected or use an output graph without checking the return and graph handle.'
-  severity: medium
   summary: Capture was ended on a stream that was not its origin stream.
   signals:
   - kind: log
@@ -16435,7 +16078,6 @@ failures:
     stream. Event record/wait dependencies can join streams into one capture graph, but their captured work must reconnect
     to its origin before capture ends. Check the installed-version graph contract and all return values; failed capture is
     not a runnable partial result.'
-  severity: medium
   summary: A branch of captured work was not joined back to its origin stream before capture ended.
   signals:
   - kind: log
@@ -16477,7 +16119,6 @@ failures:
     ordering at capture transitions is permitted; supported explicit external-event nodes have their own version-specific
     rules. Relaxed mode is not a general escape from graph dependency constraints. Retain required synchronization while correcting
     the capture design.'
-  severity: medium
   summary: A proposed dependency violates the boundary between captured and non-captured work.
   signals:
   - kind: log
@@ -16519,7 +16160,6 @@ failures:
     an active capture. Whether a particular reporting call invalidates capture depends on its API contract; for example, a
     legacy-stream capture-status query can report this error without invalidating the blocking-stream capture. Switching stream
     modes blindly can change synchronization, so validate the intended ordering and results.'
-  severity: medium
   summary: Legacy default-stream behavior would introduce a dependency on work currently being captured.
   signals:
   - kind: log
@@ -16560,7 +16200,6 @@ failures:
     Such an event represents graph dependencies rather than ordinary completed stream work. Do not infer that capture was
     unaffected or that swapping event handles or simply ending capture makes every subsequent event operation valid; follow
     the API''s lifecycle rules.'
-  severity: medium
   summary: An operation was attempted on an event whose latest recording belongs to stream capture.
   signals:
   - kind: log
@@ -16600,7 +16239,6 @@ failures:
   technical_details: '`cudaErrorStreamCaptureWrongThread` applies when capture begun without `cudaStreamCaptureModeRelaxed`
     is ended on another thread. Relaxed mode permits this specific thread distinction but does not waive other capture restrictions
     or application synchronization requirements. Check the mode and all return values before treating the graph as valid.'
-  severity: medium
   summary: Capture was ended from a different thread when its selected mode required the original thread.
   signals:
   - kind: log
@@ -16641,7 +16279,6 @@ failures:
     The particular API determines the awaited condition and timeout behavior. The code does not by itself identify a failed
     peer, network fault or hardware problem. Recovery requires establishing producer progress and correct ordering, with a
     bounded application-specific wait.'
-  severity: high
   summary: A CUDA wait operation reached its timeout before the awaited condition completed.
   signals:
   - kind: log
@@ -16680,7 +16317,6 @@ failures:
     update. Permitted changes and diagnostic result structures vary by CUDA version. The update is not applied on this result.
     Reinstantiation can be an application-controlled alternative, but synchronization and resource lifetime must remain correct,
     and the resulting executable must be checked against the intended new workload.'
-  severity: medium
   summary: An executable-graph update was rejected because the requested changes violated update constraints.
   signals:
   - kind: log
@@ -16722,7 +16358,6 @@ failures:
     reports. In the asynchronous case, a producer signals invalid shared data and the CUDA process must terminate and relaunch.
     In the synchronous case, an external device cannot complete the operation. Do not equate either with a particular NIC,
     storage or GPU fault solely from this code; use the reporting API and producer evidence for the deployed version.
-  severity: high
   summary: A device outside the GPU reported an error affecting a CUDA operation or its shared data.
   signals:
   - kind: log
@@ -16761,7 +16396,6 @@ failures:
     sizes depend on GPU architecture, kernel attributes, launch configuration and CUDA version. `cudaOccupancyMaxPotentialClusterSize`
     respects required cluster size and compile-time launch bounds; it is not permission to change algorithm-dependent dimensions
     or use non-portable cluster sizes indiscriminately.'
-  severity: medium
   summary: A kernel's thread-block cluster configuration is invalid for the requested launch.
   signals:
   - kind: log
@@ -16802,7 +16436,6 @@ failures:
     a generic kernel handle does not alone establish the required state for every operation. The Driver API provides `cuFuncIsLoaded`
     and `cuFuncLoad` for supported `CUfunction` handles; do not pass Runtime symbols or other handle types to those calls
     without the documented interoperability path.'
-  severity: low
   summary: An API required a fully loaded function, but the supplied function was not loaded.
   signals:
   - kind: log
@@ -16841,7 +16474,6 @@ failures:
     the operation. The specific API defines permitted resource kinds and any conversions. A handle cast cannot establish the
     required type or lifetime; inspect resource creation and the actual calling contract rather than assuming one generic
     resource substitution.'
-  severity: low
   summary: An operation received a resource type that it does not accept.
   signals:
   - kind: log
@@ -16877,7 +16509,6 @@ failures:
   technical_details: '`cudaErrorInvalidResourceConfiguration` reports resources that are insufficient or not applicable to
     the operation. Recovery depends on the specific API''s contract and installed CUDA version. This code alone does not establish
     that memory-pool quotas, stream priority or reservation size should be changed, nor that extra host privileges would help.'
-  severity: low
   summary: A supplied resource is insufficient or unsuitable for the requested operation.
   signals:
   - kind: log
@@ -16914,7 +16545,6 @@ failures:
     fault, driver corruption or application defect. Preserve the original call context and error chain because asynchronous
     reporting can separate the observation from the first failure. There is no universal reset or retry instruction for this
     code; recovery must follow the application and version-specific evidence.'
-  severity: high
   summary: CUDA reported an internal error without a more specific explanation.
   signals:
   - kind: log
@@ -16957,7 +16587,6 @@ failures:
     reporting history, not proof that a current failure can be ignored. Keep the original numeric return and identify the
     reporting runtime or wrapper before interpreting it; do not subtract an offset or relabel a modern code without the matching
     API contract.
-  severity: low
   summary: A legacy CUDA runtime error-reporting base value was observed; its interpretation depends on the actual code and
     CUDA version.
   signals:
@@ -17012,7 +16641,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: Compute Sanitizer usage and memcheck
     url: https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-05-26
 - id: multi-node-xid-31
@@ -17055,7 +16683,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: Compute Sanitizer usage and memcheck
     url: https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html
-  severity: medium
   verification: draft
   last_reviewed: 2026-05-26
 - id: xid-94
@@ -17104,7 +16731,6 @@ failures:
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
   - title: NVIDIA GPU memory error management
     url: https://docs.nvidia.com/deploy/a100-gpu-mem-error-mgmt/index.html
-  severity: high
   verification: verified
   last_reviewed: 2026-07-13
 - id: nccltimeout
@@ -17152,7 +16778,6 @@ failures:
     url: https://pytorch.org/docs/stable/distributed.html
   - title: NCCL return codes and data types
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/api/types.html
-  severity: low
   verification: draft
   last_reviewed: 2026-06-03
 - id: call-to-ibv-modify-qp-failed-eno-11-resource-unavailable
@@ -17207,7 +16832,6 @@ failures:
     url: https://www.rdmamojo.com/2013/01/12/ibv_modify_qp/
   - title: NCCL Troubleshooting
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting.html
-  severity: high
   verification: verified
   last_reviewed: 2026-07-22
 - id: kernel-panic
@@ -17254,7 +16878,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/bug-hunting.html
   - title: Linux kernel kdump documentation
     url: https://www.kernel.org/doc/html/latest/admin-guide/kdump/kdump.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-07-23
 - id: kernel-soft-lockup
@@ -17303,7 +16926,6 @@ failures:
     url: https://github.com/torvalds/linux/blob/master/kernel/watchdog.c
   - title: Linux kernel admin guide - bug hunting
     url: https://www.kernel.org/doc/html/latest/admin-guide/bug-hunting.html
-  severity: critical
   verification: verified
   last_reviewed: 2026-07-23
 - id: ext4-filesystem-corruption
@@ -17356,7 +16978,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/ext4.html
   - title: Linux ext4 inode implementation (delayed allocation writeback)
     url: https://github.com/torvalds/linux/blob/master/fs/ext4/inode.c
-  severity: high
   verification: verified
   last_reviewed: 2026-10-19
 - id: detected-bad-nic-state
@@ -17402,7 +17023,6 @@ failures:
   references:
   - title: Linux mlx5 driver initialization source
     url: https://github.com/torvalds/linux/blob/master/drivers/net/ethernet/mellanox/mlx5/core/main.c
-  severity: high
   verification: verified
   last_reviewed: 2026-10-16
 - id: irisc-not-responding
@@ -17434,7 +17054,6 @@ failures:
   references:
   - title: Linux mlx5 health reporting source
     url: https://github.com/torvalds/linux/blob/master/drivers/net/ethernet/mellanox/mlx5/core/health.c
-  severity: high
   verification: verified
   last_reviewed: 2026-10-20
 - id: local-hca-command-failure
@@ -17468,7 +17087,6 @@ failures:
   related:
   - detected-bad-nic-state
   - irisc-not-responding
-  severity: high
   last_reviewed: 2026-10-29
 - id: jit-c-compilation-failure
   title: Triton/Inductor JIT C-compilation failure
@@ -17559,7 +17177,6 @@ failures:
     url: https://slurm.schedmd.com/srun.html
   - title: Slurm job and step exit codes
     url: https://slurm.schedmd.com/job_exit_code.html
-  severity: medium
 - id: ib-device-settings-mismatch
   title: IB device settings mismatch
   aliases: []
@@ -17590,7 +17207,6 @@ failures:
   references:
   - title: NCCL interface-selection configuration
     url: https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html
-  severity: medium
 - id: kernel-oops
   title: Kernel oops
   aliases:
@@ -17625,7 +17241,6 @@ failures:
   references:
   - title: Linux kernel bug hunting and exception traces
     url: https://www.kernel.org/doc/html/latest/admin-guide/bug-hunting.html
-  severity: high
 - id: nvrx-ft-launcher-exit-0
   title: NVRx ft_launcher exit 0
   aliases:
@@ -17659,7 +17274,6 @@ failures:
     url: https://github.com/NVIDIA/nvidia-resiliency-ext
   - title: Slurm job and step exit codes
     url: https://slurm.schedmd.com/job_exit_code.html
-  severity: low
 - id: oom-kill-of-user-task
   title: OOM kill of user task
   aliases:
@@ -17701,7 +17315,6 @@ failures:
     url: https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html
   - title: Slurm job and step exit codes
     url: https://slurm.schedmd.com/job_exit_code.html
-  severity: medium
 - id: xid-69
   title: XID 69
   aliases:
@@ -17739,7 +17352,6 @@ failures:
   references:
   - title: NVIDIA XID error catalog and recovery actions
     url: https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html
-  severity: medium
 - id: nv-err-invalid-object
   title: NV_ERR_INVALID_OBJECT
   aliases:
@@ -17773,7 +17385,6 @@ failures:
   references:
   - title: NVIDIA driver status-code definitions
     url: https://github.com/NVIDIA/open-gpu-kernel-modules/blob/main/src/common/sdk/nvidia/inc/nvstatuscodes.h
-  severity: medium
 - id: nv-err-no-memory
   title: NV_ERR_NO_MEMORY
   aliases:
@@ -17810,4 +17421,3 @@ failures:
   references:
   - title: NVIDIA driver status-code definitions
     url: https://github.com/NVIDIA/open-gpu-kernel-modules/blob/main/src/common/sdk/nvidia/inc/nvstatuscodes.h
-  severity: medium

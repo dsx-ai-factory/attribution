@@ -190,6 +190,11 @@ def catalog_by_id() -> dict[str, Any]:
     return {entry["id"]: entry for entry in _catalog_entries()}
 
 
+def test_catalog_entries_omit_severity(catalog_by_id: dict[str, Any]) -> None:
+    offenders = [entry_id for entry_id, entry in catalog_by_id.items() if "severity" in entry]
+    assert not offenders, f"catalog entries still defining severity: {offenders}"
+
+
 @pytest.mark.parametrize(
     "entry_id",
     [
@@ -210,7 +215,6 @@ def test_additional_catalog_guidance_has_safe_actions_and_evidence(catalog_by_id
     assert "internal_notes" not in entry
     assert "recommended_action" not in entry
     assert "verification" not in entry
-    assert entry["severity"] in {"low", "medium", "high"}
     tenant = entry["personas"]["tenant_sre"]
     numbers = re.findall(r"^(\d+)\. ", tenant["action"], re.MULTILINE)
     assert numbers == [str(n) for n in range(1, len(numbers) + 1)]
@@ -243,7 +247,6 @@ def test_user_task_oom_guidance_covers_task_and_pod_signals(catalog_by_id, messa
 def test_informational_and_ambiguous_guidance_does_not_invent_recovery(catalog_by_id):
     """Keep successful launcher exits informational and distinct memory failures separate."""
     success = catalog_by_id["nvrx-ft-launcher-exit-0"]
-    assert success["severity"] == "low"
     assert "No corrective action is required for this symptom." in success["personas"]["tenant_sre"]["action"]
     assert "signals" not in success
     assert "signals" not in catalog_by_id["ib-device-settings-mismatch"]
