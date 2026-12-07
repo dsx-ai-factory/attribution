@@ -19,7 +19,7 @@ from attribution_blueprint.connectors.cluster import query_cluster
 from attribution_blueprint.connectors.logs import log_observation, unix_ns
 from attribution_blueprint.connectors.logs.envelope import extract_body_and_node
 from attribution_blueprint.connectors.logs.victorialogs.templates import TEMPLATES
-from attribution_blueprint.exceptions import PartialCollectionError
+from attribution_blueprint.exceptions import MCAError, PartialCollectionError
 from attribution_blueprint.telemetry import MeteredSession, QueryTruncation, record_paginated_query
 from attribution_blueprint.types import (
     ExecutionContext,
@@ -132,6 +132,7 @@ class VictoriaLogsConnector:
             Timestamp-ordered observations without provider-specific context fields.
 
         Raises:
+            MCAError: Every configured query template is missing an argument, so no query ran.
             PartialCollectionError: Paging or a configured query was incomplete; retains available observations.
             RequestException: Every attempted query failed without returning a response.
         """
@@ -162,6 +163,7 @@ class VictoriaLogsConnector:
             Deduplicated rows and incomplete-coverage reasons.
 
         Raises:
+            MCAError: Every template is missing an argument.
             RequestException: All requests failed; preserves the first failure.
         """
         nodes = context.get("nodes") or []
@@ -171,6 +173,7 @@ class VictoriaLogsConnector:
         issues: list[str] = []
         request_error: RequestException | None = None
         received_response = False
+        skipped_templates = 0
         for index, template in enumerate(self._templates, start=1):
             try:
                 query = template.format(
@@ -180,6 +183,7 @@ class VictoriaLogsConnector:
             except KeyError as error:
                 issues.append(f"query {index}: template missing kwarg {error}; skipped")
                 logger.warning(f"victorialogs template missing kwarg {error}; skipping query")
+                skipped_templates += 1
                 continue
             query = self._inject_node_filter(query, nodes)
             try:
@@ -197,6 +201,8 @@ class VictoriaLogsConnector:
                     seen.add(key)
                     rows.append(row)
 
+        if skipped_templates and skipped_templates == len(self._templates):
+            raise MCAError(f"no victorialogs query template rendered: {'; '.join(issues)}")
         if request_error is not None and not received_response:
             raise request_error
         return rows, issues

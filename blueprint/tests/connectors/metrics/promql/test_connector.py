@@ -9,7 +9,7 @@ import pytest
 from attribution_blueprint.connectors.auth import MTLSAuth, TokenAuth
 from attribution_blueprint.connectors.metrics.promql import PromQLMetricsConnector
 from attribution_blueprint.connectors.metrics.promql.client import PromQLStatusError
-from attribution_blueprint.exceptions import PartialCollectionError
+from attribution_blueprint.exceptions import MCAError, PartialCollectionError
 from attribution_blueprint.types import Source
 
 
@@ -41,7 +41,7 @@ def test_status_error_of_every_query_fails_the_collection(mocker):
         auth=TokenAuth("tok"),
         cluster="c",
         source=Source.NODE_METRICS,
-        templates={Source.NODE_METRICS: {"m": "{name}"}},
+        templates={Source.NODE_METRICS: {"m": "{name}", "skipped": "{missing}"}},
     )
     with pytest.raises(PromQLStatusError):
         conn.collect(_ctx())
@@ -466,6 +466,23 @@ def test_a_template_missing_its_argument_makes_the_collection_partial(mocker):
     with pytest.raises(PartialCollectionError, match="template 'b' is missing 'missing'") as error:
         conn.collect(_ctx(nodes=("n1",)))
     assert len(error.value.observations) == 1
+
+
+def test_only_a_query_set_whose_every_template_is_skipped_is_a_configuration_error(mocker):
+    mocker.patch("requests.Session.post", side_effect=[])
+    conn = PromQLMetricsConnector(
+        endpoint="https://prom.example", cluster="c", templates={Source.NODE_METRICS: {"a": "{x}", "b": "{y}"}}
+    )
+    with pytest.raises(
+        MCAError, match="^no promql query template rendered: template 'a' is missing 'x'; template 'b' is missing 'y'$"
+    ):
+        conn.collect(_ctx())
+
+
+def test_an_empty_query_set_runs_no_query_and_returns_no_observations(mocker):
+    mocker.patch("requests.Session.post", side_effect=[])
+    conn = PromQLMetricsConnector(endpoint="https://prom.example", cluster="c", templates={Source.NODE_METRICS: {}})
+    assert conn.collect(_ctx()) == []
 
 
 _NO_RESULT = "returned success without a result list"
