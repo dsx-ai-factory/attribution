@@ -947,7 +947,7 @@ Fields:
 
 The bundled Loki templates are examples. If your labels are not `service_name`, `app`, or `host_name`, set `query`, `queries`, `query_kwargs`, and `node_label` for your environment.
 
-Custom templates may use `{job_id}` (the provider `run_id`, falling back to the execution context `id`) and any `{key}` supplied in `query_kwargs`. Literal `{` and `}` in LogQL label selectors must be doubled (`{{`, `}}`).
+Custom templates may use `{job_id}` (the provider `run_id`, falling back to the execution context `id`) and any `{key}` supplied in `query_kwargs`. Literal `{` and `}` in LogQL label selectors must be doubled (`{{`, `}}`). A template with any other named placeholder, such as a `{key}` missing from `query_kwargs`, is skipped with a warning, and the collector report is `partial` while another query returns; when every template is skipped, no query runs and the report is `error`.
 
 LogQL queries are paginated backward in time, up to 20 responses of 5000
 entries each; entries at a page boundary are deduplicated. The collector report
@@ -1009,15 +1009,18 @@ The bundled templates target `service_name`, `app`, `slurm_job_id`, and `host_na
 Templates may use `{job_id}` (the provider `run_id`, falling back to the execution context `id`) and any `{key}` supplied
 in `query_kwargs`. LogsQL queries are paginated backward in time when a response
 reaches `limit`; rows at a page boundary are deduplicated. The collector report is
-`partial` with a reason when a template argument is missing, invalid response
-records or rows with invalid `_time` or non-string `_msg` are skipped, the page budget is
-exhausted, a later request fails after rows have been fetched, or a saturated
-response cannot advance past one timestamp, has no parseable `_time`, or reaches
-the window start. Available entries are retained. Other configured queries still
-run after HTTP errors or timeouts. If all attempted queries fail without a
-response, the first request error propagates. A successful empty query combined
-with a failed query reports partial coverage with no observations. Refer to the
-[upgrade guide](../../docs/blueprint-upgrading.md#victorialogs-partial-collection-reporting) for caller changes.
+`partial` with a reason when a template argument is missing while another query
+returns a response, invalid response records or rows with invalid `_time` or
+non-string `_msg` are skipped, the page budget is exhausted, a later request
+fails after rows have been fetched, or a saturated response cannot advance past
+one timestamp, has no parseable `_time`, or reaches the window start. Available
+entries are retained. When every template is missing an argument, no query runs
+and the report is `error`. Other configured queries still run after HTTP errors
+or timeouts. If all attempted queries fail without a response, the first request
+error propagates. A successful empty query combined with a failed query reports
+partial coverage with no observations. Refer to the upgrade guide sections on
+[partial collection reporting](../../docs/blueprint-upgrading.md#victorialogs-partial-collection-reporting)
+and [query sets where no template renders](../../docs/blueprint-upgrading.md#loki-promql-and-victorialogs-query-sets-where-no-template-renders) for caller changes.
 
 The bundled templates do not use `{cluster}`. A custom template can scope its
 query to a cluster with `{cluster}` and a `cluster` entry in `query_kwargs`.
@@ -1187,6 +1190,9 @@ queried cluster value), `{nodes}` (an RE2-escaped alternation of the context's n
 names; use a backtick raw string, or double quotes only for hostnames without regex metacharacters),
 `{node_label}`, and `{cluster_label}` (the configured label names).
 Literal `{` and `}` in PromQL label selectors must be doubled (`{{`, `}}`).
+A template with a named placeholder not listed here is skipped with a warning, and the
+collector report is `partial` while another query returns; when every template
+is skipped, no query runs and the report is `error`.
 Existing custom queries with literal label names still work; use the label
 placeholders when a query should follow the configured mapping. For example:
 
