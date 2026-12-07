@@ -2092,6 +2092,32 @@ def test_incomplete_discovery_returns_failure_even_after_output_succeeds(
     patched_pipeline.return_value.analyze.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    ("sacct_script", "exit_code", "reports_incomplete"),
+    [
+        ("exit 0\n", 0, False),
+        ("echo 'sacct: error: Problem talking to the database' >&2\nexit 1\n", 1, True),
+    ],
+    ids=["no-matching-jobs-exits-0", "failed-query-exits-1"],
+)
+def test_only_a_failed_sacct_query_fails_the_slurm_run(
+    tmp_path, capsys, monkeypatch, clean_env, sacct_script, exit_code, reports_incomplete
+):
+    monkeypatch.delenv("ATTRIBUTION_LOG_LEVEL", raising=False)  # the default level, INFO, shows the error
+    sacct = tmp_path / "sacct"
+    sacct.write_text("#!/bin/sh\n" + sacct_script)
+    sacct.chmod(0o755)
+    cfg = tmp_path / "slurm.toml"
+    cfg.write_text(
+        f'[eca]\ncomponent = "slurm"\n[eca.slurm]\nsacct_path = "{sacct}"\ncluster_tz = "UTC"\nids = "4242"\n'
+    )
+
+    assert cli.main(["--config", str(cfg)]) == exit_code
+    err = capsys.readouterr().err
+    assert ("execution-context discovery did not complete cleanly" in err) is reports_incomplete
+    assert ("Attribution complete: 0 execution contexts discovered." in err) is not reports_incomplete
+
+
 def test_run_summary_warns_for_incomplete_scheduler_history(mocker):
     warning = mocker.patch("attribution_blueprint.cli.logger.warning")
     summaries = [
