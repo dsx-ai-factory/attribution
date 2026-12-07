@@ -280,3 +280,7 @@ the tags as tagged. A tag already at the commit is reported as done. After a
 rule violation or a build-version failure, nothing is tagged, and the job tags a
 literal only in the push that changed it; ask the maintainers before you try
 again.
+
+The `release-pages` job then creates the Release page of each stable tag at
+that commit. If it fails, the tags stay; re-run that job, which skips the pages
+that already exist.
