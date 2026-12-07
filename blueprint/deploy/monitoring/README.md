@@ -17,9 +17,10 @@ require no GPU, scheduler, Kafka or NVIDIA-internal services.
 | No Service yet | Opt into the reference stack's `demo` profile to build one. |
 
 This slice provides configurations, a smoke check and recovery tests—not a
-production monitoring platform. Operational dashboards, alerts, Blueprint logs and
-records, Kubernetes packaging and processing/evidence/output-delivery signals remain
-follow-ups.
+production monitoring platform. On Kubernetes, use the
+[attribution-monitoring chart](../attribution-monitoring/README.md) instead.
+Operational dashboards, alerts, Blueprint logs and records, and
+processing/evidence/output-delivery signals remain follow-ups.
 Blueprint currently reports connector requests, errors and durations; these show
 activity, not whether attribution is progressing.
 

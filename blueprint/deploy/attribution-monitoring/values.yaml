@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Labels added to every ServiceMonitor and PodMonitor, so that your Prometheus
+# selects them, such as release: kube-prometheus-stack.
+monitorLabels: {}
+
+# Scrape the Attribution Service's /metrics through the Kubernetes Service in front of it.
+service:
+  enabled: true
+  # Labels of that Kubernetes Service.
+  selector:
+    app.kubernetes.io/name: attribution-service
+  # Namespaces to look in; empty means the release namespace.
+  namespaces: []
+  # Name of the Kubernetes Service port that serves /metrics.
+  port: http
+  interval: 15s
+
+# Scrape the kubernetes-daemon chart's metrics endpoint (set its metrics.enabled).
+daemon:
+  enabled: false
+  selector:
+    app.kubernetes.io/name: kubernetes-daemon
+  namespaces: []
+  port: metrics
+  interval: 30s
+
+# One Collector that receives Blueprint's OTLP metric pushes, turns their
+# deltas into totals for Prometheus, and forwards Service logs to Loki.
+collector:
+  enabled: true
+  image:
+    repository: otel/opentelemetry-collector-contrib
+    tag: "0.161.0"
+    pullPolicy: IfNotPresent
+  # Loki's OTLP endpoint, such as http://loki-gateway.loki.svc/otlp.
+  # Empty turns the logs pipeline off.
+  lokiEndpoint: ""
+  # Forget a Blueprint series after this long without a push; keep it longer
+  # than your longest gap between runs.
+  maxStale: 25h
+  # Bound memory; points of new series beyond this are dropped.
+  maxStreams: 10000
+  memoryLimitMiB: 400
+  interval: 15s
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  nodeSelector: {}
+  tolerations: []

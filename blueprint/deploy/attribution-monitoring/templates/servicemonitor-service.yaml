@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+{{- if .Values.service.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}-attribution-service
+  namespace: {{ .Release.Namespace }}
+  labels:
+{{ include "attribution-monitoring.monitorLabels" . | indent 4 }}
+spec:
+  selector:
+    matchLabels:
+{{ toYaml .Values.service.selector | indent 6 }}
+{{- with .Values.service.namespaces }}
+  namespaceSelector:
+    matchNames:
+{{ toYaml . | indent 6 }}
+{{- end }}
+  endpoints:
+    - port: {{ .Values.service.port | quote }}
+      path: /metrics
+      interval: {{ .Values.service.interval }}
+      relabelings:
+        # Same job name as the Compose reference, so queries and rules carry over.
+        - targetLabel: job
+          replacement: attribution-service
+{{- end }}

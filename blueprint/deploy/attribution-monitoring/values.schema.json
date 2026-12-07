@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "definitions": {
+    "monitor": {
+      "type": "object",
+      "required": ["enabled", "selector", "port", "interval"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "selector": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "string"}},
+        "namespaces": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "port": {"type": "string", "minLength": 1},
+        "interval": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"}
+      }
+    }
+  },
+  "properties": {
+    "monitorLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "service": {"$ref": "#/definitions/monitor"},
+    "daemon": {"$ref": "#/definitions/monitor"},
+    "collector": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "lokiEndpoint": {"type": "string", "pattern": "^(https?://.+)?$"},
+        "maxStale": {"type": "string", "pattern": "^[0-9]+(s|m|h)$"},
+        "maxStreams": {"type": "integer", "minimum": 1},
+        "memoryLimitMiB": {"type": "integer", "minimum": 16},
+        "interval": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"}
+      }
+    }
+  }
+}
