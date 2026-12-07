@@ -105,4 +105,8 @@ spec:
       honorLabels: true
       honorTimestamps: true
       trackTimestampsStaleness: true
+      relabelings:
+        # Same job name as the Compose reference; pushed metrics keep their own.
+        - targetLabel: job
+          replacement: attribution-collector
 {{- end }}

@@ -19,7 +19,8 @@ It creates:
   `collector.lokiEndpoint` set, it also forwards the Service's logs to Loki.
   Its Service is ClusterIP only.
 
-It needs the Prometheus Operator CRDs (Prometheus Operator 0.72 or later).
+It needs the Prometheus Operator CRDs (Prometheus Operator 0.72 or later) and
+Prometheus 2.48 or later.
 
 ```bash
 helm install attribution-monitoring blueprint/deploy/attribution-monitoring \
@@ -40,9 +41,9 @@ with a NetworkPolicy on shared clusters.
 The Collector runs one replica on purpose: totals live in its memory, so a
 restart starts them again, and replicas would split them. Refer to
 [the reference setup](../monitoring/README.md#collect-blueprint-metrics) for
-what the conversion can lose, and for the signals and their meaning. The
-Service's job is `attribution-service`, as in that setup; the daemon's is
-`kubernetes-daemon`.
+what the conversion can lose, and for the signals and their meaning. Jobs
+`attribution-service` and `attribution-collector` match that setup; the
+daemon's is `kubernetes-daemon`.
 
 Removal: `helm uninstall` deletes only these objects. Metrics already in
 Prometheus and logs in Loki stay until their own retention removes them.

@@ -45,6 +45,12 @@ def test_defaults_scrape_the_service_and_run_one_collector_without_logs():
     assert deployment["spec"]["replicas"] == 1
     assert next(doc for doc in docs if doc["kind"] == "Service")["spec"].get("type", "ClusterIP") == "ClusterIP"
     assert "logs" not in collector_config(docs)["service"]["pipelines"]
+    jobs = {
+        doc["metadata"]["name"]: doc["spec"]["endpoints"][0]["relabelings"][0]["replacement"]
+        for doc in docs
+        if doc["kind"] == "ServiceMonitor"
+    }
+    assert jobs == {"rel-attribution-service": "attribution-service", "rel-collector": "attribution-collector"}
 
 
 @needs_helm
