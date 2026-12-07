@@ -1366,6 +1366,10 @@ The Prometheus exporter also adds `otel_scope_name`, `otel_scope_version`, and
 | `attribution.connector.query.pages` | `attribution_connector_query_pages_bucket`, `attribution_connector_query_pages_sum`, `attribution_connector_query_pages_count` |
 | `attribution.connector.query.truncations` | `attribution_connector_query_truncations_total` |
 | `attribution.connector.query.series` | `attribution_connector_query_series_bucket`, `attribution_connector_query_series_sum`, `attribution_connector_query_series_count` |
+| `attribution.metrics.push.failures` | `attribution_metrics_push_failures_total` |
+
+The scraper sees `attribution_metrics_push_failures_total` only when the
+[push](#push-to-an-otlp-receiver) is also on.
 
 ### Push to an OTLP Receiver
 
@@ -1409,9 +1413,20 @@ neither the results, the outputs, nor the exit code. The OpenTelemetry SDK may
 write its own messages about failed pushes to stderr. Some values can be lost:
 
 - A command stopped by a signal such as `SIGTERM` or `SIGKILL` exits without
-  the final push, so values recorded since the last push are lost.
+  the final push or the warning below, so values recorded since the last push
+  are lost.
 - Blueprint keeps no queue. A push that still fails after the exporter's own
-  retries is dropped, and with deltas its increments are lost.
+  retries is dropped, and with deltas its increments are lost, except the
+  push failure count described below.
+
+Blueprint counts each push that fails in the counter
+`attribution.metrics.push.failures` (unit `{push}`), which exists only when the
+push is on. The next push that succeeds carries the count to the receiver,
+including the failures of every push dropped since the last success. While a
+receiver stays down, every interval sends a push, which carries the count. No
+later push can carry a failure of the last push. When the last
+push fails, or has not finished when the command exits, Blueprint logs a warning
+whose message starts with `the last metrics push`, and keeps the exit code.
 
 The exporter applies the standard `OTEL_EXPORTER_OTLP_HEADERS` (put credentials
 here, not in the URL), certificate, client key, client certificate, compression

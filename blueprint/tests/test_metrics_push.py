@@ -24,7 +24,8 @@ from attribution_blueprint import cli
 ENDPOINT, ADDRESS = "ATTRIBUTION_METRICS_OTLP_ENDPOINT", "ATTRIBUTION_METRICS_ADDR"
 PREFERENCE, INTERVAL = "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "OTEL_METRIC_EXPORT_INTERVAL"
 DELTA, CUMULATIVE = metrics_pb2.AGGREGATION_TEMPORALITY_DELTA, metrics_pb2.AGGREGATION_TEMPORALITY_CUMULATIVE
-REQUESTS = "attribution.connector.requests"
+REQUESTS, FAILURES = "attribution.connector.requests", "attribution.metrics.push.failures"
+LAST_PUSH = "the last metrics push"
 SUMMARY = "Attribution complete: 0 execution contexts discovered."
 URL_ERROR = f"{ENDPOINT} must be an http or https URL"
 INTERVAL_ERROR = f"{INTERVAL} must be a positive, finite number"
@@ -47,6 +48,12 @@ CLOSE_FAILS = (
     "def _fail(self, *args, **kwargs):\n    raise RuntimeError('closing failed')\n"
     "OTLPMetricExporter.shutdown = _fail"
 )
+# The exporter raises instead of returning a failure, as the exporter of OpenTelemetry 1.30 does on a connection error.
+EXPORT_RAISES = (
+    "from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter\n"
+    "def _fail(self, *args, **kwargs):\n    raise ConnectionError('connection refused')\n"
+    "OTLPMetricExporter.export = _fail"
+)
 
 
 class _Push(NamedTuple):
@@ -60,23 +67,36 @@ class _Push(NamedTuple):
 
 class _Receiver(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
-        """Keep an OTLP metrics request on the server as a ``_Push``, and accept it."""
+        """Reject an OTLP metrics request while the server has ``rejections`` left; otherwise keep it and accept it.
+
+        An accepted request goes on the server as a ``_Push``, and its failed-push counts are added to ``failures``.
+        """
         body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.server.rejections > 0:
+            self.server.rejections -= 1
+            self.send_response(400)  # the exporter does not retry a 400
+            self.end_headers()
+            return
         (resource_metrics,) = ExportMetricsServiceRequest.FromString(body).resource_metrics
         pushed = [metric for scope in resource_metrics.scope_metrics for metric in scope.metrics]
         resource = {attribute.key: attribute.value.string_value for attribute in resource_metrics.resource.attributes}
         kinds = {(m.WhichOneof("data"), getattr(m, m.WhichOneof("data")).aggregation_temporality) for m in pushed}
         requests = [point.as_int for m in pushed if m.name == REQUESTS for point in m.sum.data_points]
         self.server.pushes.append(_Push(self.path, resource, kinds, requests))
+        self.server.failures += [point.as_int for m in pushed if m.name == FAILURES for point in m.sum.data_points]
         self.send_response(200)
         self.end_headers()
 
 
 @pytest.fixture
 def receiver():
-    """Start a local OTLP/HTTP receiver; push to its ``url``, and its ``pushes`` holds each request it got."""
+    """Start a local OTLP/HTTP receiver; push to its ``url``, and its ``pushes`` holds each request it accepted.
+
+    Set its ``rejections`` to reject that many requests first; ``failures`` holds the failed-push counts it accepted.
+    """
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Receiver)
     server.url, server.pushes = f"http://127.0.0.1:{server.server_address[1]}", []
+    server.rejections, server.failures = 0, []
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
     yield server
     server.shutdown()
@@ -165,6 +185,59 @@ def test_a_push_that_fails_to_close_is_logged_and_keeps_the_exit_code(tmp_path, 
     warned = "metrics push did not shut down cleanly" in result.stderr and "closing failed" in result.stderr
     assert (result.returncode, warned) == (returncode, True), result.stderr
     assert [push.requests for push in receiver.pushes] == [[1]]
+
+
+@pytest.mark.parametrize(
+    "settings", [pytest.param({}, id="delta"), pytest.param({PREFERENCE: "cumulative"}, id="cumulative")]
+)
+def test_earlier_failed_pushes_are_counted_in_the_next_push(tmp_path, receiver, settings):
+    receiver.rejections = 2
+    # A push every 100 ms while sacct sleeps: the first two pushes are rejected, and the next one carries both.
+    result = _run_cli(tmp_path, "sleep 1", {ENDPOINT: receiver.url, INTERVAL: "100", **settings})
+    # A cumulative count is pushed again every interval, so only the first accepted value is fixed.
+    assert (result.returncode, receiver.failures[:1]) == (0, [2]), result.stderr
+
+
+def test_the_scrape_endpoint_counts_each_failed_push_once(tmp_path, receiver):
+    receiver.rejections, port = 2, _closed_port()
+    # A push every 100 ms: the first two are rejected before sacct reads the scrape endpoint after 1 s.
+    (tmp_path / "scrape.py").write_text(
+        "import pathlib, time, urllib.request\ntime.sleep(1)\n"
+        f"with urllib.request.urlopen('http://127.0.0.1:{port}/metrics', timeout=5) as response:\n"
+        "    pathlib.Path('scraped.txt').write_bytes(response.read())"
+    )
+    settings = {ADDRESS: f"127.0.0.1:{port}", ENDPOINT: receiver.url, INTERVAL: "100"}
+    result = _run_cli(tmp_path, f"exec {shlex.quote(sys.executable)} scrape.py", settings)
+    # The Prometheus exporter 0.51b0, the lowest allowed, adds no otel_scope labels.
+    total = r"^attribution_metrics_push_failures_total(?:\{[^}]*\})? (\S+)$"
+    counts = re.findall(total, (tmp_path / "scraped.txt").read_text(), re.MULTILINE)
+    assert (result.returncode, counts) == (0, ["2.0"]), result.stderr
+
+
+def test_an_earlier_failed_push_logs_no_warning_when_the_last_push_succeeds(tmp_path, receiver):
+    receiver.rejections = 1
+    # A push every 100 ms while sacct sleeps: only the first one is rejected.
+    result = _run_cli(tmp_path, "sleep 1", {ENDPOINT: receiver.url, INTERVAL: "100"})
+    assert (result.returncode, LAST_PUSH in result.stderr) == (0, False), result.stderr
+
+
+@pytest.mark.parametrize(
+    ("rejections", "setup"), [(1, ""), (0, EXPORT_RAISES)], ids=["receiver-rejects", "exporter-raises"]
+)
+def test_a_failed_last_push_is_logged_as_a_warning(tmp_path, receiver, rejections, setup):
+    receiver.rejections = rejections
+    result = _run_cli(tmp_path, "true", {ENDPOINT: receiver.url}, setup=setup)
+    warned = f"{LAST_PUSH} failed, so the receiver may lack its values" in result.stderr
+    assert (result.returncode, warned, receiver.pushes) == (0, True, []), result.stderr
+
+
+def test_a_last_push_that_does_not_finish_before_exit_is_logged_as_a_warning(tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as silent:  # it listens, so connections open, and never answers
+        result = _run_cli(
+            tmp_path, "true", {ENDPOINT: f"http://127.0.0.1:{silent.getsockname()[1]}"}, setup=SHORT_BOUND
+        )
+    warned = f"{LAST_PUSH} did not finish before exit, so the receiver may lack its values" in result.stderr
+    assert (result.returncode, warned) == (0, True), result.stderr
 
 
 def test_the_push_to_a_full_metrics_url_runs_beside_the_scrape_endpoint(tmp_path, receiver):
