@@ -240,9 +240,9 @@ Metrics:
 | `http_requests_total{handler,method,status}` | Counter | requests | Requests the Service handled, including `/livez`, `/readyz` and `/metrics`. `handler` is the route template, such as `/v2/attributor/{att_id}/attribution`, or `none` for a path that matches no route. A path that matches a route except for a trailing `/`, such as `/livez/`, is redirected, and its `handler` is that template with the `/`. `status` is the status class, such as `2xx` or `5xx`. |
 | `http_request_size_bytes{handler}` | Summary | bytes | The `Content-Length` header of each request, or `0` without one. The summary has a count and a sum, and no quantiles. |
 | `http_response_size_bytes{handler}` | Summary | bytes | The `Content-Length` header of each response, or `0` without one. The summary has a count and a sum, and no quantiles. |
-| `http_request_duration_seconds{handler,method}` | Histogram | seconds | Time from the start of each request until its response was sent. Its `le` buckets are 0.1, 0.5 and 1. |
-| `http_request_duration_highr_seconds` | Histogram | seconds | The same time across all requests, with only the `le` label, in buckets from 0.01 to 60. |
-| `http_requests_created`, and a `_created` gauge for each other `http_` metric | Gauge | seconds | Unix time at which the series of that metric with the same labels was created. |
+| `http_request_duration_seconds{handler,method}` | Histogram | seconds | Time from the start of each request until its response was sent. Its `le` buckets are 0.1, 0.5 and 1, plus `+Inf`. |
+| `http_request_duration_highr_seconds` | Histogram | seconds | The same time across all requests, with only the `le` label, in buckets from 0.01 to 60, plus `+Inf`. |
+| `http_requests_created`, and a `_created` gauge for each other `http_` metric | Gauge | seconds | Unix time at which the series of that metric with the same labels was created. The Prometheus client library leaves them out when `PROMETHEUS_DISABLE_CREATED_SERIES` is `true`. |
 | `python_*` | Counter, gauge | varies | Python garbage collection counts by `generation`, and `python_info`, whose labels give the Python version. The Prometheus client library adds them. |
 | `process_*` | Counter, gauge | varies | CPU time, memory, open and maximum file descriptors, and start time of the Service process. The Prometheus client library adds them on Linux, from `/proc`. |
 

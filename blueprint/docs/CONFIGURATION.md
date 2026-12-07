@@ -1345,14 +1345,17 @@ described in [Push to an OTLP Receiver](#push-to-an-otlp-receiver).
 The scraper sees these names. Request labels are `connector`, `operation`, and
 `error_type` for failures. A label name with a dot, such as `error.type`, uses
 an underscore. Histogram buckets also have the `le` label.
-The Prometheus exporter also adds `otel_scope_name`, `otel_scope_version`, and
-`otel_scope_schema_url` labels to every `attribution_*` series. The endpoint
+From OpenTelemetry SDK 1.43 on (Prometheus exporter 0.64b0), the exporter also
+adds `otel_scope_name="attribution_blueprint"` to every `attribution_*` series,
+and `otel_scope_version` and `otel_scope_schema_url` labels with empty values,
+which Prometheus treats as absent. The endpoint
 also serves series without them: `target_info`, and the `python_*` and, on
 Linux, `process_*` series that the Prometheus client library adds for the
 process. `target_info` is always 1, and its labels are the resource attributes.
 With the [push](#push-to-an-otlp-receiver) on, they are the attributes that the
 push sends. Without it, the OpenTelemetry SDK sets them. From OpenTelemetry SDK
-1.43 on, they include a random `service_instance_id` for each process.
+1.43 on, they include a `service_instance_id`, by default a random one for each
+process. `OTEL_RESOURCE_ATTRIBUTES` can set it as `service.instance.id`.
 
 | OpenTelemetry metric | Prometheus name |
 | --- | --- |
