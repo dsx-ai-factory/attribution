@@ -65,17 +65,22 @@ _SIZE_SUFFIXES: dict[str, int] = {
 
 
 def _parse_size(value: int | str) -> int:
-    if isinstance(value, int):
-        return value
-    if not isinstance(value, str):
+    if isinstance(value, int) and not isinstance(value, bool):
+        size = value
+    elif isinstance(value, str):
+        m = _SIZE_RE.match(value)
+        if not m:
+            raise ValueError(f"unparseable size: {value!r}")
+        number, suffix = m.group(1), m.group(2).lower()
+        if suffix not in _SIZE_SUFFIXES:
+            raise ValueError(f"unknown size suffix {suffix!r} in {value!r}")
+        size = int(float(number) * _SIZE_SUFFIXES[suffix])
+    else:
         raise TypeError(f"size must be int or str, got {type(value).__name__}")
-    m = _SIZE_RE.match(value)
-    if not m:
-        raise ValueError(f"unparseable size: {value!r}")
-    number, suffix = m.group(1), m.group(2).lower()
-    if suffix not in _SIZE_SUFFIXES:
-        raise ValueError(f"unknown size suffix {suffix!r} in {value!r}")
-    return int(float(number) * _SIZE_SUFFIXES[suffix])
+    # `_tail_bytes` would keep the whole body for 0 (`raw[-0:]`) and cut its head for a negative cap.
+    if size <= 0:
+        raise ValueError(f"size must be positive, got {value!r}")
+    return size
 
 
 def _tail_bytes(body: str, cap: int) -> str:
@@ -244,6 +249,15 @@ def _build(spec: dict, ctx: dict) -> KubectlLogsConnector:
         if timeout <= 0:
             raise MCAError(f"log.kubectl_logs.timeout_seconds must be positive, got {timeout}")
 
+    cap = spec.get("max_bytes_per_pod", DEFAULT_MAX_BYTES_PER_POD)
+    try:
+        max_bytes_per_pod = _parse_size(cap)
+    except (TypeError, ValueError) as e:
+        raise MCAError(
+            f"log.{source.name.lower()}.kubectl_logs.max_bytes_per_pod must be a positive byte count "
+            f"or size string such as 16MB, got {cap!r}"
+        ) from e
+
     return KubectlLogsConnector(
         kubectl_path=spec.get("kubectl_path", "kubectl"),
         kubeconfig=spec.get("kubeconfig"),
@@ -252,7 +266,7 @@ def _build(spec: dict, ctx: dict) -> KubectlLogsConnector:
         timestamps=_opt_bool("timestamps", True),
         previous=_opt_bool("previous", False),
         since_context_start=_opt_bool("since_context_start", False),
-        max_bytes_per_pod=spec.get("max_bytes_per_pod", DEFAULT_MAX_BYTES_PER_POD),
+        max_bytes_per_pod=max_bytes_per_pod,
         source=source,
         timeout_seconds=timeout,
     )
