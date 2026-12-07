@@ -245,15 +245,19 @@ A scrape and the Service's readiness are separate signals:
 
 | What you see | What it means |
 | --- | --- |
-| `up` is `1` | The scraper read `/metrics`, so the Service answers HTTP. It does not show that the Service is ready. |
+| `up` of the Service's scrape target is `1` | The scraper read the Service's `/metrics`, so the Service answers HTTP. It does not show that the Service is ready. |
 | `nvidia_attribution_service_ready` is `0` | The Service answered, and a readiness check failed at that scrape. `nvidia_attribution_service_readiness_check` shows which one. |
-| `up` is `0` | The scraper could not read the metrics, for example because the Service is stopped or unreachable from the scraper. This alone does not show that a readiness check failed. |
+| `up` of the Service's scrape target is `0` | The scraper could not read the Service's metrics, for example because the Service is stopped or unreachable from the scraper. This alone does not show that a readiness check failed. |
 | No sample, or only an old one | Unknown: neither ready nor failed. For `nvidia_attribution_service_version_info`, the running version is unknown. |
 
 Stored samples, including old `version` labels, can stay queryable after
 collection stops, so check the age of the latest sample. The
 [reference metrics setup](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/deploy/monitoring/README.md)
-includes a query for that age.
+includes a query for that age. In that setup, read `up` for the Service's
+scrape job, `up{job="attribution-service"}` unless you renamed that job. The
+setup's local stack also has `up{job="attribution-collector"}`, which shows
+only that Prometheus reads the Collector: it can stay `1` while the Service is
+unreachable.
 
 Several Blueprint installations can call the same Service. It is still one
 Service, not one per installation: scrape each Service process once, and do
