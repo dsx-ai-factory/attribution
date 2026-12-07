@@ -54,6 +54,16 @@ EXPORT_RAISES = (
     "def _fail(self, *args, **kwargs):\n    raise ConnectionError('connection refused')\n"
     "OTLPMetricExporter.export = _fail"
 )
+# Print the start time of each failure count that the SDK hands the exporter, before the exporter changes it.
+PRINT_SDK_STARTS = (
+    "from attribution_blueprint.push_exporter import PushExporter\n"
+    "export = PushExporter.export\n"
+    "def _export(self, data, *args, **kwargs):\n"
+    "    metrics = [m for r in data.resource_metrics for s in r.scope_metrics for m in s.metrics]\n"
+    f"    print(*[p.start_time_unix_nano for m in metrics if m.name == {FAILURES!r} for p in m.data.data_points])\n"
+    "    return export(self, data, *args, **kwargs)\n"
+    "PushExporter.export = _export"
+)
 
 
 class _Push(NamedTuple):
@@ -203,13 +213,14 @@ def test_earlier_failed_pushes_are_counted_in_the_next_push(tmp_path, receiver, 
     assert (result.returncode, receiver.failures[:1]) == (0, [2]), result.stderr
 
 
-def test_a_carried_failure_count_starts_where_the_rejected_one_started(tmp_path, receiver):
-    receiver.rejections, before = 3, time.time_ns()
+def test_a_carried_failure_count_starts_where_the_sdk_started_the_rejected_one(tmp_path, receiver):
+    receiver.rejections = 3
     # A push every 100 ms while sacct sleeps: the second rejected push is the first with a failure count, and each later
-    # push carries it from where it started.
-    result = _run_cli(tmp_path, "sleep 1", {ENDPOINT: receiver.url, INTERVAL: "100"})
-    assert (result.returncode, receiver.rejected_starts) == (0, receiver.starts[:1] * 2), result.stderr
-    assert receiver.starts[0] > before
+    # push carries it from the start that the SDK gave it.
+    result = _run_cli(tmp_path, "sleep 1", {ENDPOINT: receiver.url, INTERVAL: "100"}, setup=PRINT_SDK_STARTS)
+    assert result.returncode == 0, result.stderr
+    start = int(result.stdout.split()[0])  # the start that the SDK gave the first failure count
+    assert (receiver.rejected_starts, receiver.starts[:1]) == ([start, start], [start])
 
 
 def test_the_scrape_endpoint_counts_each_failed_push_once(tmp_path, receiver):
