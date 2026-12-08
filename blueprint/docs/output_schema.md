@@ -245,10 +245,15 @@ depends on the destination:
 
 - **stdout:** When stdout is not a terminal, for example a pipe or a file,
   Python [block-buffers it](https://docs.python.org/3/library/sys.html#sys.stdout).
-  A line can stay in the buffer until the buffer fills or the process exits
-  normally, so a process that ends without a normal exit, for example on
-  `SIGKILL`, loses the lines still in its buffer. Set `PYTHONUNBUFFERED=1` to
-  make Python write each line before `print()` returns.
+  A line can stay in the buffer until the buffer fills or until the output
+  flushes stdout when it closes at the end of the run. A process that ends
+  before then without a normal exit, for example on `SIGKILL`, loses the lines
+  still in its buffer. When the flush at close fails, for example because the
+  reader closed the pipe or the device is full, the orchestrator logs the
+  warning `StdoutOutput.close failed: <error>`. Python flushes stdout again at
+  exit, and when that flush also fails, the process exits with
+  [status 120](https://docs.python.org/3/library/sys.html#sys.exit). Set
+  `PYTHONUNBUFFERED=1` to make Python write each line before `print()` returns.
 - **sqlite:** With a database file, a committed transaction survives a crash
   of the Blueprint process. With `path = ":memory:"`, the database and every
   committed transaction are lost when the output closes or the process ends.
