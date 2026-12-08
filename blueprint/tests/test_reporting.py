@@ -9,6 +9,7 @@ import os
 import re
 import signal
 import time
+import uuid
 from functools import partial
 from io import FileIO
 from pathlib import Path
@@ -505,6 +506,37 @@ def test_each_setting_comes_from_the_cli_then_the_environment_then_the_toml_file
     assert (record["installation_id"], record["path"]) == identity
 
 
+def test_a_reporting_setting_that_two_sources_set_is_logged_at_debug_by_name_without_either_value(
+    cli_env, tmp_path, monkeypatch, capsys
+):
+    (tmp_path / "hourly.toml").write_text(f'[reporting]\ninstallation_id = "{TOKEN}"\npath = "test"\n')
+    monkeypatch.setenv("NVAB_REPORTING_INSTALLATION_ID", "site-a")  # replaces the token, which is then never checked
+    monkeypatch.setenv("NVAB_REPORTING_PATH", TOKEN)  # replaces "test", and its check stops the CLI
+
+    with pytest.raises(SystemExit) as raised:
+        cli.main(["--config", "hourly.toml"])
+
+    assert raised.value.code == 2
+    assert f"error: {BAD_PATH}\n" in capsys.readouterr().err
+    assert cli_env.mention("settings overwrite reporting.installation_id")
+    assert cli_env.mention("settings overwrite reporting.path")
+    assert not cli_env.mention(TOKEN)
+
+
+def test_a_log_file_that_names_a_later_configuration_file_gets_the_record_and_stops_the_cli_with_exit_2_there(
+    cli_env, tmp_path, capsys
+):
+    (tmp_path / "a.toml").write_text(_reporting_section(tmp_path / "b.toml"))
+    (tmp_path / "b.toml").write_text(_reporting_section(tmp_path / "records.jsonl"))
+
+    with pytest.raises(SystemExit) as raised:
+        cli.main(["--config", "a.toml", "--config", "b.toml"])
+
+    assert raised.value.code == 2
+    assert "error: invalid TOML config b.toml: " in capsys.readouterr().err
+    assert json.loads((tmp_path / "b.toml").read_text().splitlines()[-1])["config"] == "a"
+
+
 def test_each_pass_reports_its_start_with_its_own_identity_before_it_discovers_work(cli_env, tmp_path):
     log_file = tmp_path / "records.jsonl"
     (tmp_path / "daily.toml").write_text(_reporting_section(log_file, 'path = "test"'))
@@ -568,8 +600,14 @@ def test_reporting_off_writes_no_record_and_logs_nothing_about_reporting(cli_env
     assert not cli_env.mention("operational")
 
 
-def test_a_record_that_fails_to_build_is_warned_once_by_its_class_and_counted_when_the_cli_ends(cli_env, mocker):
-    mocker.patch.object(reporting, "new_record", side_effect=RuntimeError("reporting bug"))
+@pytest.mark.parametrize(
+    ("module", "name"),
+    [pytest.param(reporting, "new_record", id="new-record"), pytest.param(uuid, "uuid4", id="pass-id")],
+)
+def test_a_record_that_fails_to_build_is_warned_once_by_its_class_and_counted_when_the_cli_ends(
+    cli_env, mocker, module, name
+):
+    mocker.patch.object(module, name, side_effect=RuntimeError("reporting bug"))
 
     assert cli.main(["--connector", "reporting", "installation_id", "site-a"]) == 0
 

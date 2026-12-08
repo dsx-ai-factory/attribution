@@ -262,7 +262,6 @@ def start_pass(settings: ReportingSettings | None, logs: RecordLogs, config_name
         "installation_id": settings.installation_id,
         "component": Component.BLUEPRINT,
         "path": settings.path,
-        "pass_id": uuid.uuid4().hex,
         "seq": 0,
     }
     if is_label(config_name):
@@ -274,6 +273,6 @@ def start_pass(settings: ReportingSettings | None, logs: RecordLogs, config_name
         )
     log = logs.get(settings.log_file)
     try:
-        log.write(new_record(Kind.PASS_STARTED, status="started", **fields))
+        log.write(new_record(Kind.PASS_STARTED, status="started", pass_id=uuid.uuid4().hex, **fields))
     except Exception as error:  # the boundary between reporting and the pass: reporting never stops attribution
         log.drop(error)  # logs the error class only, since a traceback can show a rejected value

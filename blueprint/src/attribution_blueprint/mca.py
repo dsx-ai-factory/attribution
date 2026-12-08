@@ -521,6 +521,9 @@ def deep_merge(*sources: dict, _path: tuple[str, ...] = ()) -> dict:
     Emits a debug log whenever a non-dict leaf is replaced by a later source so
     users can trace where an unexpected setting came from. `_path` is private
     and only used by the recursive call to surface the full dotted key.
+
+    The log leaves out the values of `[reporting]` settings, since one can be a
+    credential set by mistake.
     """
     result: dict = {}
     for src in sources:
@@ -532,12 +535,11 @@ def deep_merge(*sources: dict, _path: tuple[str, ...] = ()) -> dict:
                 result[k] = deep_merge(result[k], v, _path=sub_path)
             else:
                 if k in result and result[k] != v:
-                    logger.debug(
-                        "settings overwrite {}: {!r} -> {!r}",
-                        ".".join(sub_path),
-                        result[k],
-                        v,
-                    )
+                    key = ".".join(sub_path)
+                    if sub_path[0] == "reporting":
+                        logger.debug("settings overwrite {}", key)
+                    else:
+                        logger.debug("settings overwrite {}: {!r} -> {!r}", key, result[k], v)
                 result[k] = v
     return result
 

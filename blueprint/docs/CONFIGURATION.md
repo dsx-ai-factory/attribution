@@ -721,7 +721,9 @@ Values that Blueprint accepts:
   such as an access token. In TOML they are strings, so
   `installation_id = 123` is invalid.
 - `log_file` is a string that is not empty. Leave it out to write to standard
-  error.
+  error. Blueprint does not check that it differs from the other files that
+  it reads or writes. A record appended to a configuration file makes the
+  next read of that file stop Blueprint with exit code 2.
 - `path` or `log_file` without `installation_id` is invalid.
 
 An invalid value stops Blueprint with exit code 2 before the pass of that
