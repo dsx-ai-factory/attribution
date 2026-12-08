@@ -1,6 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import os
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -26,8 +29,6 @@ def patched_pipeline(mocker, tmp_path, monkeypatch):
 @pytest.fixture
 def clean_env(monkeypatch):
     """Strip NVAB_* env vars and ATTRIBUTION_LOG_LEVEL, which sets the level of the CLI stderr sink."""
-    import os
-
     for key in list(os.environ):
         if key.startswith("NVAB_") or key == "ATTRIBUTION_LOG_LEVEL":
             monkeypatch.delenv(key, raising=False)
@@ -2096,9 +2097,8 @@ def test_incomplete_discovery_returns_failure_even_after_output_succeeds(
     ids=["no-matching-jobs-exits-0", "failed-query-exits-1"],
 )
 def test_only_a_failed_sacct_query_fails_the_slurm_run(
-    tmp_path, mocker, clean_env, captured_logs, sacct_script, exit_code, reports_incomplete
+    tmp_path, clean_env, sacct_script, exit_code, reports_incomplete
 ):
-    mocker.patch.object(cli, "_configure_logging")  # it removes every sink, the captured_logs one included
     sacct = tmp_path / "sacct"
     sacct.write_text("#!/bin/sh\n" + sacct_script)
     sacct.chmod(0o755)
@@ -2106,14 +2106,20 @@ def test_only_a_failed_sacct_query_fails_the_slurm_run(
     cfg.write_text(
         f'[eca]\ncomponent = "slurm"\n[eca.slurm]\nsacct_path = "{sacct}"\ncluster_tz = "UTC"\nids = "4242"\n'
     )
+    # loguru reads its LOGURU_* defaults on import, so the CLI runs in a new process started without them.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("LOGURU_")}
 
-    with captured_logs("INFO") as logged:  # INFO is the CLI's default level
-        assert cli.main(["--config", str(cfg)]) == exit_code
-    assert any("execution-context discovery did not complete cleanly" in line for line in logged) is reports_incomplete
-    assert (
-        any("Attribution complete: 0 execution contexts discovered." in line for line in logged)
-        is not reports_incomplete
+    result = subprocess.run(
+        [sys.executable, "-m", "attribution_blueprint.cli", "--config", str(cfg)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
+
+    assert result.returncode == exit_code, result.stderr
+    assert ("execution-context discovery did not complete cleanly" in result.stderr) is reports_incomplete
+    assert ("Attribution complete: 0 execution contexts discovered." in result.stderr) is not reports_incomplete
 
 
 def test_run_summary_warns_for_incomplete_scheduler_history(mocker):
