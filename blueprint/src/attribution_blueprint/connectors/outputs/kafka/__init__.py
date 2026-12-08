@@ -11,6 +11,7 @@ from attribution_blueprint.connectors.outputs.kafka.connector import (
     DEFAULT_MAX_MESSAGE_BYTES,
     EVENT_SOURCE,
     EVENT_TYPE,
+    KafkaDeliveryUncertainError,
     KafkaOutput,
     KafkaOutputError,
     _validate_options,
@@ -95,4 +96,4 @@ _registry.register_component(
     build=_build,
 )
 
-__all__ = ["KafkaOutput", "KafkaOutputError"]
+__all__ = ["KafkaDeliveryUncertainError", "KafkaOutput", "KafkaOutputError"]
