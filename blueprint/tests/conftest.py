@@ -73,3 +73,10 @@ def reader():
     reader = InMemoryMetricReader()
     metrics.set_meter_provider(MeterProvider(metric_readers=[reader]))
     return reader
+
+
+@pytest.fixture(autouse=True)
+def no_metrics_export(monkeypatch):
+    """Keep a developer's metrics settings from starting an export when a test runs the CLI in this process."""
+    monkeypatch.delenv("ATTRIBUTION_METRICS_ADDR", raising=False)
+    monkeypatch.delenv("ATTRIBUTION_METRICS_OTLP_ENDPOINT", raising=False)

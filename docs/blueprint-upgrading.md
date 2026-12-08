@@ -49,72 +49,278 @@ If every attempted query fails without returning a response, the first request
 exception propagates as an error. Reordering queries does not turn retained
 evidence into a complete collection or prevent later queries from running.
 
-Missing template arguments, malformed response records, and rows with invalid
-`_time` or non-string `_msg` also report partial coverage. Blank response lines
-are ignored. When no valid entries remain, partial collection carries no observations.
+A missing template argument while another query returns a response, malformed
+response records, and rows with invalid `_time` or non-string `_msg` also
+report partial coverage. Blank response lines are ignored. When no valid
+entries remain, partial collection carries no observations.
 
 ## Loki and PromQL partial collection reporting
 
 This change affects callers upgrading from versions where a Loki or PromQL
-query skipped for a missing template argument, a PromQL error status, and a Loki
-query that stopped at its page limit or window start left the collection
-looking complete; where a failed request in one query failed the whole
-collection and dropped what the other queries returned; and where Loki paging
-skipped the remaining entries at the oldest timestamp of a full page.
+query skipped for a missing template argument, a PromQL error status in an HTTP
+2xx response, and a Loki query that stopped at its page limit or window start
+left the collection looking complete; where a failed request in one query
+failed the whole collection and dropped what the other queries returned; and
+where Loki paging skipped the remaining entries at the oldest timestamp of a
+full page.
 
 ### Direct connector callers
 
 `LokiConnector.collect()` and `PromQLMetricsConnector.collect()` now raise
-`PartialCollectionError` when one configured query fails while another
-returns, or when a template argument is missing, and keep the observations of
+`PartialCollectionError` when one configured query fails or a template
+argument is missing while another query returns, and keep the observations of
 the queries that returned. Only request failures count: a transport, HTTP or
-JSON error (`RequestException`), and for PromQL a response without usable
-success (`PromQLStatusError`): a status other than `success`, a body that is
-not a JSON object, or a success without a result list. Any other exception
-propagates.
+JSON error (`RequestException`), which for Loki includes a response without a
+result list (`InvalidJSONError`), and for PromQL an HTTP 2xx response without
+usable success (`PromQLStatusError`): a status other than `success`, a body
+that is not a JSON object, or a success without a result list. Prometheus
+sends its `error` status with an HTTP 4xx or 5xx code, so such a response is an
+HTTP error (`RequestException`). Any other exception propagates.
 
 `LokiConnector.collect()` also raises `PartialCollectionError`, with the
 reason in its message, when a query may have left entries unread:
 
 - it reached the page limit;
-- a full page reached the start of its window, even below the page limit,
-  because entries with the oldest timestamp can be cut there;
 - a full page shared one timestamp, so more entries at that timestamp may
   exist;
 - a request after the first page failed. The pages already read are kept.
 
-Loki's `end` is exclusive, so Loki paging now works as VictoriaLogs paging
-does. The first request ends at the window end plus 1 ns, so an entry at
-exactly the window end is read. Each next page ends at the oldest timestamp
-read plus 1 ns, so entries that share that timestamp are read again instead of
-skipped, and the repeated ones are merged. When a full page holds only entries
-at the newest timestamp it could return, the next page ends at that timestamp
-and the query reports a tie. Handle the error as the VictoriaLogs section above shows.
+Loki's `end` is exclusive. The first request ends at the window end plus 1 ns,
+so an entry at exactly the window end is read. Each next page ends at the
+oldest timestamp read plus 1 ns, so entries that share that timestamp,
+including entries at the window start, are read again instead of skipped, and
+the repeated ones are merged. When a full page holds only entries at the newest
+timestamp it could return, the query reports a tie, and the next page ends at
+that timestamp; at the window start, the query stops. Handle the error as the
+VictoriaLogs section above shows.
 
 If every attempted query fails, the first error propagates. For a transport,
-HTTP or JSON error that is as before. A PromQL error status or a success
-without a result list used to be logged and give no series; it now raises
+HTTP or JSON error that is as before. A Loki response without a result list
+used to give no entries or raise `AttributeError` or `TypeError`; it now fails
+its request as a JSON error does. A PromQL error status or a success without a
+result list used to give no series; a body, or a `data` field of a success,
+that was not a JSON object could instead raise `AttributeError`. It now raises
 `PromQLStatusError` when every query fails that way.
+`PromQLStatusError` derives from `BlueprintComponentError`, so
+`except BlueprintComponentError` catches it and `except RuntimeError` does not.
 
 `PrometheusClient.query_range()` gains `raise_on_status`. It defaults to
 `False`, which keeps the previous behavior of logging an API error status and
-returning no series.
+returning no series. With `False`, and in `query()`, a body, or a `data` field
+of a success, that is not a JSON object is now also logged and gives no series
+instead of possibly raising `AttributeError`.
 
 ### Report consumers
 
 The Blueprint orchestrator records these collections as `partial` in
-`connector_reports`.
+`connector_reports`. Loki no longer counts a `window_start` truncation in the
+`attribution.connector.query.truncations` metric.
+Loki now also counts `timestamp_tie`, which includes a full page that holds
+only entries at the window start, and `request_error`.
 
-## Kueue and KAI incomplete discovery
+## Kueue, KAI and Slurm incomplete discovery
 
 When the live Kubernetes API cannot be read and the Kueue or KAI adapter falls
 back to retained history from the Kubernetes daemon, the adapter now sets
-`discovery_incomplete`, as the Kafka adapter does. The command still
+`discovery_incomplete`, as the Kafka adapter does. The KAI adapter also sets it
+when the API forbids (HTTP 403) the lookup of a PodGroup's owner, or the Job
+list for a JobSet owner; as before, that PodGroup is skipped or taken only from
+retained history. A time-range pass reads every PodGroup in the namespace,
+including PodGroups outside the window, so grant `get` access to each
+supported owner kind used there, not only to the kinds you attribute. The command still
 attributes what it found, then logs that execution-context discovery did not
 complete cleanly and exits with code 1. Retained history can miss workloads
-that were never recorded, so such a pass is not complete. A later pass that reads the live API clears the flag. A
+that were never recorded, so such a pass is not complete. A later pass without such a failure clears the flag. A
 lookup by ID that the API answers with its NotFound status for the deleted
 Workload or PodGroup is not a failure: when retained history has that
 object, the pass uses it and stays complete. A 404 that does not name the
 object, such as for an API removed after discovery, still marks discovery
 incomplete.
+
+When `sacct` exits with a non-zero code, the Slurm adapter now sets
+`discovery_incomplete` too. It still logs a warning with the exit code and the
+`sacct` error output and returns no execution contexts. The command then logs
+that execution-context discovery did not complete cleanly and exits with
+code 1. Before, it exited 0, as for a query that found no jobs. `sacct` exits
+0 with no rows when nothing matches, so a non-zero exit means that `sacct`
+could not run the accounting query, such as when `slurmdbd` cannot be reached,
+or that the command line is not valid. A later discovery whose `sacct` query
+succeeds, or a call to `discover()`, clears the flag. When discovery is
+incomplete and found no execution contexts, the command no longer logs
+`Attribution complete: 0 execution contexts discovered.` for any adapter.
+When the command runs more than one configuration,
+from a repeated `--config` or from `--configs`, the configurations after the
+one whose `sacct` query failed do not run, as after any configuration that
+exits 1.
+
+## Service rejections and ingestion report counts
+
+This change affects callers upgrading from versions where a Service error on
+an observation POST, other than a duplicate 409, raised `RuntimeError` with up
+to 300 characters of the response body, and where `ingestion_reports` counted
+Service rejections, transport errors and observations that failed validation
+only in `failed`, with no separate counts.
+
+### Direct connector callers
+
+`AttributionConnector.ingest_observation()` raises `ObservationRejectedError`
+when the Service answers with an HTTP 4xx status other than a duplicate 409.
+Its `status` attribute holds that status, and its message names only the
+status, for example `Service rejected the observation with HTTP 422`. It
+derives from `BlueprintComponentError` and `RuntimeError`, so an existing
+`except RuntimeError` still catches it, and it chains the original
+`ApiException`, which holds the response body, as `__cause__`. Import it from
+`attribution_blueprint.connectors.attribution`.
+
+Any other Service error, such as an HTTP 5xx, still raises `RuntimeError`. Its
+message is now `HTTP <status> <reason phrase>`, for example
+`HTTP 500 Internal Server Error`. Neither message includes the response body,
+which can echo the observation's content. A duplicate 409 still raises
+`ObservationConflictError`.
+
+### Report consumers
+
+Each `ingestion_reports` entry has three more integer fields:
+
+- `rejected`: observations the Service rejected with an HTTP 4xx status other
+  than a duplicate 409;
+- `duplicates`: observations the Service already held (HTTP 409);
+- `invalid`: observations that failed validation in Blueprint and were never
+  sent.
+
+`rejected` and `invalid` are also counted in `failed`, so `failed` keeps its
+value; `duplicates` is not. `status`, `attempted`, `failed`, `empty`,
+`accepted`, `dropped` and `evidence_status` are computed as before. Results
+stored by earlier versions lack the three fields, so read a missing field as
+unknown, not as 0.
+
+`reason` changes in three cases:
+
+- A Service rejection gives `Service rejected the observation with HTTP <status>`,
+  and any other HTTP error gives `HTTP <status> <reason phrase>`. Neither
+  includes the response body.
+- An invalid observation gives `observation failed validation and was not sent:`
+  followed by each failed field and its error type, for example
+  `body (string_type)`, instead of the validation message, which echoed the
+  observation's content.
+- `service accepted 0 entries` appears only when observations were sent. A
+  connector that had no observations to send, including one whose collector
+  failed, keeps `status` `empty` and now has an empty `reason`.
+
+A warning is logged for every observation counted in `failed` and ends with
+that observation's own failure text. `reason` keeps only the first failure's
+text, truncated to 500 characters. When the Service answers an attributor
+create, verdict read or delete with an HTTP error, the warning names only the
+error class, status and reason phrase, for example
+`get_attribution failed for ctx <id>: ServiceException HTTP 500 Internal Server Error`,
+instead of including the response headers and body. Other errors, such as
+transport errors, keep their text. For what each field means, refer to
+[Missing signals and data gaps](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/ATTRIBUTION_GUIDE.md#missing-signals-and-data-gaps).
+
+## Loki, PromQL and VictoriaLogs query sets where no template renders
+
+This change affects callers upgrading from versions where a Loki, PromQL or
+VictoriaLogs query set in which every template was skipped for a missing
+argument was not reported as an error. VictoriaLogs raised
+`PartialCollectionError` with no observations. Loki and PromQL did the same
+after the
+[partial collection reporting](#loki-and-promql-partial-collection-reporting)
+change above, and returned an empty list before it. No query ran, so the cause
+is the configuration, not partial evidence.
+
+### Direct connector callers
+
+`LokiConnector.collect()`, `PromQLMetricsConnector.collect()` and
+`VictoriaLogsConnector.collect()` raise `MCAError` from
+`attribution_blueprint.exceptions` when the template set is not empty and
+every template is skipped because it has a named placeholder with no value,
+such as a key missing from `query_kwargs`. For VictoriaLogs with
+`cluster_from_context`, this includes a `{cluster}` placeholder when neither
+`query_kwargs` nor the execution context has a cluster. No request is sent.
+The message names the connector and each skipped template with its missing
+argument, for example
+`no loki query template rendered: query 0 is missing 'service_name'`.
+`MCAError` is not a `PartialCollectionError`, so handle it where you handle
+other collection errors.
+
+This change leaves these cases as they are:
+
+- A skipped template while another query returns a response still raises
+  `PartialCollectionError` with the observations of the queries that returned.
+- When a template is skipped and every query that rendered fails, the first
+  request error still propagates.
+- An empty template set, such as `queries = []` for a Loki or VictoriaLogs
+  source with bundled templates, still runs no query and returns an empty
+  list, so its report stays `"ok"`. That set asks for no query, so nothing is
+  missing; a skipped template is a query that was asked for but could not run.
+- `PromQLMetricsConnector.collect()` still returns an empty list for a
+  context without nodes, before it renders any template.
+
+### Report consumers
+
+The Blueprint orchestrator records such a collection in `connector_reports`
+with `status: "error"` and the `MCAError` message as the `reason`. It was
+`"partial"`, or `"ok"` for Loki and PromQL before the partial collection
+reporting change. The orchestrator logs a warning that the collector failed,
+with the same message. `observation_count` stays `0`, and `evidence_status`,
+`ingestion_reports` and the verdict do not change.
+
+## VictoriaLogs window start reread
+
+This change affects callers upgrading from versions where a VictoriaLogs query
+whose full page reached the start of its window stopped there, and the
+collection was `partial` because entries at that timestamp might not have fit
+on the page.
+
+VictoriaLogs' `end` is exclusive, so the next page now ends at the window start
+plus 1 ns and reads the entries at that timestamp again; the repeated rows are
+deduplicated. When nothing else is missing, `VictoriaLogsConnector.collect()`
+returns the observations instead of raising `PartialCollectionError`, and the
+Blueprint orchestrator records the collection as `ok` instead of `partial`.
+
+When that next page is also full, it holds only entries at the window start, so
+the query stops with a timestamp tie and the collection stays `partial`. When
+the `max_pages` budget leaves no page for that reread, the query stops at the
+page limit and the collection also stays `partial`. The
+`attribution.connector.query.truncations` metric counts these as
+`timestamp_tie` and `page_limit`, and no longer has a `window_start` reason.
+`QueryTruncation` in `attribution_blueprint.telemetry` no longer has
+`WINDOW_START`.
+
+## Pod log cap validation in kubectl_logs
+
+This change affects callers upgrading from versions where the `kubectl_logs`
+log connector accepted a `max_bytes_per_pod` value that is not a positive
+size:
+
+- `0`, a TOML `false`, or a size string that rounds down to 0 bytes, such as
+  `"0.5"`, kept each pod's whole log;
+- a negative TOML integer `-N` dropped the first `N` bytes of each pod log;
+- a TOML `true` kept only the last byte.
+
+Any other value that is not a size, such as the TOML float `1.5`, the string
+`16XB`, or `-1` set from the CLI or environment, stopped the command with a
+Python traceback.
+
+Each of these values is now a configuration error. The command exits with
+code 2 and names the setting and the value, for example:
+
+```text
+nvidia-attribution-blueprint: error: log.applog.kubectl_logs.max_bytes_per_pod must be a positive byte count or size string such as 16MB, got 0
+```
+
+Set a positive cap, or remove the setting to keep the 16 MiB default.
+Configuration cannot disable the cap.
+
+### Python callers of build_config
+
+`None` for `max_bytes_per_pod` in a settings mapping passed to `build_config`
+disabled the cap. `build_config` now raises `MCAError` for it, as for the
+values above, with a message that names the setting and the value. Remove the
+key to keep the 16 MiB default, or set a positive cap.
+
+### Direct connector callers
+
+`KubectlLogsConnector` raises `ValueError` when `max_bytes_per_pod` is 0,
+negative, or a size string that rounds down to 0 bytes, and `TypeError` when
+it is a boolean. `None` still disables the cap.

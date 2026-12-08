@@ -334,6 +334,46 @@ def test_invalid_slurm_cluster_tz_reports_cli_error(tmp_path, capsys, clean_env)
     assert "Traceback" not in captured.err
 
 
+_CAP_FROM_CLI = ["--connector", "log", "applog", "kubectl_logs", "max_bytes_per_pod"]
+
+
+@pytest.mark.parametrize(
+    ("toml_setting", "cli_args", "env", "shown"),
+    [
+        pytest.param("max_bytes_per_pod = 0", [], {}, "0", id="zero"),
+        pytest.param("max_bytes_per_pod = -1", [], {}, "-1", id="negative"),
+        pytest.param("max_bytes_per_pod = true", [], {}, "True", id="true"),
+        pytest.param("max_bytes_per_pod = false", [], {}, "False", id="false"),
+        pytest.param("max_bytes_per_pod = 1.5", [], {}, "1.5", id="float"),
+        pytest.param('max_bytes_per_pod = ""', [], {}, "''", id="empty-string"),
+        pytest.param('max_bytes_per_pod = "0.5"', [], {}, "'0.5'", id="fraction-rounding-to-zero"),
+        pytest.param('max_bytes_per_pod = "16XB"', [], {}, "'16XB'", id="unknown-suffix"),
+        pytest.param("", [*_CAP_FROM_CLI, "0"], {}, "'0'", id="zero-from-cli"),
+        pytest.param("", [*_CAP_FROM_CLI, "-1"], {}, "'-1'", id="negative-from-cli"),
+        pytest.param("", [], {"NVAB_LOG_APPLOG_KUBECTL_LOGS_MAX_BYTES_PER_POD": "-1"}, "'-1'", id="negative-from-env"),
+    ],
+)
+def test_kubectl_logs_cap_that_is_not_a_positive_size_reports_cli_error(
+    toml_setting, cli_args, env, shown, tmp_path, capsys, monkeypatch, clean_env, mocker
+):
+    """A cap of 0 would keep each pod's whole log, and a negative one would cut its head."""
+    monkeypatch.setenv("PYTHON_COLORS", "0")  # Python 3.14 colours argparse errors under FORCE_COLOR
+    mocker.patch.dict("os.environ", env)
+    cfg = tmp_path / "kubectl-logs-cap.toml"
+    cfg.write_text(f'[log.applog]\ncomponent = "kubectl_logs"\n[log.applog.kubectl_logs]\n{toml_setting}\n')
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--config", str(cfg), *cli_args])
+
+    captured = capsys.readouterr()
+    assert exc.value.code == 2
+    assert (
+        "error: log.applog.kubectl_logs.max_bytes_per_pod must be a positive byte count "
+        f"or size string such as 16MB, got {shown}\n"
+    ) in captured.err
+    assert "Traceback" not in captured.err
+
+
 def test_malformed_toml_reports_cli_error_without_traceback(tmp_path, capsys, clean_env):
     cfg = tmp_path / "bad.toml"
     cfg.write_text('[attribution\nservice_url = "http://127.0.0.1:8000"\n')
@@ -2045,6 +2085,32 @@ def test_incomplete_discovery_returns_failure_even_after_output_succeeds(
     monkeypatch.setattr(cli, "build_config", incomplete_config)
     assert cli.main(["--connector", "eca", "slurm", "ids", "1"]) == 1
     patched_pipeline.return_value.analyze.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("sacct_script", "exit_code", "reports_incomplete"),
+    [
+        ("exit 0\n", 0, False),
+        ("echo 'sacct: error: Problem talking to the database' >&2\nexit 1\n", 1, True),
+    ],
+    ids=["no-matching-jobs-exits-0", "failed-query-exits-1"],
+)
+def test_only_a_failed_sacct_query_fails_the_slurm_run(
+    tmp_path, capsys, monkeypatch, clean_env, sacct_script, exit_code, reports_incomplete
+):
+    monkeypatch.delenv("ATTRIBUTION_LOG_LEVEL", raising=False)  # the default level, INFO, shows the error
+    sacct = tmp_path / "sacct"
+    sacct.write_text("#!/bin/sh\n" + sacct_script)
+    sacct.chmod(0o755)
+    cfg = tmp_path / "slurm.toml"
+    cfg.write_text(
+        f'[eca]\ncomponent = "slurm"\n[eca.slurm]\nsacct_path = "{sacct}"\ncluster_tz = "UTC"\nids = "4242"\n'
+    )
+
+    assert cli.main(["--config", str(cfg)]) == exit_code
+    err = capsys.readouterr().err
+    assert ("execution-context discovery did not complete cleanly" in err) is reports_incomplete
+    assert ("Attribution complete: 0 execution contexts discovered." in err) is not reports_incomplete
 
 
 def test_run_summary_warns_for_incomplete_scheduler_history(mocker):

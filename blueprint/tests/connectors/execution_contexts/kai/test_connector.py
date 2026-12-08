@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from attribution_blueprint import mca_registry
+from attribution_blueprint import cli, mca_registry
 from attribution_blueprint.connectors.execution_contexts.kai import KaiExecutionContextAdapter
 from attribution_blueprint.connectors.execution_contexts.kai.attempts import (
     attempt_id_for,
@@ -2354,7 +2354,7 @@ def test_forbidden_owner_lookup_logs_warning_and_preserves_readable_jobs_and_job
     ],
     ids=["denied-job-get", "denied-jobset-get", "denied-jobset-child-job-list"],
 )
-def test_forbidden_job_or_jobset_lookup_skips_only_forbidden_podgroup(
+def test_forbidden_job_or_jobset_lookup_skips_only_that_podgroup_and_marks_discovery_incomplete(
     mocker,
     warnings,
     denied_podgroup,
@@ -2369,10 +2369,12 @@ def test_forbidden_job_or_jobset_lookup_skips_only_forbidden_podgroup(
         status=403,
     )
 
-    contexts = KaiExecutionContextAdapter(namespace="team-alpha").discover_by_time_range(START, END)
+    adapter = KaiExecutionContextAdapter(namespace="team-alpha")
+    contexts = adapter.discover_by_time_range(START, END)
 
     assert [ctx["id"] for ctx in contexts] == [expected_id]
     assert expected_warning in _logged(warnings)
+    assert adapter.discovery_incomplete is True
 
 
 @pytest.mark.parametrize(
@@ -2631,6 +2633,26 @@ def test_falling_back_to_retained_history_marks_discovery_incomplete_and_logs_th
 
     assert adapter.discovery_incomplete is True
     assert any("connection timed out; using retained history" in line for line in logged)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        ["--connector", "eca", "kai", "ids", "pg-a"],
+        ["--connector", "eca", "kai", "start_time", "2026-04-01T00:00:00Z"]
+        + ["--connector", "eca", "kai", "end_time", "2026-04-02T00:00:00Z"],
+    ],
+    ids=["by-ids", "time-range-ending-before-the-podgroup"],
+)
+def test_a_forbidden_owner_lookup_fails_the_run_as_incomplete_discovery(mocker, monkeypatch, tmp_path, selection):
+    mocker.patch.dict("os.environ", clear=True)
+    monkeypatch.chdir(tmp_path)
+    error = mocker.patch("attribution_blueprint.cli.logger.error")
+    fake = _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[])
+    fake.failures["Job"] = KubernetesClientError("Kubernetes API query failed with status 403: Forbidden", status=403)
+
+    assert cli.main(["--connector", "eca", "kai", "namespace", "team-alpha", *selection]) == 1
+    error.assert_called_once_with("attribution run incomplete: execution-context discovery did not complete cleanly")
 
 
 def test_a_complete_discovery_clears_the_incomplete_flag(mocker):

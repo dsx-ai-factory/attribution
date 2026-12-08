@@ -180,7 +180,7 @@ blueprint/scripts/webui.sh --no-build --db "$ATTRIBUTION_DB" --port "$ATTRIBUTIO
 * How the engine reaches a diagnosis: [How Attribution Works](docs/attribution.md)
 * System architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 * Running the Service, web UI, and database: [Service Operator Guide](docs/service-operators.md)
-* Local Service metrics through Collector, Prometheus, and Grafana: [Reference monitoring setup](blueprint/deploy/monitoring/README.md)
+* Local Service and Blueprint metrics through Collector, Prometheus, and Grafana: [Reference monitoring setup](blueprint/deploy/monitoring/README.md)
 * Common questions: [docs/FAQ.md](docs/FAQ.md)
 * Writing rules: [Add a New Extractor Rule](service/attribution-lib/docs/adding-a-rule.md)
 * Runnable release-bundle quickstart: [docs/quickstart.md](blueprint/docs/quickstart.md)
