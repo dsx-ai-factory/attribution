@@ -64,6 +64,7 @@ _meter.create_observable_gauge(
     unit="s",
     description="Unix time an operational record was last dropped.",
 )
+_NO_CONFIG = "none"  # names a pass without a config label in the drop warnings of its log
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -103,7 +104,9 @@ class RecordLog:
     record that ``validate_record`` rejects, that cannot be written, or whose
     error a caller passes to ``drop``, is dropped and counted in ``dropped``;
     the first drop is logged as a warning, and ``close`` logs how many there
-    were, if any. Each drop also adds to the process-wide
+    were, if any. Each warning ends with the configs that ``add_config`` has
+    added, such as ``(config: hourly, nightly)``, or ``(config: none)`` before
+    the first. Each drop also adds to the process-wide
     ``attribution.reporting.dropped`` counter and sets the last-drop gauge. On
     stderr, a line whose write fails can stay in stderr's buffer and go out
     with later output, so a record counted as dropped there can still reach
@@ -125,7 +128,16 @@ class RecordLog:
         self._log_file = log_file
         self._file: FileIO | None = None
         self._opened: os.stat_result | None = None
+        self._configs: dict[str, None] = {}  # an ordered set of the names that add_config added
         self.dropped = 0
+
+    def add_config(self, config_name: str | None) -> None:
+        """Name a pass that reports to this log in its warnings: by ``config_name`` if it is a label, else ``none``.
+
+        Each name is listed once, in the order first added. A name that is not a label is never quoted, since it can
+        hold credential-like text.
+        """
+        self._configs[config_name if is_label(config_name) else _NO_CONFIG] = None
 
     def write(self, record: OperationalRecord) -> None:
         """Append ``record`` as one line, or drop and count it if it is invalid or cannot be written."""
@@ -157,7 +169,7 @@ class RecordLog:
         except OSError as error:
             self.drop(error)
         if self.dropped:
-            logger.warning("operational reporting dropped records: {}", self.dropped)
+            logger.warning("operational reporting dropped records: {} (config: {})", self.dropped, self._config_names())
 
     def _append(self, path: str, line: bytes) -> None:
         if self._file is not None and self._moved(path):
@@ -200,7 +212,14 @@ class RecordLog:
         _dropped.add(1)
         _last_drop.at = time.time()
         if self.dropped == 1:
-            logger.warning("operational reporting failed, records are dropped: {}", _describe(error))
+            logger.warning(
+                "operational reporting failed, records are dropped: {} (config: {})",
+                _describe(error),
+                self._config_names(),
+            )
+
+    def _config_names(self) -> str:
+        return ", ".join(self._configs) or _NO_CONFIG
 
 
 def _ends_mid_line(path: str, opened: os.stat_result) -> bool:
@@ -272,6 +291,7 @@ def start_pass(settings: ReportingSettings | None, logs: RecordLogs, config_name
             "so the operational records of its pass carry no config"
         )
     log = logs.get(settings.log_file)
+    log.add_config(config_name)
     try:
         log.write(new_record(Kind.PASS_STARTED, status="started", pass_id=uuid.uuid4().hex, **fields))
     except Exception as error:  # the boundary between reporting and the pass: reporting never stops attribution

@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shutil
 import signal
 import time
 import uuid
@@ -156,7 +157,7 @@ def test_a_record_that_validate_record_rejects_is_dropped_and_warned_without_its
 
     assert log.dropped == 1
     assert not log_file.exists()
-    assert warnings_logged == [FIRST_DROP + "InvalidRecordError"]
+    assert warnings_logged == [FIRST_DROP + "InvalidRecordError (config: none)"]
 
 
 @pytest.mark.parametrize(
@@ -175,7 +176,7 @@ def test_a_record_that_json_cannot_hold_is_dropped_instead_of_raising_or_writing
 
     assert log.dropped == 1
     assert not log_file.exists()
-    assert warnings_logged == [FIRST_DROP + named]
+    assert warnings_logged == [f"{FIRST_DROP}{named} (config: none)"]
 
 
 def test_a_type_error_from_writing_the_line_is_raised_instead_of_counted_as_a_drop(monkeypatch, warnings_logged):
@@ -279,7 +280,7 @@ def test_a_fifo_that_is_not_read_drops_the_record_instead_of_waiting(fifo, warni
     log.write(RECORD)
 
     assert log.dropped == 1
-    assert warnings_logged == [FIRST_DROP + named]
+    assert warnings_logged == [f"{FIRST_DROP}{named} (config: none)"]
 
 
 @pytest.mark.parametrize(
@@ -351,7 +352,10 @@ def test_only_the_first_drop_is_warned_naming_the_error_class_and_close_logs_the
     log.close()
 
     assert log.dropped == dropped
-    assert warnings_logged == [FIRST_DROP + named, f"operational reporting dropped records: {dropped}"]
+    assert warnings_logged == [
+        f"{FIRST_DROP}{named} (config: none)",
+        f"operational reporting dropped records: {dropped} (config: none)",
+    ]
 
 
 def test_record_logs_keep_one_log_per_destination(tmp_path):
@@ -370,10 +374,10 @@ def test_record_logs_close_every_log(tmp_path, warnings_logged):
     logs.close()
 
     assert warnings_logged == [
-        FIRST_DROP + "FileNotFoundError (No such file or directory)",
-        FIRST_DROP + "FileNotFoundError (No such file or directory)",
-        "operational reporting dropped records: 1",
-        "operational reporting dropped records: 1",
+        FIRST_DROP + "FileNotFoundError (No such file or directory) (config: none)",
+        FIRST_DROP + "FileNotFoundError (No such file or directory) (config: none)",
+        "operational reporting dropped records: 1 (config: none)",
+        "operational reporting dropped records: 1 (config: none)",
     ]
 
 
@@ -472,7 +476,7 @@ def test_an_invalid_setting_stops_the_cli_with_exit_2_unquoted_after_closing_the
     assert raised.value.code == 2
     assert f"error: {problem}\n" in error
     assert TOKEN not in error
-    assert cli_env.warnings[-1] == "operational reporting dropped records: 1"
+    assert cli_env.warnings[-1] == "operational reporting dropped records: 1 (config: a)"
     assert not cli_env.mention(TOKEN)
 
 
@@ -611,8 +615,31 @@ def test_a_record_that_fails_to_build_is_warned_once_by_its_class_and_counted_wh
 
     assert cli.main(["--connector", "reporting", "installation_id", "site-a"]) == 0
 
-    assert cli_env.warnings == [FIRST_DROP + "RuntimeError", "operational reporting dropped records: 1"]
+    assert cli_env.warnings == [
+        FIRST_DROP + "RuntimeError (config: none)",
+        "operational reporting dropped records: 1 (config: none)",
+    ]
     assert not cli_env.mention("reporting bug")
+
+
+def test_the_drop_warnings_of_each_log_name_the_configs_of_its_passes_so_far_once_each_in_order(cli_env, tmp_path):
+    shared, missing = tmp_path / "shared", tmp_path / "missing"
+    shared.mkdir()
+    for name, log_dir in [("a", shared), ("b", missing), ("c", shared), (TOKEN, missing)]:
+        (tmp_path / f"{name}.toml").write_text(_reporting_section(log_dir / "records.jsonl"))
+    # each pass removes the shared log's directory after its record, so only the first record to that log is written
+    cli.AttributionOrchestrator.return_value.analyze.side_effect = lambda **_: shutil.rmtree(shared, ignore_errors=True)
+
+    assert cli.main([f"--config={name}.toml" for name in ["a", "b", "c", TOKEN, "a"]]) == 0
+
+    assert cli_env.warnings == [
+        FIRST_DROP + "FileNotFoundError (No such file or directory) (config: b)",
+        FIRST_DROP + "FileNotFoundError (No such file or directory) (config: a, c)",
+        NO_CONFIG_WARNING,
+        "operational reporting dropped records: 2 (config: a, c)",
+        "operational reporting dropped records: 2 (config: b, none)",
+    ]
+    assert not cli_env.mention(TOKEN)
 
 
 def _attribute(mocker, config, toml: str) -> tuple:

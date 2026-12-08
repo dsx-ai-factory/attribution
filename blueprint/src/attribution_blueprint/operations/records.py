@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Collection
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import NamedTuple, NotRequired, TypedDict, cast
+from typing import NamedTuple, NotRequired, TypedDict, TypeGuard, cast
 
 from attribution_blueprint.exceptions import BlueprintComponentError
 from attribution_blueprint.operations.credentials import contains_credential
@@ -200,7 +200,7 @@ def new_record(
     return cast(OperationalRecord, record)
 
 
-def is_label(value: object) -> bool:
+def is_label(value: object) -> TypeGuard[str]:
     """Return True if records accept ``value`` as a label: the label format, and no credential-like text."""
     return isinstance(value, str) and _LABEL.fullmatch(value) is not None and not contains_credential(value)
 
