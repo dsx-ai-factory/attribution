@@ -113,8 +113,9 @@ def _run_cli(config: Path, *, stdout: int, stderr: int = subprocess.PIPE) -> sub
     """Run the CLI in a new process whose stdout is block-buffered, as Python buffers a pipe or a file."""
     outside = ("ATTRIBUTION_", "NVAB_", "LOGURU_", "PYTHONUNBUFFERED")
     env = {key: value for key, value in os.environ.items() if not key.startswith(outside)}
+    env["PYTHONIOENCODING"] = "utf-8"  # the child writes in the encoding that this test decodes
     command = [sys.executable, "-m", "attribution_blueprint.cli", "--config", str(config)]
-    return subprocess.run(command, stdout=stdout, stderr=stderr, env=env, text=True, timeout=60, check=False)
+    return subprocess.run(command, stdout=stdout, stderr=stderr, env=env, encoding="utf-8", timeout=60, check=False)
 
 
 def _closed_pipe() -> int:
