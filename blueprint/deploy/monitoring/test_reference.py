@@ -104,10 +104,10 @@ def test_docker_tests_clear_inherited_profiles_and_use_ephemeral_localhost_ports
 @pytest.mark.parametrize(
     ("service", "command"),
     [
-        (False, ("up", "-d", "collector", "prometheus", "grafana")),
+        (False, ("up", "-d", "collector", "prometheus", "loki", "grafana")),
         (
             True,
-            ("up", "-d", "--build", "collector", "prometheus", "grafana", "attribution-service"),
+            ("up", "-d", "--build", "collector", "prometheus", "loki", "grafana", "attribution-service"),
         ),
     ],
 )
@@ -275,31 +275,55 @@ def test_http_protocol_failures_become_safe_retryable_smoke_failures(error):
     assert "private-backend-detail" not in str(failure.value)
 
 
-def test_cli_retries_safe_transport_failure_and_then_succeeds():
+def test_cli_retries_safe_transport_failure_and_then_succeeds(capsys):
     with (
         patch("sys.argv", ["smoke.py", "--target", TARGET]),
         patch.object(smoke, "check", side_effect=[smoke.SmokeFailure("datasource unavailable"), None]) as check,
+        patch.object(smoke, "query", return_value=point("0")),
         patch.object(smoke.time, "sleep"),
     ):
         smoke.main()
     assert check.call_count == 2
+    assert "Service readiness: not ready." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("rows", "state"),
+    [
+        (point("1"), "ready"),
+        (point("0"), "not ready"),
+        ([], "unknown"),
+        (smoke.SmokeFailure("datasource unavailable"), "unknown (datasource unavailable)"),
+        (ValueError("private-backend-detail"), "unknown (malformed or unavailable monitoring data)"),
+    ],
+    ids=["ready", "not-ready", "no-readiness-gauge", "safe-query-failure", "unsafe-query-failure"],
+)
+def test_readiness_is_reported_and_a_missing_gauge_is_unknown(rows, state):
+    with patch.object(smoke, "query", side_effect=[rows]) as query:
+        assert smoke.readiness("http://localhost", target=TARGET) == state
+    assert query.call_args.args[1] == smoke.service_query(smoke.READY_QUERY, TARGET)
 
 
 def test_configurations_are_connected_and_keep_exposure_local():
     compose = yaml.safe_load((ROOT / "compose.yaml").read_text())
     services = compose["services"]
     assert services["attribution-service"]["profiles"] == ["demo"]
-    assert set(services) == {"attribution-service", "collector", "prometheus", "grafana"}
+    assert set(services) == {"attribution-service", "collector", "prometheus", "loki", "grafana"}
     assert ":?" in services["collector"]["environment"]["MONITORING_SERVICE_TARGET"]
     assert "depends_on" not in services["collector"]
     # Only the OTLP receiver is published; the exporter port 8889 stays private to Prometheus.
-    assert services["collector"]["ports"] == ["127.0.0.1:${MONITORING_OTLP_PORT:-14318}:4318"]
+    assert services["collector"]["ports"] == [
+        "127.0.0.1:${MONITORING_OTLP_PORT:-14318}:4318",
+        "127.0.0.1:${MONITORING_OTLP_GRPC_PORT:-14317}:4317",
+    ]
     for name in ("attribution-service", "collector", "prometheus", "grafana"):
         assert all(port.startswith("127.0.0.1:") for port in services[name]["ports"])
+    assert "ports" not in services["loki"]
     assert "prometheus-data:/prometheus" in services["prometheus"]["volumes"]
     assert "grafana-data:/var/lib/grafana" in services["grafana"]["volumes"]
+    assert "loki-data:/loki" in services["loki"]["volumes"]
     assert services["grafana"]["environment"]["GF_AUTH_ANONYMOUS_ORG_ROLE"] == "Viewer"
-    for name in ("collector", "prometheus", "grafana"):
+    for name in ("collector", "prometheus", "loki", "grafana"):
         assert ":" in services[name]["image"] and not services[name]["image"].endswith(":latest")
     collector = yaml.safe_load((ROOT / "collector.yaml").read_text())
     scrape = collector["receivers"]["prometheus"]["config"]["scrape_configs"][0]
@@ -320,13 +344,36 @@ def test_configurations_are_connected_and_keep_exposure_local():
 
 def test_blueprint_pushes_are_converted_to_bounded_cumulative_totals_in_their_own_pipeline():
     collector = yaml.safe_load((ROOT / "collector.yaml").read_text())
-    assert collector["receivers"]["otlp"] == {"protocols": {"http": {"endpoint": "0.0.0.0:4318"}}}
+    assert collector["receivers"]["otlp"]["protocols"]["http"] == {"endpoint": "0.0.0.0:4318"}
     assert collector["service"]["pipelines"]["metrics/blueprint"] == {
         "receivers": ["otlp"],
         "processors": ["memory_limiter", "delta_to_cumulative", "batch"],
         "exporters": ["prometheus"],
     }
     assert collector["processors"]["delta_to_cumulative"] == {"max_stale": "25h", "max_streams": 10_000}
+
+
+def test_service_logs_go_to_loki_in_their_own_pipeline_with_bounded_retention_and_no_usage_reports():
+    compose = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]
+    assert compose["attribution-service"]["environment"]["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://collector:4317"
+    collector = yaml.safe_load((ROOT / "collector.yaml").read_text())
+    assert collector["receivers"]["otlp"]["protocols"]["grpc"] == {"endpoint": "0.0.0.0:4317"}
+    assert collector["exporters"]["otlp_http/loki"] == {"endpoint": "http://loki:3100/otlp"}
+    assert collector["service"]["pipelines"]["logs"] == {
+        "receivers": ["otlp"],
+        "processors": ["memory_limiter", "batch"],
+        "exporters": ["otlp_http/loki"],
+    }
+    loki = yaml.safe_load((ROOT / "loki.yaml").read_text())
+    assert loki["auth_enabled"] is False
+    assert loki["limits_config"]["retention_period"] == "24h"
+    assert loki["compactor"]["retention_enabled"] is True
+    assert loki["analytics"]["reporting_enabled"] is False
+    datasources = yaml.safe_load((ROOT / "grafana/datasources.yaml").read_text())["datasources"]
+    assert [(source["uid"], source["url"], source["isDefault"]) for source in datasources] == [
+        (smoke.DATASOURCE, "http://prometheus:9090", True),
+        ("attribution-loki", "http://loki:3100", False),
+    ]
 
 
 def test_existing_scraper_example_needs_no_collector_or_reference_stack():

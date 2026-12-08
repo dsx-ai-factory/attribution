@@ -196,6 +196,20 @@ def _run_scrub(stream, job_info, bad_nodes, recorder=None):
     run_scrub_phase_refiners(stream, job_info, my_bad_nodes=bad_nodes, recorder=recorder)
 
 
+def _add_bad_pair(stream, obs_ctx, line_num=1):
+    """Add one bad-pair event for a log line."""
+    payload = {"local_node": "node01", "remote_node": "node02"}
+    stream.add_event("Application.bad_pair.partial", payload, _make_source(obs_ctx, line_num=line_num))
+    stream.flush()
+
+
+def _active_bad_pairs(stream):
+    """Count the active bad-pair events."""
+    type_id = stream.mgr.types.get_id("Application.bad_pair.partial")
+    rows = stream.query_raw("SELECT COUNT(*) FROM events WHERE event_type=? AND status=1", [type_id])
+    return rows[0][0]
+
+
 class TestXid140Cascade:
     _XID140 = "XID-140-UNRECOVERABLE_ECC_ERROR_ESCAPE"
     _FATAL = "NV_PGSP_FALCON_IRQSTAT_FATAL_ERROR"
@@ -973,6 +987,19 @@ class TestIBSymptomCleanup:
 
         assert "IB Error-12 (IBV_WC_RETRY_EXC_ERR)" in symptoms
         assert "IB Error-5 (IBV_WC_WR_FLUSH_ERR)" not in symptoms
+
+    def test_link_down_deactivates_every_bad_pair(self, stream, obs_ctx, job_info):
+        """A fabric outage deactivates pairs even when their symptom survives."""
+        qp = "Call to ibv_modify_qp failed: eno 22 invalid argument"
+        node_symptoms = ["IB Error-12 (IBV_WC_RETRY_EXC_ERR)", "link down(east-west)", qp]
+        symptoms = _make_symptoms(obs_ctx, *node_symptoms)
+        bad_nodes = _make_bad_nodes(obs_ctx, {"node01": node_symptoms})
+        _add_bad_pair(stream, obs_ctx)
+
+        _run_ib_cleanup(stream, job_info, symptoms, bad_nodes)
+
+        assert qp in symptoms
+        assert _active_bad_pairs(stream) == 0
 
     @pytest.mark.parametrize("nccl_symptom", ["ncclTimeout"])
     def test_link_down_discards_generic_nccl_symptoms(self, stream, obs_ctx, job_info, nccl_symptom):
@@ -4902,6 +4929,16 @@ class TestFilterFatalXidNoise:
         assert "XID-79-FATAL" in symptoms
         assert "XID-94-CONTAINED_ERROR" not in symptoms
         assert "Python Exception" not in symptoms
+
+    def test_xid79_deactivates_pair_of_discarded_symptom(self, stream, obs_ctx, job_info):
+        """The final pair check runs after FilterFatalXidNoise discards a symptom."""
+        symptoms = _make_symptoms(obs_ctx, "XID-79-FATAL")
+        symptoms.add(SourceSet("IB Error-12 (IBV_WC_RETRY_EXC_ERR)").add(_make_source(obs_ctx, line_num=2)))
+        _add_bad_pair(stream, obs_ctx, line_num=2)
+
+        _run_post_outcome(stream, job_info, symptoms)
+
+        assert _active_bad_pairs(stream) == 0
 
     def test_no_xid79_keeps_all(self, stream, obs_ctx, job_info):
         symptoms = _make_symptoms(obs_ctx, "XID-94-CONTAINED_ERROR", "Python Exception")
