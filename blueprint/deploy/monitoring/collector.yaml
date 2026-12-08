@@ -10,10 +10,13 @@ receivers:
           scrape_timeout: 3s
           static_configs:
             - targets: ["${env:MONITORING_SERVICE_TARGET}"]
-  # Blueprint pushes here when ATTRIBUTION_METRICS_OTLP_ENDPOINT is set. Compose
-  # publishes this port on the host's loopback address only.
+  # Blueprint pushes metrics over HTTP when ATTRIBUTION_METRICS_OTLP_ENDPOINT is
+  # set; the Service sends logs over gRPC when OTEL_EXPORTER_OTLP_ENDPOINT is set.
+  # Compose publishes both ports on the host's loopback address only.
   otlp:
     protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
       http:
         endpoint: 0.0.0.0:4318
 
@@ -43,6 +46,9 @@ exporters:
     send_timestamps: true
     # Do not leave an old successful scrape indefinitely visible during an outage.
     metric_expiration: 30s
+  # Loki's native OTLP endpoint; Loki indexes service.name as service_name.
+  otlp_http/loki:
+    endpoint: http://loki:3100/otlp
 
 service:
   pipelines:
@@ -54,3 +60,7 @@ service:
       receivers: [otlp]
       processors: [memory_limiter, delta_to_cumulative, batch]
       exporters: [prometheus]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp_http/loki]

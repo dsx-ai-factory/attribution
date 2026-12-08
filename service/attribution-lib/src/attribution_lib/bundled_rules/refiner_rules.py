@@ -9,6 +9,7 @@
 import re
 from bisect import bisect_left
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Optional
@@ -173,6 +174,9 @@ _REFINER_ORDER = [
     "_reserved_final_2",
     # DAG cascade pruning operates on the refined set, not the original
     "DagCascadePruning",
+    # Reads the refined symptoms and changes drops bad pairs. It must run before
+    # get_clean_bad_nodes removes IB symptoms from the per-node sets.
+    "DropOrphanBadPairs",
     # Job-lifecycle fallbacks run dead last: for a job with no nodes or a RUNNING job
     # they supersede everything, so nothing may run after them. No-op for normal jobs.
     "JobStateFallback",
@@ -201,6 +205,8 @@ _POST_OUTCOME_ORDER = [
     "OutcomeReclassification",
     # Runs after OutcomeReclassification so it sees the final (reclassified) outcome.
     "SingleNodeInfraBackfill",
+    # Runs last: it repeats the job-level bad-pair check after every discard.
+    "DropOrphanBadPairsFinal",
 ]
 
 _POST_OUTCOME_BASE = FilterPriority.POST_OUTCOME
@@ -558,19 +564,6 @@ def _has_syslog_oom(errors: SymptomSet) -> bool:
         for oom in _SYSLOG_OOM_SYMPTOMS
         if oom in errors
         for source in errors[oom]
-    )
-
-
-def _deactivate_bad_pairs(event_stream: EventStream, rule_name: str) -> None:
-    """Deactivate all bad pair events."""
-    type_ids = event_stream.mgr.types.get_ids(BAD_PAIR_EVENT_TYPES)
-    if not type_ids:
-        return
-    rule_id = event_stream.mgr.rules.get_id(rule_name)
-    type_ph = sql_placeholders(len(type_ids))
-    event_stream.execute(
-        f"UPDATE events SET status=0, source_rule=? WHERE context_id=? AND event_type IN ({type_ph}) AND status=1",
-        [rule_id, event_stream.ctx_id] + type_ids,
     )
 
 
@@ -1194,6 +1187,88 @@ def job_state_fallback(context: RefinerContext):
             symptoms.discard_all()
         if not symptoms:
             symptoms.add(job_info.source_value("running without error", None, "no symptoms; status says running"))
+
+
+def _bad_source_lines(groups: Iterable[SymptomSet]) -> set[tuple[int, int | None]]:
+    """Return the log lines that back a bad symptom in any of the groups.
+
+    Args:
+        groups: Symptom sets to read.
+
+    Returns:
+        The (observation context id, line number) of each bad source.
+    """
+    return {
+        (source.source_context.id, source.line_num)
+        for group in groups
+        for source_set in group.values()
+        for source in source_set
+    }
+
+
+def _deactivate_bad_pairs(es: EventStream, rule_name: str, kept_lines: set[tuple[int, int | None]]) -> None:
+    """Deactivate each active bad pair whose log line is not in kept_lines.
+
+    Args:
+        es: The event stream that holds the bad-pair events.
+        rule_name: The rule to record as the cause of the change.
+        kept_lines: The (observation context id, line number) of each line to keep.
+    """
+    type_ids = es.mgr.types.get_ids(BAD_PAIR_EVENT_TYPES)
+    rows = es.query_raw(
+        f"SELECT id, obs_context_id, line_num FROM events "
+        f"WHERE context_id=? AND event_type IN ({sql_placeholders(len(type_ids))}) AND status=1",
+        [es.ctx_id] + type_ids,
+    )
+    orphan_ids = [event_id for event_id, obs_id, line_num in rows if (obs_id, line_num) not in kept_lines]
+    if len(orphan_ids) == 0:
+        return
+    es.execute(
+        f"UPDATE events SET status=0, source_rule=? WHERE context_id=? AND id IN ({sql_placeholders(len(orphan_ids))})",
+        [es.mgr.rules.get_id(rule_name), es.ctx_id] + orphan_ids,
+    )
+
+
+@refiner_def(
+    name="DropOrphanBadPairs",
+    author="NVIDIA Attribution team",
+    priority=_priority("DropOrphanBadPairs"),
+)
+def drop_orphan_bad_pairs(context: RefinerContext):
+    """Removes each bad pair whose log line no longer backs a kept bad symptom.
+
+    The log line that emits a bad pair also emits its symptom, for example
+    IB Error-12. Other refiners can discard that symptom and leave the pair
+    active. This refiner removes such pairs, so Collect.BadPairs reports
+    only pairs that have a bad node. A refiner can discard a symptom from
+    one of these sets and not from the other.
+    """
+    symptoms = context.symptoms
+    my_bad_nodes = context.my_bad_nodes
+    es = context.event_stream
+    if symptoms is None or my_bad_nodes is None or es is None:
+        return
+    node_lines = _bad_source_lines(group for node, group in my_bad_nodes.symptom_groups() if node is not None)
+    _deactivate_bad_pairs(es, "DropOrphanBadPairs", _bad_source_lines([symptoms]) & node_lines)
+
+
+@refiner_def(
+    name="DropOrphanBadPairsFinal",
+    author="NVIDIA Attribution team",
+    priority=_priority("DropOrphanBadPairsFinal"),
+)
+def drop_orphan_bad_pairs_final(context: RefinerContext):
+    """Repeat the job-level check after the post-outcome refiners.
+
+    JobStateFallback and post-outcome refiners such as FilterFatalXidNoise
+    can discard a symptom after DropOrphanBadPairs runs. The node sets no longer hold IB symptoms
+    at this point, so this check reads only the job-level symptoms.
+    """
+    symptoms = context.symptoms
+    es = context.event_stream
+    if symptoms is None or es is None:
+        return
+    _deactivate_bad_pairs(es, "DropOrphanBadPairsFinal", _bad_source_lines([symptoms]))
 
 
 @refiner_def(
@@ -2108,7 +2183,9 @@ def ib_symptom_cleanup(context: RefinerContext):
                     errors.add(errors["link down(east-west)"])
                     _discard_ib_cascade(symptoms)
                     _discard_ib_cascade(errors)
-                    _deactivate_bad_pairs(es, "IBSymptomCleanup")
+                    # A fabric outage explains every pair, including pairs whose
+                    # symptom survives the cascade cleanup.
+                    _deactivate_bad_pairs(es, "IBSymptomCleanup", set())
                     break
     elif "link down(east-west)" in symptoms:
         _handle_link_down_time_proximity(symptoms, my_bad_nodes, es)

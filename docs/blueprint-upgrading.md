@@ -325,6 +325,22 @@ key to keep the 16 MiB default, or set a positive cap.
 negative, or a size string that rounds down to 0 bytes, and `TypeError` when
 it is a boolean. `None` still disables the cap.
 
+## SQLite output failed writes
+
+The SQLite output now rolls back a write that fails, then raises the error as
+before. Before this change, a failed write could stay open in the output's
+database transaction, and the next write to the same output then committed it
+together with its own rows. A reader of the database could then find changes
+from a write that had failed: the failed write's `execution_context` row,
+inserted or updated, and also its `attribution_run` row when a failed commit
+left the transaction open. Now the next write stores only its own rows. While a
+failed write stayed open, it also held the database write lock until the
+output's next successful write or close, so another writer to the same file,
+such as another Blueprint process, could fail with `database is locked`. Now
+the write releases the lock when it fails. The orchestrator still logs the failed write
+and goes on to the next output, in the same order, and does not retry the
+write.
+
 ## kubectl pod log read failures and capped output
 
 This change affects callers upgrading from versions where
