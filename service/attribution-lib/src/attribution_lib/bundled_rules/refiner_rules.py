@@ -1869,7 +1869,7 @@ def simple_symptom_cascades(context: RefinerContext):
 
     # Rename pushrecv to UserBuffer timeout
     if "pushrecv" in symptoms:
-        symptoms.add(SourceSet.new_one("UserBuffer timeout", symptoms["pushrecv"].one_source()))
+        symptoms.add(SourceSet.new_one(RegisteredSymptoms.USER_BUFFER_TIMEOUT.value, symptoms["pushrecv"].one_source()))
         symptoms.discard("pushrecv")
 
     # S3 root cause supersedes DataLoader
@@ -2377,7 +2377,7 @@ def nvrx_failure_user_cause_cascade(context: RefinerContext):
 
 _CUDA_OOM_SYMPTOM = "cudaError out of memory"
 _CUDA_OOM_CASCADE_PREFIXES = ("XID-45-", "cudaErrorLaunchFailure", "NV_ERR_INVALID_STATE")
-_USERBUFFER_TIMEOUT = "UserBuffer timeout"
+_USERBUFFER_TIMEOUT = RegisteredSymptoms.USER_BUFFER_TIMEOUT.value
 _PUSHRECV = "pushrecv"
 # Peers tear down seconds after the OOM (4 to 38 s in the jobs checked). 150 s, as in
 # _EXTERNAL_TERMINATION_WINDOW, covers a slower teardown and log delivery, while a

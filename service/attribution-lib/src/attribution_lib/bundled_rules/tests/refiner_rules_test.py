@@ -5477,7 +5477,6 @@ class TestCudaOomTeardownCascade:
 
         assert set(symptoms.symptoms()) <= {self._OOM, "job failed"}
         assert calculate_outcome(symptoms).value().outcome == "Fail User"
-        assert self._ECC not in symptoms
 
     def test_without_an_oom_nothing_is_discarded(self, stream, obs_ctx, job_info):
         bad_nodes = _make_bad_nodes(obs_ctx, {"node01": list(self._CASCADE)})
