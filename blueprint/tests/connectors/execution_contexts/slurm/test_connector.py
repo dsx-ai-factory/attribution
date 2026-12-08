@@ -130,10 +130,29 @@ def test_a_sacct_row_split_by_newlines_in_its_fields_is_read_whole(tmp_path, std
     assert adapter.discovery_incomplete is False
 
 
-def test_a_split_row_after_a_job_name_line_that_cannot_be_read_is_read_whole(mocker):
-    # 9300's JobName goes on after a newline with a `|`, which leaves a line of 2 fields. 9301 has a newline in StdOut.
+@pytest.mark.parametrize(
+    ("later_job_name_lines", "warning"),
+    [
+        pytest.param(
+            "metrics|stage",
+            "sacct: skipped 1 row(s) that could not be read: 1 with fewer than 14 fields",
+            id="a-line-of-2-fields",
+        ),
+        pytest.param(
+            f"metrics{'|' * 9}\nstage",
+            "sacct: skipped 2 row(s) that could not be read: 2 with fewer than 14 fields",
+            id="a-line-of-10-fields-then-a-line-with-no-pipe",
+        ),
+    ],
+)
+def test_each_job_name_line_that_cannot_be_read_is_skipped_as_a_row_and_the_split_row_after_it_is_read_whole(
+    mocker, log_messages, later_job_name_lines, warning
+):
+    # A later line of 9300's JobName holds a `|` and starts a row. That row has no more fields than the 10 before
+    # StdOut, so no line is added to it, and the line after it starts a row too. 9301 has a newline in StdOut.
     rows = (
-        "9300|9300|sluid-9300|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|/o|/e|alice|train\nmetrics|stage\n"
+        "9300|9300|sluid-9300|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|/o|/e|alice|train\n"
+        f"{later_job_name_lines}\n"
         "9301|9301|sluid-9301|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|/o\nut|/e|alice|eval\n"
     )
     _mock_sacct(mocker, rows)
@@ -141,8 +160,12 @@ def test_a_split_row_after_a_job_name_line_that_cannot_be_read_is_read_whole(moc
 
     contexts = adapter.discover_by_ids(["9300", "9301"])
 
-    assert [(c["job_id"], c["std_out"]) for c in contexts] == [("9300", "/o"), ("9301", "/o\nut")]
+    assert [(c["job_id"], c["std_out"], c["name"]) for c in contexts] == [
+        ("9300", "/o", "train"),
+        ("9301", "/o\nut", "eval"),
+    ]
     assert adapter.discovery_incomplete is True
+    assert log_messages == [warning]
 
 
 def test_sluid_present(mocker):
