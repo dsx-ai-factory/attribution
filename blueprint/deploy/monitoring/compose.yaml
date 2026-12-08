@@ -9,6 +9,9 @@ services:
       dockerfile: service/service-app/Dockerfile
     ports:
       - "127.0.0.1:${MONITORING_SERVICE_PORT:-18000}:8000"
+    environment:
+      # Send the Service's logs to the Collector; they still go to stdout too.
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://collector:4317
     healthcheck:
       test: [CMD, /app/.venv/bin/python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/v2/healthz', timeout=3)"]
       interval: 5s
@@ -26,8 +29,10 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      # OTLP/HTTP for Blueprint metrics. Port 8889 stays private to Prometheus.
+      # OTLP/HTTP for Blueprint metrics and OTLP/gRPC for Service logs.
+      # Port 8889 stays private to Prometheus.
       - "127.0.0.1:${MONITORING_OTLP_PORT:-14318}:4318"
+      - "127.0.0.1:${MONITORING_OTLP_GRPC_PORT:-14317}:4317"
     mem_limit: 256m
 
   prometheus:
@@ -42,6 +47,15 @@ services:
       - prometheus-data:/prometheus
     ports:
       - "127.0.0.1:${MONITORING_PROMETHEUS_PORT:-19090}:9090"
+    mem_limit: 512m
+
+  loki:
+    image: grafana/loki:3.7.10
+    command: [-config.file=/etc/loki/config.yaml]
+    volumes:
+      - ./loki.yaml:/etc/loki/config.yaml:ro
+      - loki-data:/loki
+    # No published port: Grafana queries Loki on the Compose network.
     mem_limit: 512m
 
   grafana:
@@ -72,3 +86,4 @@ services:
 volumes:
   prometheus-data:
   grafana-data:
+  loki-data:
