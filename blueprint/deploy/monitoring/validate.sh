@@ -12,6 +12,7 @@ compose=(docker compose -f "${monitoring_dir}/compose.yaml")
 # Read the image pins from Compose; do not maintain another version list.
 collector_image="$("${compose[@]}" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["collector"]["image"])')"
 prometheus_image="$("${compose[@]}" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["prometheus"]["image"])')"
+loki_image="$("${compose[@]}" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["loki"]["image"])')"
 docker run --rm --network none -e MONITORING_SERVICE_TARGET \
     -v "${monitoring_dir}/collector.yaml:/config.yaml:ro" \
     "${collector_image}" validate --config=/config.yaml
@@ -21,3 +22,6 @@ docker run --rm --network none --entrypoint promtool \
 docker run --rm --network none --entrypoint promtool \
     -v "${monitoring_dir}/scrape-service.yaml:/prometheus.yaml:ro" \
     "${prometheus_image}" check config /prometheus.yaml
+docker run --rm --network none \
+    -v "${monitoring_dir}/loki.yaml:/loki.yaml:ro" \
+    "${loki_image}" -config.file=/loki.yaml -verify-config
