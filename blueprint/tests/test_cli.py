@@ -2096,9 +2096,9 @@ def test_incomplete_discovery_returns_failure_even_after_output_succeeds(
     ids=["no-matching-jobs-exits-0", "failed-query-exits-1"],
 )
 def test_only_a_failed_sacct_query_fails_the_slurm_run(
-    tmp_path, capsys, monkeypatch, clean_env, sacct_script, exit_code, reports_incomplete
+    tmp_path, mocker, clean_env, captured_logs, sacct_script, exit_code, reports_incomplete
 ):
-    monkeypatch.delenv("ATTRIBUTION_LOG_LEVEL", raising=False)  # the default level, INFO, shows the error
+    mocker.patch.object(cli, "_configure_logging")  # it removes every sink, the captured_logs one included
     sacct = tmp_path / "sacct"
     sacct.write_text("#!/bin/sh\n" + sacct_script)
     sacct.chmod(0o755)
@@ -2107,10 +2107,13 @@ def test_only_a_failed_sacct_query_fails_the_slurm_run(
         f'[eca]\ncomponent = "slurm"\n[eca.slurm]\nsacct_path = "{sacct}"\ncluster_tz = "UTC"\nids = "4242"\n'
     )
 
-    assert cli.main(["--config", str(cfg)]) == exit_code
-    err = capsys.readouterr().err
-    assert ("execution-context discovery did not complete cleanly" in err) is reports_incomplete
-    assert ("Attribution complete: 0 execution contexts discovered." in err) is not reports_incomplete
+    with captured_logs("INFO") as logged:  # INFO is the CLI's default level
+        assert cli.main(["--config", str(cfg)]) == exit_code
+    assert any("execution-context discovery did not complete cleanly" in line for line in logged) is reports_incomplete
+    assert (
+        any("Attribution complete: 0 execution contexts discovered." in line for line in logged)
+        is not reports_incomplete
+    )
 
 
 def test_run_summary_warns_for_incomplete_scheduler_history(mocker):
