@@ -21,6 +21,7 @@ DATASOURCE = "attribution-prometheus"
 VERSION_QUERY = 'nvidia_attribution_service_version_info{job="attribution-service"}'
 SOURCE_QUERY = 'up{job="attribution-service"}'
 COLLECTOR_QUERY = 'up{job="attribution-collector"}'
+READY_QUERY = 'nvidia_attribution_service_ready{job="attribution-service"}'
 MAX_SAMPLE_AGE_SECONDS = 30
 
 
@@ -148,6 +149,18 @@ def check(grafana_url: str, *, target: str, since: float | None = None) -> None:
             raise SmokeFailure(f"{label}: {error}") from error
 
 
+def readiness(grafana_url: str, *, target: str) -> str:
+    """Report Service readiness without judging it; a Service without the gauge is unknown, not failed."""
+    try:
+        rows = query(grafana_url, service_query(READY_QUERY, target))
+    except ValueError as error:
+        reason = str(error) if isinstance(error, SmokeFailure) else "malformed or unavailable monitoring data"
+        return f"unknown ({reason})"
+    if len(rows) != 1:
+        return "unknown"
+    return "ready" if rows[0].value == 1 else "not ready"
+
+
 def main() -> None:
     """Wait for the monitoring path to become queryable, then report success or failure."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -172,7 +185,11 @@ def main() -> None:
                 parser.exit(1, f"Monitoring smoke test failed: {reason}. Refer to README.md.\n")
             time.sleep(1)
         else:
-            print("PASS: both scrape hops and a fresh Service version are queryable through Grafana.")
+            state = readiness(args.grafana_url, target=target)
+            print(
+                "PASS: both scrape hops and a fresh Service version are queryable through Grafana. "
+                f"Service readiness: {state}."
+            )
             return
 
 

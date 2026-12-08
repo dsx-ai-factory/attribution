@@ -947,7 +947,7 @@ Fields:
 
 The bundled Loki templates are examples. If your labels are not `service_name`, `app`, or `host_name`, set `query`, `queries`, `query_kwargs`, and `node_label` for your environment.
 
-Custom templates may use `{job_id}` (the provider `run_id`, falling back to the execution context `id`) and any `{key}` supplied in `query_kwargs`. Literal `{` and `}` in LogQL label selectors must be doubled (`{{`, `}}`).
+Custom templates may use `{job_id}` (the provider `run_id`, falling back to the execution context `id`) and any `{key}` supplied in `query_kwargs`. Literal `{` and `}` in LogQL label selectors must be doubled (`{{`, `}}`). A template with any other named placeholder, such as a `{key}` missing from `query_kwargs`, is skipped with a warning, and the collector report is `partial` while another query returns; when every template is skipped, no query runs and the report is `error`.
 
 LogQL queries are paginated backward in time, up to 20 responses of 5000
 entries each; entries at a page boundary are deduplicated. The collector report
@@ -1009,15 +1009,18 @@ The bundled templates target `service_name`, `app`, `slurm_job_id`, and `host_na
 Templates may use `{job_id}` (the provider `run_id`, falling back to the execution context `id`) and any `{key}` supplied
 in `query_kwargs`. LogsQL queries are paginated backward in time when a response
 reaches `limit`; rows at a page boundary are deduplicated. The collector report is
-`partial` with a reason when a template argument is missing, invalid response
-records or rows with invalid `_time` or non-string `_msg` are skipped, the page budget is
-exhausted, a later request fails after rows have been fetched, or a saturated
-response cannot advance past one timestamp, has no parseable `_time`, or reaches
-the window start. Available entries are retained. Other configured queries still
-run after HTTP errors or timeouts. If all attempted queries fail without a
-response, the first request error propagates. A successful empty query combined
-with a failed query reports partial coverage with no observations. Refer to the
-[upgrade guide](../../docs/blueprint-upgrading.md#victorialogs-partial-collection-reporting) for caller changes.
+`partial` with a reason when a template argument is missing while another query
+returns a response, invalid response records or rows with invalid `_time` or
+non-string `_msg` are skipped, the page budget is exhausted, a later request
+fails after rows have been fetched, or a saturated response cannot advance past
+one timestamp or has no parseable `_time`. Available
+entries are retained. When every template is missing an argument, no query runs
+and the report is `error`. Other configured queries still run after HTTP errors
+or timeouts. If all attempted queries fail without a response, the first request
+error propagates. A successful empty query combined with a failed query reports
+partial coverage with no observations. Refer to the upgrade guide sections on
+[partial collection reporting](../../docs/blueprint-upgrading.md#victorialogs-partial-collection-reporting)
+and [query sets where no template renders](../../docs/blueprint-upgrading.md#loki-promql-and-victorialogs-query-sets-where-no-template-renders) for caller changes.
 
 The bundled templates do not use `{cluster}`. A custom template can scope its
 query to a cluster with `{cluster}` and a `cluster` entry in `query_kwargs`.
@@ -1106,7 +1109,7 @@ Fields:
 | `timestamps`          | No       | `true`          | Include timestamps in `kubectl logs` output.                                                     |
 | `previous`            | No       | `false`         | Read logs from a previous container instance.                                                    |
 | `since_context_start` | No       | `false`         | Add `--since-time` using the execution context start time.                                       |
-| `max_bytes_per_pod`   | No       | `16MB`          | Tail cap applied to each pod log. Accepts an integer byte count or a size string such as `16MB`. |
+| `max_bytes_per_pod`   | No       | `16MB`          | Tail cap applied to each pod log: a positive integer byte count or a size string such as `16MB`. |
 | `timeout_seconds`     | No       | `60`            | Timeout for each `kubectl logs` command.                                                         |
 
 
@@ -1131,7 +1134,8 @@ the log connector.
 
 Omitting `max_bytes_per_pod` keeps the default 16 MiB cap. It does not disable
 truncation. The current TOML configuration surface supports changing the cap,
-but not disabling it entirely.
+but not disabling it entirely. A value that is not a positive size, such as `0`,
+`-1` or `true`, is a configuration error.
 
 ## Metrics Collection
 
@@ -1187,6 +1191,9 @@ queried cluster value), `{nodes}` (an RE2-escaped alternation of the context's n
 names; use a backtick raw string, or double quotes only for hostnames without regex metacharacters),
 `{node_label}`, and `{cluster_label}` (the configured label names).
 Literal `{` and `}` in PromQL label selectors must be doubled (`{{`, `}}`).
+A template with a named placeholder not listed here is skipped with a warning, and the
+collector report is `partial` while another query returns; when every template
+is skipped, no query runs and the report is `error`.
 Existing custom queries with literal label names still work; use the label
 placeholders when a query should follow the configured mapping. For example:
 
@@ -1245,18 +1252,17 @@ reports an error for that context instead of querying another cluster.
 Connector metrics use the OpenTelemetry metrics API. They are off by default.
 The API does nothing unless you configure an OpenTelemetry SDK.
 
-| Metric | Unit | Meaning |
-| --- | --- | --- |
-| `attribution.connector.requests` | `{request}` | Requests started |
-| `attribution.connector.successes` | `{request}` | Requests that succeeded |
-| `attribution.connector.errors` | `{request}` | Requests that failed |
-| `attribution.connector.response.size` | `By` | Decoded response bytes received |
-| `attribution.connector.request.duration` | `s` | Time spent on each request |
+| Metric | Type | Unit | Labels | Meaning |
+| --- | --- | --- | --- | --- |
+| `attribution.connector.requests` | Counter | `{request}` | `connector`, `operation` | Requests started |
+| `attribution.connector.successes` | Counter | `{request}` | `connector`, `operation` | Requests that succeeded |
+| `attribution.connector.errors` | Counter | `{request}` | `connector`, `operation`, `error.type` | Requests that failed |
+| `attribution.connector.response.size` | Counter | `By` | `connector`, `operation` | Decoded response bytes received |
+| `attribution.connector.request.duration` | Histogram | `s` | `connector`, `operation`, and `error.type` for a failed request | Time spent on each request |
 
-Every metric has `connector` and `operation` labels. Errors and failed request
-durations also have an `error.type` label. Its value is the HTTP status code
-or the exception class name. An exception or an HTTP status of 400 or higher
-counts as an error. HTTP retries count once per client call.
+The `error.type` value is the HTTP status code or the exception class name. An
+exception or an HTTP status of 400 or higher counts as an error. HTTP retries
+count once per client call.
 
 | Connector | Operation |
 | --- | --- |
@@ -1300,21 +1306,18 @@ reasons is counted once under each of them.
 
 - `page_limit`: the query fetched its page budget of full pages (20 by default;
   VictoriaLogs reads it from `max_pages`). With the default `limit` of 5000, this
-  is 100,000 entries. Entries older than the last page are missing from the
-  observation. To avoid it, narrow the template query so that it matches fewer
-  entries. For VictoriaLogs, you can also raise `limit` if your backend accepts
-  larger responses, or raise `max_pages`.
+  is 100,000 entries. Entries older than the last page, and more entries at its
+  oldest timestamp, may be missing from the observation. To avoid it, narrow the
+  template query so that it matches fewer entries. For VictoriaLogs, you can
+  also raise `limit` if your backend accepts larger responses, or raise
+  `max_pages`.
 - `missing_timestamp`: a full VictoriaLogs page had no parseable `_time` field,
   or held only malformed records, so the connector cannot request the next page.
 - `timestamp_tie`: a full Loki or VictoriaLogs page held only entries with the
   newest timestamp the request could return. The connector cannot page within
-  one timestamp, so it skips past it, and entries with that timestamp that did
-  not fit on the page are missing. To avoid it, narrow the template query; for
-  VictoriaLogs you can also raise `limit` above the number of entries per
-  timestamp.
-- `window_start`: a full VictoriaLogs page reached the start of the time
-  window.
-  Entries at the start boundary may be missing.
+  one timestamp, so more entries with that timestamp may be missing. To avoid
+  it, narrow the template query; for VictoriaLogs you can also raise `limit`
+  above the number of entries per timestamp.
 - `request_error`: a Loki or VictoriaLogs request failed after earlier pages had
   succeeded. The query keeps the entries it has. If the first request fails, the
   query records nothing.
@@ -1346,8 +1349,17 @@ described in [Push to an OTLP Receiver](#push-to-an-otlp-receiver).
 The scraper sees these names. Request labels are `connector`, `operation`, and
 `error_type` for failures. A label name with a dot, such as `error.type`, uses
 an underscore. Histogram buckets also have the `le` label.
-The Prometheus exporter also adds `otel_scope_name`, `otel_scope_version`, and
-`otel_scope_schema_url` labels to every series.
+From OpenTelemetry SDK 1.43 on (Prometheus exporter 0.64b0), the exporter also
+adds `otel_scope_name="attribution_blueprint"` to every `attribution_*` series,
+and `otel_scope_version` and `otel_scope_schema_url` labels with empty values,
+which Prometheus treats as absent. The endpoint
+also serves series without them: `target_info`, and the `python_*` and, on
+Linux, `process_*` series that the Prometheus client library adds for the
+process. `target_info` is always 1, and its labels are the resource attributes.
+With the [push](#push-to-an-otlp-receiver) on, they are the attributes that the
+push sends. Without it, the OpenTelemetry SDK sets them. From OpenTelemetry SDK
+1.43 on, they include a `service_instance_id`, by default a random one for each
+process. `OTEL_RESOURCE_ATTRIBUTES` can set it as `service.instance.id`.
 
 | OpenTelemetry metric | Prometheus name |
 | --- | --- |
@@ -1360,6 +1372,10 @@ The Prometheus exporter also adds `otel_scope_name`, `otel_scope_version`, and
 | `attribution.connector.query.pages` | `attribution_connector_query_pages_bucket`, `attribution_connector_query_pages_sum`, `attribution_connector_query_pages_count` |
 | `attribution.connector.query.truncations` | `attribution_connector_query_truncations_total` |
 | `attribution.connector.query.series` | `attribution_connector_query_series_bucket`, `attribution_connector_query_series_sum`, `attribution_connector_query_series_count` |
+| `attribution.metrics.push.failures` | `attribution_metrics_push_failures_total` |
+
+The scraper sees `attribution_metrics_push_failures_total` only when the
+[push](#push-to-an-otlp-receiver) is also on.
 
 ### Push to an OTLP Receiver
 
@@ -1403,9 +1419,22 @@ neither the results, the outputs, nor the exit code. The OpenTelemetry SDK may
 write its own messages about failed pushes to stderr. Some values can be lost:
 
 - A command stopped by a signal such as `SIGTERM` or `SIGKILL` exits without
-  the final push, so values recorded since the last push are lost.
+  the final push or the warning below, so values recorded since the last push
+  are lost.
 - Blueprint keeps no queue. A push that still fails after the exporter's own
-  retries is dropped, and with deltas its increments are lost.
+  retries is dropped, and with deltas its increments are lost, except the
+  push failure count described below.
+
+Blueprint counts each push that fails in the counter
+`attribution.metrics.push.failures` (unit `{push}`), which exists only when the
+push is on. The next push that succeeds carries the count to the receiver,
+including the failures of every push dropped since the last success. While a
+receiver stays down, every interval sends a push, which carries the count. No
+later push can carry a failure of the last push. When the last
+push fails, or is still sending when the command exits, Blueprint logs a warning
+whose message starts with `the last metrics push`, and keeps the exit code. To
+confirm that pushes reach the receiver, use the delivery check earlier in this
+section.
 
 The exporter applies the standard `OTEL_EXPORTER_OTLP_HEADERS` (put credentials
 here, not in the URL), certificate, client key, client certificate, compression

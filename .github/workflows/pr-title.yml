@@ -6,7 +6,7 @@ name: PR Title
 # Squash merges use the PR title as the commit subject on main, so the title is
 # the only thing linted; individual branch commits are not.
 on:
-  pull_request:
+  pull_request_target:
     types:
       - opened
       - edited
