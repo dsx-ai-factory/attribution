@@ -147,6 +147,17 @@ the service-only image. The DuckDB event storage variables are described in
 | `OTEL_EXPORTER_OTLP_TOKEN` | unset | Optional bearer token sent with exported logs. |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | unset | Ignored with a warning. The service exports over gRPC only. |
 
+With `OTEL_EXPORTER_OTLP_ENDPOINT` set, the service exports log records in
+batches from an in-memory queue. The OpenTelemetry SDK sizes the queue from
+`OTEL_BLRP_MAX_QUEUE_SIZE`, 2048 records when unset. A value below the export
+batch size (`OTEL_BLRP_MAX_EXPORT_BATCH_SIZE`, 512 when unset) stops the
+service at startup with a `ValueError`. When the queue is full, each new record
+drops the oldest queued record, and the service exports no count of dropped
+records. At shutdown, the service waits at most 5 seconds for the export to
+finish. If it has not finished, for example because the collector does not
+answer or answers too slowly, the service logs a warning and exits, and the
+records not yet exported are lost.
+
 With `ATTRIBUTOR_ALLOW_DISK_SPILL` at `false`, an attributor that exceeds
 `ATTRIBUTOR_DUCKDB_MEMORY_LIMIT` fails with an event-storage overflow error
 scoped to that one request, not a generic 500. Enable disk spill only where the
