@@ -3,10 +3,13 @@
 
 """Opt-in local Docker tests; all containers belong to disposable, uniquely named projects."""
 
+import json
 import math
 import os
 import subprocess
+import sys
 import time
+import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Callable
@@ -17,8 +20,10 @@ import smoke
 
 pytestmark = pytest.mark.skipif(os.environ.get("MONITORING_PIPELINE_TEST") != "1", reason="opt-in Docker tests")
 ROOT = Path(__file__).parent
+REPOSITORY = ROOT.parents[2]
+EXAMPLE = "blueprint/examples/static/configs/workload-0001.toml"
 TARGET = "attribution-service:8000"
-MONITORS = ("collector", "prometheus", "grafana")
+MONITORS = ("collector", "prometheus", "loki", "grafana")
 HTTP_LABELS = 'job="attribution-service",handler="/metrics",method="GET"'
 
 
@@ -27,7 +32,7 @@ def compose_runner(project: str) -> Callable[..., str]:
     environment = {
         **os.environ,
         "COMPOSE_PROFILES": "",
-        **{f"MONITORING_{name}_PORT": "0" for name in ("SERVICE", "GRAFANA", "PROMETHEUS")},
+        **{f"MONITORING_{name}_PORT": "0" for name in ("SERVICE", "GRAFANA", "PROMETHEUS", "OTLP", "OTLP_GRPC")},
     }
 
     def run(*args: str, target: str = TARGET) -> str:
@@ -227,3 +232,130 @@ def test_http_error_recovery_conversion_and_same_address_upgrade(compose):
     finally:
         # `compose down` does not stop one-off `compose run` containers.
         subprocess.run(["docker", "stop", fixture], check=True, capture_output=True, timeout=30)
+
+
+def service_log_lines(grafana_url: str) -> list[str]:
+    """Return the Service's log lines in this project's Loki, read through the provisioned Grafana datasource."""
+    query = urllib.parse.urlencode({"query": '{service_name="attribution-service"}', "limit": 100, "since": "1h"})
+    url = f"{grafana_url}/api/datasources/proxy/uid/attribution-loki/loki/api/v1/query_range?{query}"
+    # Bypass host proxies, as smoke.query does; wait_for retries while Grafana or Loki is still starting.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url, timeout=10) as response:
+            streams = json.load(response)["data"]["result"]
+    except OSError as error:
+        raise smoke.SmokeFailure("Loki datasource unavailable") from error
+    return [line for stream in streams for _, line in stream["values"]]
+
+
+def test_service_logs_reach_loki_through_the_collector(compose):
+    """The demo Service sends its logs over OTLP/gRPC; each project's Loki holds only its own Service's lines."""
+    url = start(compose, service=True)
+
+    def startup_logged() -> None:
+        assert any(line.startswith("Current Version:") for line in service_log_lines(url))
+
+    wait_for(startup_logged)
+
+
+def run_blueprint(service: str, otlp: str, namespace: str, database: Path) -> float:
+    """Run the real, short-lived Blueprint CLI with its OTLP push on; return how long it took."""
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("OTEL_", "ATTRIBUTION_", "NVAB_")) and not key.lower().endswith("_proxy")
+    }
+    environment.update(
+        ATTRIBUTION_METRICS_OTLP_ENDPOINT=otlp,
+        OTEL_RESOURCE_ATTRIBUTES=f"service.namespace={namespace}",
+        NO_PROXY="127.0.0.1,localhost",
+    )
+    started = time.monotonic()
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "attribution_blueprint.cli",
+            "--config",
+            EXAMPLE,
+            "--connector",
+            "attribution",
+            "service_url",
+            service,
+            "--connector",
+            "output",
+            "db",
+            "sqlite",
+            "path",
+            str(database),
+        ],
+        cwd=REPOSITORY,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert "1/1 execution contexts succeeded" in result.stderr
+    return time.monotonic() - started
+
+
+def test_real_blueprint_totals_stay_per_installation_survive_an_outage_reset_on_restart_and_expire(compose, tmp_path):
+    """Each run exits before any scrape; the Collector adds its deltas to per-installation totals in memory."""
+    # Imported here: the monitoring tests are also collected where Blueprint is not installed.
+    from attribution_blueprint.telemetry import EXIT_PUSH_TIMEOUT_SECONDS
+
+    url = start(compose, service=True)
+    service = "http://" + compose("port", "attribution-service", "8000")
+    otlp = "http://" + compose("port", "collector", "4318")
+    site_a, site_b = (f"otlp-test-{name}-{uuid.uuid4().hex[:8]}" for name in ("a", "b"))
+    durations = [
+        run_blueprint(service, otlp, namespace, tmp_path / f"run-{index}.db")
+        for index, namespace in enumerate((site_a, site_a, site_b))
+    ]
+
+    def total(namespace: str, metric: str = "attribution_connector_requests_total") -> float:
+        # A series has no current value 30 s after its push, so read the latest sample in a window.
+        rows = smoke.query(url, f'sum(last_over_time({metric}{{job="{namespace}/attribution-blueprint"}}[5m]))')
+        assert len(rows) == 1
+        return rows[0].value
+
+    def accumulated() -> None:
+        assert total(site_b) > 0
+        assert total(site_a) == 2 * total(site_b)
+        assert total(site_a, "attribution_connector_request_duration_seconds_count") == 2 * total(site_b)
+
+    wait_for(accumulated)
+    one_run = total(site_b)
+    created = (
+        f'attribution_connector_requests_total{{job="{site_a}/attribution-blueprint",operation="create_attributor"}}'
+    )
+    latest = smoke.query(url, f"max_over_time(timestamp({created})[5m:1s])")
+    assert len(latest) == 1
+    at = latest[0].value
+    history = smoke.query(url, created, at=at)
+    assert [row.value for row in history] == [2]
+
+    # The push has no queue: a run during an outage keeps its result and exit code and loses its metrics.
+    compose("stop", "collector")
+    # The failed push adds at most its exit bound to the run, plus a margin for a slow host.
+    outage = run_blueprint(service, otlp, site_a, tmp_path / "outage.db")
+    assert outage < max(durations) + EXIT_PUSH_TIMEOUT_SECONDS + 5
+    since = time.time()
+    compose("start", "collector")
+    wait_for(lambda: smoke.check(url, target=TARGET, since=since))
+    otlp = "http://" + compose("port", "collector", "4318")
+    run_blueprint(service, otlp, site_a, tmp_path / "after-restart.db")
+    # The restarted Collector starts the totals again; Prometheus sees a counter reset.
+    wait_for(lambda: assert_total(total(site_a), one_run))
+    assert smoke.query(url, created, at=at) == history
+
+    # Once the Collector expires the series, it has no current value, but its stored samples remain.
+    wait_for(lambda: assert_total(len(smoke.query(url, created)), 0))
+    assert smoke.query(url, created, at=at) == history
+
+
+def assert_total(actual: float, expected: float) -> None:
+    """Fail with both values, so wait_for retries until the pushed totals converge."""
+    assert actual == expected, f"{actual} != {expected}"

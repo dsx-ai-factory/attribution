@@ -22,6 +22,8 @@ if TYPE_CHECKING:
     from opentelemetry.sdk.metrics import MeterProvider
     from opentelemetry.sdk.metrics.export import MetricReader
 
+    from attribution_blueprint.push_exporter import PushExporter
+
 _request_signature = inspect.signature(requests.Session.request)
 
 _meter = metrics.get_meter("attribution_blueprint")
@@ -92,7 +94,6 @@ class QueryTruncation(StrEnum):
     PAGE_LIMIT = "page_limit"
     MISSING_TIMESTAMP = "missing_timestamp"
     TIMESTAMP_TIE = "timestamp_tie"
-    WINDOW_START = "window_start"
     REQUEST_ERROR = "request_error"
 
 
@@ -205,23 +206,27 @@ def _scrape_address(environ: Mapping[str, str]) -> tuple[str, int] | None:
 class MetricsPush:
     """The OTLP metrics push of this process, which bounds the wait for its final push at exit."""
 
-    def __init__(self, provider: "MeterProvider") -> None:
-        """Keep the provider whose readers include the push.
+    def __init__(self, provider: "MeterProvider", exporter: "PushExporter") -> None:
+        """Keep the provider whose readers include the push, and the exporter that the push sends with.
 
         Args:
             provider: The process-global meter provider that ``enable_metrics_from_env`` set.
+            exporter: The exporter of the push.
         """
         self._provider = provider
+        self._exporter = exporter
 
     def shutdown(self) -> None:
         """Push the final metrics and stop every reader, waiting at most ``EXIT_PUSH_TIMEOUT_SECONDS``.
 
-        A failure to stop is logged as a warning, so it does not change the command's exit code.
+        A failure to stop, and a last push that failed or did not finish, are logged as warnings, so they do not
+        change the command's exit code.
         """
         try:
             self._provider.shutdown(timeout_millis=EXIT_PUSH_TIMEOUT_SECONDS * 10**3)
         except Exception as error:
             logger.warning("metrics push did not shut down cleanly: {}", error)
+        self._exporter.warn_unless_last_push_succeeded()
 
 
 def enable_metrics_from_env(environ: Mapping[str, str]) -> MetricsPush | None:
@@ -261,37 +266,41 @@ def enable_metrics_from_env(environ: Mapping[str, str]) -> MetricsPush | None:
     except ImportError as error:
         raise RuntimeError(_MISSING_EXTRA) from error
     from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
     from opentelemetry.sdk.resources import SERVICE_NAME, OTELResourceDetector, Resource
 
     # Readers share one shutdown deadline; the scrape reader stops at once, so it goes first.
     readers = [] if scrape is None else [_prometheus_reader(*scrape)]
-    readers.append(_otlp_reader(url))
+    exporter = _otlp_exporter(url)
+    # Pushes every OTEL_METRIC_EXPORT_INTERVAL, which the reader reads from os.environ, and once more at shutdown.
+    readers.append(PeriodicExportingMetricReader(exporter))
     # The detector applies OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES from os.environ. Resource.create would
     # also add telemetry.sdk.* and a random service.instance.id, which a receiver makes a per-process label.
     resource = Resource({SERVICE_NAME: _SERVICE_NAME}).merge(OTELResourceDetector().detect())
     provider = MeterProvider(metric_readers=readers, resource=resource)
     metrics.set_meter_provider(provider)
-    return MetricsPush(provider)
+    return MetricsPush(provider, exporter)
 
 
-def _otlp_reader(url: str) -> "MetricReader":
-    """Return a reader that pushes to ``url`` every ``OTEL_METRIC_EXPORT_INTERVAL`` and once more at shutdown.
+def _otlp_exporter(url: str) -> "PushExporter":
+    """Return an exporter that pushes to ``url`` and counts each failed push in ``attribution.metrics.push.failures``.
 
     Unless ``OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`` is set to a non-blank value, counters and histograms
     are pushed as deltas, as its ``delta`` preset does: every run is a new process, whose cumulative values would
     restart at zero.
 
-    The OTEL_* settings (interval, headers, timeout, preference) are read from os.environ, as the SDK reads them.
+    The OTEL_* settings (headers, timeout, preference) are read from os.environ, as the SDK reads them.
     """
-    from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
     from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
     from opentelemetry.sdk.metrics import Counter, Histogram, ObservableCounter
-    from opentelemetry.sdk.metrics.export import AggregationTemporality, PeriodicExportingMetricReader
+    from opentelemetry.sdk.metrics.export import AggregationTemporality
+
+    from attribution_blueprint.push_exporter import PushExporter
 
     delta = None
     if os.environ.get(OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE, "").strip() == "":
         delta = {kind: AggregationTemporality.DELTA for kind in (Counter, Histogram, ObservableCounter)}
-    return PeriodicExportingMetricReader(OTLPMetricExporter(endpoint=url, preferred_temporality=delta))
+    return PushExporter(_meter, endpoint=url, preferred_temporality=delta)
 
 
 def _metrics_url(endpoint: str) -> str:

@@ -10,12 +10,30 @@ receivers:
           scrape_timeout: 3s
           static_configs:
             - targets: ["${env:MONITORING_SERVICE_TARGET}"]
+  # Blueprint pushes metrics over HTTP when ATTRIBUTION_METRICS_OTLP_ENDPOINT is
+  # set; the Service sends logs over gRPC when OTEL_EXPORTER_OTLP_ENDPOINT is set.
+  # Compose publishes both ports on the host's loopback address only.
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
 
 processors:
   memory_limiter:
     check_interval: 1s
     limit_mib: 128
     spike_limit_mib: 32
+  # Blueprint pushes deltas because each run is a new process. Prometheus needs
+  # cumulative values, so add each run to the running total of its series.
+  # The totals live only in this Collector's memory: a restart starts them again.
+  delta_to_cumulative:
+    # Forget a series after this long without a push. Keep it longer than the
+    # longest gap between runs, or each run after the gap starts from zero.
+    max_stale: 25h
+    # Bound memory; points of new series beyond this are dropped.
+    max_streams: 10000
   batch:
     timeout: 1s
     send_batch_size: 1024
@@ -28,6 +46,9 @@ exporters:
     send_timestamps: true
     # Do not leave an old successful scrape indefinitely visible during an outage.
     metric_expiration: 30s
+  # Loki's native OTLP endpoint; Loki indexes service.name as service_name.
+  otlp_http/loki:
+    endpoint: http://loki:3100/otlp
 
 service:
   pipelines:
@@ -35,3 +56,11 @@ service:
       receivers: [prometheus]
       processors: [memory_limiter, batch]
       exporters: [prometheus]
+    metrics/blueprint:
+      receivers: [otlp]
+      processors: [memory_limiter, delta_to_cumulative, batch]
+      exporters: [prometheus]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp_http/loki]
