@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -123,6 +124,15 @@ def _closed_pipe() -> int:
     return write
 
 
+def _run_cli_with_stdout(config: Path, open_stdout: Callable[[], int]) -> subprocess.CompletedProcess[str]:
+    """Run the CLI with stdout on the file descriptor that `open_stdout` returns, then close that descriptor."""
+    stdout = open_stdout()
+    try:
+        return _run_cli(config, stdout=stdout)
+    finally:
+        os.close(stdout)
+
+
 def test_close_writes_the_buffered_lines_before_the_run_summary(config):
     result = _run_cli(config, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
@@ -142,13 +152,14 @@ def test_close_writes_the_buffered_lines_before_the_run_summary(config):
         ),
     ],
 )
-def test_failed_flush_at_close_is_logged_and_python_exits_120(config, open_stdout, warning):
-    stdout = open_stdout()
-    try:
-        result = _run_cli(config, stdout=stdout)
-    finally:
-        os.close(stdout)
+def test_failed_flush_at_close_is_logged(config, open_stdout, warning):
+    result = _run_cli_with_stdout(config, open_stdout)
 
     assert warning in result.stderr
+
+
+def test_close_leaves_stdout_open_so_python_exits_120_on_a_closed_pipe(config):
+    result = _run_cli_with_stdout(config, _closed_pipe)
+
     # Python flushes stdout again at exit, and exits with status 120 when that flush fails.
     assert result.returncode == 120

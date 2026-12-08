@@ -15,7 +15,11 @@ class StdoutOutput:
         print(json.dumps({"context": context, "attribution": attribution}, default=str))
 
     def close(self) -> None:
-        """Flushes stdout so that a failed write of the buffered lines raises here; stdout stays open."""
+        """Flushes stdout, leaving it open, so that a failed write of the buffered lines raises here.
+
+        Raises:
+            OSError: Writing the buffered lines failed, such as with a closed pipe or a full device.
+        """
         if sys.stdout is not None:
             sys.stdout.flush()
 
