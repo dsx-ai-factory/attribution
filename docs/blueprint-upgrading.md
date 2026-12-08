@@ -340,3 +340,25 @@ such as another Blueprint process, could fail with `database is locked`. Now
 the write releases the lock when it fails. The orchestrator still logs the failed write
 and goes on to the next output, in the same order, and does not retry the
 write.
+
+## Kafka output uncertain delivery
+
+Kafka output now raises `KafkaDeliveryUncertainError` when a delivery outcome
+is unknown: no delivery report arrived within `delivery_timeout_seconds`, the
+delivery report is the client's message timeout (`_MSG_TIMED_OUT`), or closing
+the output left records pending. These cases used to raise `KafkaOutputError`,
+and the message for a `_MSG_TIMED_OUT` report said that the delivery failed; it
+now says that the delivery is uncertain. The new error is a subclass of
+`KafkaOutputError`, so code that catches `KafkaOutputError` still catches it.
+Code that compares the exact type, such as `type(error) is KafkaOutputError`,
+no longer matches these cases. Other delivery report errors still raise
+`KafkaOutputError`.
+
+The `attribution.connector.errors` metric, and the
+`attribution.connector.request.duration` samples of failed requests, for
+connector `kafka` and operation `produce` now use `error.type`
+`KafkaDeliveryUncertainError` instead of `KafkaOutputError` for a write that
+gets no delivery report or a `_MSG_TIMED_OUT` report. Update queries and
+alerts that match `KafkaOutputError` to include the new value. For details,
+refer to
+[Kafka delivery behavior](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/output_schema.md#delivery-behavior).
