@@ -748,8 +748,9 @@ Blueprint logs a warning that names the error class at the first drop for
 each log file or standard error, and, when the command ends, unless a signal
 such as SIGTERM stops it, how many records each one dropped. Each of these
 warnings ends with the `config` of each pass so far whose records go to that
-log file or standard error, such as `(config: hourly, nightly)`, with `none`
-for a pass whose records carry no `config`. With
+log file or standard error, once each, such as `(config: hourly, nightly)`,
+with `none` for a pass whose records carry no `config` and for a configuration
+named `none`. With
 [metrics](#connector-metrics) on, Blueprint records these metrics:
 
 | Metric | Type | Unit | Labels | Meaning |
