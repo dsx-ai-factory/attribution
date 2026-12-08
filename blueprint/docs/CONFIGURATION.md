@@ -723,7 +723,9 @@ Values that Blueprint accepts:
 - `log_file` is a string that is not empty. Leave it out to write to standard
   error. Blueprint does not check that it differs from the other files that
   it reads or writes. A record appended to a configuration file makes the
-  next read of that file stop Blueprint with exit code 2.
+  next read of that file stop Blueprint with exit code 2. To recover, remove
+  the appended record lines from that file, or restore it, and set `log_file`
+  to a file that Blueprint does not read.
 - `path` or `log_file` without `installation_id` is invalid.
 
 An invalid value stops Blueprint with exit code 2 before the pass of that
