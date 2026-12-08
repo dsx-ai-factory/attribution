@@ -211,9 +211,14 @@ class SQLiteOutput:
         return conn
 
     def write(self, context: ExecutionContext, attribution: dict) -> None:
+        """Store both rows in one transaction; roll it back on any error, including a failed commit."""
         if self._conn is None:
             self._conn = self._connect()
+        with self._conn:
+            self._insert_rows(self._conn, context, attribution)
 
+    def _insert_rows(self, conn: sqlite3.Connection, context: ExecutionContext, attribution: dict) -> None:
+        """Upsert the execution context and insert one attribution run, without committing."""
         ctx = dict(context)
         job_id = ctx.get("job_id") or ctx.get("id", "")
         # Connector-supplied: Slurm uses SLUID; Kueue uses its canonical
@@ -230,7 +235,7 @@ class SQLiteOutput:
         # between runs (end_time corrected, status RUNNING→COMPLETED) must
         # land the new values. created_at is preserved on conflict; everything
         # mutable is refreshed.
-        self._conn.execute(
+        conn.execute(
             "INSERT INTO execution_context"
             "(id, job_id, attempt_id, scheduler_type, start_time, end_time, "
             "nodes_json, status, workload_framework, user_name, raw_scheduler_json, created_at) "
@@ -273,7 +278,7 @@ class SQLiteOutput:
             started_at = _bump_iso_microsecond(started_at_base, offset)
             run_id = _short_hash(ec_id, started_at)
             try:
-                self._conn.execute(
+                conn.execute(
                     "INSERT INTO attribution_run"
                     "(id, execution_context_id, schema_version, pipeline_version, "
                     "service_api_version, ruleset_version, started_at, completed_at, "
@@ -302,7 +307,6 @@ class SQLiteOutput:
                 if offset == 999:
                     raise
                 continue
-        self._conn.commit()
 
     def close(self) -> None:
         if self._conn is None:
