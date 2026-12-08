@@ -102,7 +102,12 @@ service_url = f"http://127.0.0.1:{os.environ['END_TO_END_SERVICE_PORT']}"
 
 
 def read(path: str) -> str:
-    """Return the body of a Service GET that answers 200; exit with the status and body otherwise."""
+    """Return the body of a Service GET that answers 200; exit with the status and body on any other status.
+
+    One request, no retry: uvicorn accepts connections only after the application's startup finishes, and
+    /v2/healthz has already answered. Other failures, such as a refused connection, raise. The 10 s timeout
+    applies to each socket operation.
+    """
     try:
         with urllib.request.urlopen(f"{service_url}{path}", timeout=10) as response:
             status, body = response.status, response.read().decode()
