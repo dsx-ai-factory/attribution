@@ -1,10 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
 import json
 from datetime import datetime, timezone
 
 import pytest
+import requests
 
 from attribution_blueprint.connectors.auth import MTLSAuth, TokenAuth
 from attribution_blueprint.connectors.metrics.promql import PromQLMetricsConnector
@@ -581,3 +583,33 @@ def test_a_status_error_keeps_its_type_in_the_reason_and_its_text_in_the_log(moc
         logger.remove(sink)
     assert str(error.value) == "query 'b': returned status='error' (errorType='execution')"
     assert sum("would load too many samples" in line for line in logged) == 1
+
+
+# The error of a failed query.
+FAILED_QUERY = requests.ConnectionError("refused")
+
+
+@pytest.mark.parametrize(
+    ("nodes", "answers", "attributes"),
+    [
+        pytest.param((), (), (True, None), id="no-nodes"),
+        pytest.param(("n1",), (FAILED_QUERY, None), (False, FAILED_QUERY), id="failed-query-beside-an-answered-one"),
+        pytest.param(("n1",), (FAILED_QUERY, FAILED_QUERY), (False, None), id="every-query-failed"),
+    ],
+)
+def test_the_attributes_describe_the_last_collection(mocker, nodes, answers, attributes):
+    good = mocker.Mock(raise_for_status=mocker.Mock())
+    good.json.return_value = {"status": "success", "data": {"resultType": "matrix", "result": []}}
+    mocker.patch("requests.Session.post", side_effect=[answer or good for answer in answers])
+    conn = PromQLMetricsConnector(
+        endpoint="https://prom.example",
+        cluster="c",
+        source=Source.NODE_METRICS,
+        templates={Source.NODE_METRICS: {"a": "{name}", "b": "{name}"}},
+    )
+    conn.not_queried, conn.first_failure = not attributes[0], RuntimeError("an earlier collection")
+
+    with contextlib.suppress(PartialCollectionError, requests.ConnectionError):
+        conn.collect(_ctx(nodes=nodes))
+
+    assert (conn.not_queried, conn.first_failure) == attributes

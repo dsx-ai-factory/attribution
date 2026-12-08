@@ -10,6 +10,7 @@ the resulting argv plus the emitted Observations.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 from datetime import datetime, timezone
@@ -665,3 +666,33 @@ def test_mca_registration(mocker):
     # Schema must expose the configurable knobs so the help-discovery and
     # env-var passthrough machinery can route values to the builder.
     assert {"kubectl_path", "container", "previous", "since_context_start"}.issubset(spec.schema)
+
+
+@pytest.mark.parametrize(
+    ("context", "logs", "errors", "attributes"),
+    [
+        pytest.param({"pod_names": []}, {}, {}, (True, False, type(None)), id="no-pods"),
+        pytest.param({"namespace": ""}, {}, {}, (True, False, type(None)), id="no-namespace"),
+        pytest.param({}, {_POD_0: "x" * 65}, {}, (False, True, type(None)), id="log-over-the-cap"),
+        pytest.param(
+            {"pod_names": [_POD_0, "train-abc-trainer-0-2", _POD_1]},
+            {_POD_1: "rank=1\n"},
+            {_POD_0: _FORBIDDEN, "train-abc-trainer-0-2": _NOT_FOUND},
+            (False, False, KubectlLogsPermissionError),
+            id="forbidden-pod-then-a-missing-one-beside-a-read-one",
+        ),
+        pytest.param(
+            {}, {}, {_POD_0: _FORBIDDEN, _POD_1: _FORBIDDEN}, (False, False, type(None)), id="every-pod-failed"
+        ),
+    ],
+)
+def test_the_attributes_describe_the_last_collection(mocker, context, logs, errors, attributes):
+    _stub_logs(mocker, logs, errors=errors)
+    conn = KubectlLogsConnector(max_bytes_per_pod=64)
+    stale = (not attributes[0], not attributes[1], RuntimeError("an earlier collection"))
+    conn.not_queried, conn.truncated, conn.first_failure = stale
+
+    with contextlib.suppress(PartialCollectionError, KubectlLogsPermissionError):
+        conn.collect(_ctx(**context))
+
+    assert (conn.not_queried, conn.truncated, type(conn.first_failure)) == attributes

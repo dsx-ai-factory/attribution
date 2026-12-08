@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -791,3 +792,42 @@ def test_cluster_from_context_rejects_unsafe_context_cluster(context_cluster, mo
     with pytest.raises(ValueError, match="context cluster"):
         _cluster_connector(cluster_from_context=True).collect({**_context(), "cluster": context_cluster})
     post.assert_not_called()
+
+
+# The error of a failed query.
+FAILED_QUERY = requests.ConnectionError("refused")
+# A full page at the page size of 2.
+FULL_PAGE = [_row("2026-01-15T05:00:20Z", "one"), _row("2026-01-15T05:00:10Z", "two")]
+
+
+@pytest.mark.parametrize(
+    ("pages", "templates", "attributes"),
+    [
+        pytest.param(
+            [FULL_PAGE, [_row("2026-01-15T05:00:05Z", "three"), _row("2026-01-15T05:00:01Z", "four")]],
+            ["first"],
+            (True, None),
+            id="page-limit",
+        ),
+        pytest.param([FULL_PAGE, FAILED_QUERY], ["first"], (True, None), id="later-page-failed"),
+        pytest.param(
+            [FAILED_QUERY, [_row("2026-01-15T05:00:20Z", "one")]],
+            ["first", "last"],
+            (False, FAILED_QUERY),
+            id="failed-query-beside-an-answered-one",
+        ),
+        pytest.param([FAILED_QUERY], ["first"], (False, None), id="every-query-failed"),
+    ],
+)
+def test_the_attributes_describe_the_last_collection(mocker, pages, templates, attributes):
+    responses = [p if isinstance(p, Exception) else _response(_ndjson(p), mocker) for p in pages]
+    mocker.patch("requests.Session.post", side_effect=responses)
+    connector = VictoriaLogsConnector(
+        endpoint="http://logs.example", source=Source.SYSLOG, templates={Source.SYSLOG: templates}, limit=2, max_pages=2
+    )
+    connector.truncated, connector.first_failure = not attributes[0], RuntimeError("an earlier collection")
+
+    with contextlib.suppress(PartialCollectionError, requests.ConnectionError):
+        connector.collect(_context())
+
+    assert (connector.truncated, connector.first_failure) == attributes

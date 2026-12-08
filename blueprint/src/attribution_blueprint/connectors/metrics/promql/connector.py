@@ -133,6 +133,9 @@ class PromQLMetricsConnector:
         )
         # Kept as an alias for callers that inspect the configured session.
         self._session = self._client.session
+        # What the last collect() did not read; each collect() sets them again.
+        self.not_queried = False
+        self.first_failure: Exception | None = None
 
     @property
     def source(self) -> Source:
@@ -146,10 +149,12 @@ class PromQLMetricsConnector:
         propagates; otherwise such a failure or a skipped template raises PartialCollectionError with the
         observations. Time-validation, context-cluster and sample-conversion exceptions propagate.
         """
+        self.not_queried, self.first_failure = False, None
         # Drop empty strings: `re.escape("")` is `""`, which would render the
         # selector as `net_host_name=~""` and match every series in the cluster.
         nodes = [n for n in (context.get("nodes") or []) if n]
         if not nodes:
+            self.not_queried = True
             return []
         # Reject naive datetimes; the service rejects them and parsing them
         # into Unix epoch silently anchors to the blueprint host's local TZ.
@@ -196,6 +201,7 @@ class PromQLMetricsConnector:
             raise MCAError(f"no promql query template rendered: {'; '.join(issues)}")
         if first_error is not None and answered == 0:
             raise first_error
+        self.first_failure = first_error
         observations = self._observations(context, samples)
         if issues:
             raise PartialCollectionError("; ".join(issues), observations)

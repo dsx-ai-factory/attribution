@@ -89,6 +89,9 @@ class LokiConnector:
         # fetches scoped to that ExecutionContext's nodes. Set to None for
         # cluster-wide queries.
         self._node_label = node_label
+        # What the last collect() left unread; each collect() sets them again.
+        self.truncated = False
+        self.first_failure: Exception | None = None
 
         self._session = MeteredSession("loki", (QUERY_PATH,))
         kwargs = auth.request_kwargs()
@@ -111,6 +114,7 @@ class LokiConnector:
             PartialCollectionError: Paging or a configured query was incomplete; retains available observations.
             RequestException: Every attempted query failed without returning a response.
         """
+        self.truncated, self.first_failure = False, None
         # The service requires aware datetimes; reject naive at the boundary
         # rather than propagating them into the wire and triggering a 500.
         start = assert_aware(context["start_time"], "start_time")
@@ -160,6 +164,7 @@ class LokiConnector:
             raise MCAError(f"no loki query template rendered: {'; '.join(issues)}")
         if first_error is not None and answered == 0:
             raise first_error
+        self.truncated, self.first_failure = bool(truncations), first_error
         observations = (
             [log_observation(source=self._source, entries=self._entries(all_streams), context=context)]
             if all_streams

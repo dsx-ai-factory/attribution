@@ -94,6 +94,9 @@ class VictoriaLogsConnector:
         self._node_field = node_field or None
         self._cluster_from_context = cluster_from_context
         self._auth = auth
+        # What the last collect() left unread; each collect() sets them again.
+        self.truncated = False
+        self.first_failure: Exception | None = None
 
         self._session = MeteredSession("victorialogs", (QUERY_PATH,))
         retry = Retry(
@@ -136,6 +139,7 @@ class VictoriaLogsConnector:
             PartialCollectionError: Paging or a configured query was incomplete; retains available observations.
             RequestException: Every attempted query failed without returning a response.
         """
+        self.truncated, self.first_failure = False, None
         start = assert_aware(context["start_time"], "start_time")
         end = assert_aware(context["end_time"], "end_time")
         start_ns = unix_ns(start)
@@ -205,6 +209,7 @@ class VictoriaLogsConnector:
             raise MCAError(f"no victorialogs query template rendered: {'; '.join(issues)}")
         if request_error is not None and not received_response:
             raise request_error
+        self.first_failure = request_error
         return rows, issues
 
     def _context_query_kwargs(self, context: ExecutionContext) -> dict[str, str]:
@@ -315,6 +320,8 @@ class VictoriaLogsConnector:
             logger.warning(f"victorialogs: {issues[-1]}")
             truncations.add(QueryTruncation.PAGE_LIMIT)
         record_paginated_query("victorialogs", QUERY_PATH, entries=len(rows), pages=pages, truncations=truncations)
+        if truncations:
+            self.truncated = True
         return rows, issues
 
     def _inject_node_filter(self, query: str, nodes: list[str]) -> str:
