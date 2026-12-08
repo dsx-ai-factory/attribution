@@ -54,7 +54,7 @@ from attribution_lib.rule_types.observation import ObservationProcessor
 from attribution_lib.sources import Source
 from attribution_lib.symptoms.declarations import SymptomDeclaration
 from attribution_lib.symptoms.predicate_registry import SymptomPredicate
-from attribution_lib.utils import ray_prefix_ip
+from attribution_lib.utils import applog_extract_node_rank, ray_prefix_ip
 
 # Bump when extraction output changes without an extractor rule change, such as a
 # fix to timestamp parsing, so that cached events are extracted again.
@@ -536,14 +536,21 @@ def _applog_source_base(entry: EntryProtocol, job_info: JobInfo) -> Source:
     line with an address belongs to the job node at that address and to nothing the collector declared.
     That node is also the declared node, because rules read the declared node as the line's writer.
 
+    An entry that declares ``AllJobResources`` opts out of this, and so does a line without an address.
+    When the address is not a job node, a job node named in the payload (an NCCL hostname) still counts.
+
     Raises:
-        UnknownResourceError: When the entry's own resources do not resolve, or when its Ray address
-            is not a job node. The line is then not the driver node's either.
+        UnknownResourceError: When the entry's own resources do not resolve, or when neither its Ray
+            address nor its payload names a job node. The line is then not the driver node's either.
     """
-    if (ip := ray_prefix_ip(entry.body())) is None:
+    if entry.declares_all_job_resources() or (ip := ray_prefix_ip(entry.body())) is None:
         return entry.attribution_source_base(job_info)
     if (node := job_info.ray_emitter_node(entry.body())) is None:
-        raise UnknownNodeError(ip)
+        # The address is not a job node, but the payload may still name one (an NCCL hostname).
+        payload_node, _ = applog_extract_node_rank(entry.body())
+        if payload_node is None:
+            raise UnknownNodeError(ip)
+        node = job_info.verify_node(payload_node)
     return entry.attribution_source_base(None)._replace(
         resources=ResourceSetClass([NodeResource(hostname=node)]), declared_node=node
     )
