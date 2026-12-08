@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import locale
 import re
 import subprocess
 from collections import Counter
@@ -67,6 +68,8 @@ SACCT_FORMAT = (
 )
 # The number of fields in a sacct row, separated by `|`. JobName, the last field, can contain `|` itself.
 _FIELD_COUNT = len(SACCT_FORMAT.split(","))
+# The number of fields before StdOut. They hold no newline, so the first line of a row has more fields than this.
+_FIELDS_BEFORE_STD_OUT = SACCT_FORMAT.split(",").index("StdOut")
 
 # Array job notation: "1113288_265" → array_id=1113288, task_id=265.
 # Heterogeneous job notation ("12345+3") and step IDs ("12345.batch") are
@@ -389,21 +392,24 @@ def _split_rows(stdout: str) -> list[str]:
     """Split sacct output into rows, and join back the lines of a row that a newline in a field split.
 
     sacct ends each row with a newline and prints StdOut, StdErr and JobName unescaped, so a
-    newline in one of them splits its row across lines. A line is added to the row before it,
-    after a newline, when that row has at least two but fewer than _FIELD_COUNT fields and the
-    line does not take it past _FIELD_COUNT, or when that row is full and the line has no `|`,
-    which makes the line the rest of JobName, the last field. Any other line starts a row, so a
-    row that no line completes keeps fewer than _FIELD_COUNT fields and cannot be read. Text
-    mode has already read a carriage return as a newline, and any other line-break character
-    stays in its field.
+    newline in one of them splits its row across lines. The fields before StdOut hold no newline,
+    so the first line of a row has more than _FIELDS_BEFORE_STD_OUT fields. A line is added to the
+    row before it, after a newline, when that row has more than _FIELDS_BEFORE_STD_OUT but fewer
+    than _FIELD_COUNT fields and the line does not take it past _FIELD_COUNT, or when that row is
+    full and the line has no `|`, which makes the line the rest of JobName, the last field. Any
+    other line starts a row, so a row that no line completes keeps fewer than _FIELD_COUNT fields
+    and cannot be read. Any other line-break character, such as a carriage return, stays in its
+    field.
     """
     if not stdout:
         return []
     rows: list[str] = []
     for line in stdout.removesuffix("\n").split("\n"):
         field_count = rows[-1].count("|") + 1 if rows else 0
-        # sacct starts each row with JobID and a `|`, so a line with no `|` before the first row is never continued.
-        continues_row = 1 < field_count < _FIELD_COUNT and field_count + line.count("|") <= _FIELD_COUNT
+        # A row with no more fields than the fields before StdOut is part of another row, so no line is added to it.
+        continues_row = (
+            _FIELDS_BEFORE_STD_OUT < field_count < _FIELD_COUNT and field_count + line.count("|") <= _FIELD_COUNT
+        )
         continues_job_name = field_count >= _FIELD_COUNT and "|" not in line
         if continues_row or continues_job_name:
             rows[-1] += "\n" + line
@@ -497,18 +503,21 @@ class SlurmExecutionContextAdapter:
             "--noheader",
             "--duplicates",
         ]
+        # Read bytes and decode them with text mode's encoding, as text mode turns a carriage return into a newline.
+        encoding = locale.getpreferredencoding(False)
         # sacct exits 0 with no rows when nothing matches, so a non-zero exit
         # means that sacct could not run the accounting query or the command
         # line is not valid. Return no contexts and mark the discovery incomplete.
         try:
             with track("slurm", "sacct") as call:
-                result = subprocess.run(cmd, check=True, text=True, timeout=60, capture_output=True)
-                call.response_bytes = len(result.stdout.encode())
+                result = subprocess.run(cmd, check=True, timeout=60, capture_output=True)
+                call.response_bytes = len(result.stdout)
+                stdout = result.stdout.decode(encoding)
         except subprocess.CalledProcessError as e:
-            logger.warning(f"sacct exited {e.returncode}: {(e.stderr or '').strip() or '<no stderr>'}")
+            logger.warning(f"sacct exited {e.returncode}: {e.stderr.decode(encoding).strip() or '<no stderr>'}")
             self.discovery_incomplete = True
             return []
-        contexts, unreadable = _parse_rows(result.stdout, self.cluster_tz)
+        contexts, unreadable = _parse_rows(stdout, self.cluster_tz)
         if unreadable:
             # A skipped row may be work, so the pass cannot say how much work there was.
             self.discovery_incomplete = True

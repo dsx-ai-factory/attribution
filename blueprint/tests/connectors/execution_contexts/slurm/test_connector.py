@@ -16,7 +16,7 @@ FIXTURE = Path(__file__).parent.parent.parent.parent / "fixtures" / "sacct_outpu
 
 
 def _mock_sacct(mocker, stdout: str):
-    completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout, stderr="")
+    completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout.encode(), stderr=b"")
     return mocker.patch("subprocess.run", return_value=completed)
 
 
@@ -111,17 +111,38 @@ def test_unreadable_sacct_rows_mark_discovery_incomplete_and_keep_the_readable_r
         pytest.param("/o\nut", "/e", "train", id="newline-in-std-out-path"),
         pytest.param("/o", "/e", "train\n", id="newline-ending-the-last-field-job-name"),
         pytest.param("/o\nut", "/e\nrr", "train", id="two-newlines-in-std-out-and-std-err"),
+        pytest.param("/o\rut", "/e\r\nrr", "tr\rain\r\nv2", id="carriage-returns-in-std-out-std-err-and-job-name"),
     ],
 )
-def test_a_sacct_row_split_by_newlines_in_its_fields_is_read_whole(mocker, std_out, std_err, name):
-    row = f"9200|9200|sluid-9200|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|{std_out}|{std_err}|alice|{name}\n"
-    _mock_sacct(mocker, row)
-    adapter = SlurmExecutionContextAdapter()
+def test_a_sacct_row_split_by_newlines_in_its_fields_is_read_whole(tmp_path, std_out, std_err, name):
+    rows = tmp_path / "rows"
+    rows.write_text(
+        f"9200|9200|sluid-9200|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|{std_out}|{std_err}|alice|{name}\n"
+    )
+    sacct = tmp_path / "sacct"
+    sacct.write_text(f"#!/bin/sh\ncat '{rows}'\n")
+    sacct.chmod(0o755)
+    adapter = SlurmExecutionContextAdapter(sacct_path=str(sacct))
 
     [context] = adapter.discover_by_ids(["9200"])
 
     assert (context["std_out"], context["std_err"], context["name"]) == (std_out, std_err, name)
     assert adapter.discovery_incomplete is False
+
+
+def test_a_split_row_after_a_job_name_line_that_cannot_be_read_is_read_whole(mocker):
+    # 9300's JobName goes on after a newline with a `|`, which leaves a line of 2 fields. 9301 has a newline in StdOut.
+    rows = (
+        "9300|9300|sluid-9300|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|/o|/e|alice|train\nmetrics|stage\n"
+        "9301|9301|sluid-9301|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|/o\nut|/e|alice|eval\n"
+    )
+    _mock_sacct(mocker, rows)
+    adapter = SlurmExecutionContextAdapter()
+
+    contexts = adapter.discover_by_ids(["9300", "9301"])
+
+    assert [(c["job_id"], c["std_out"]) for c in contexts] == [("9300", "/o"), ("9301", "/o\nut")]
+    assert adapter.discovery_incomplete is True
 
 
 def test_sluid_present(mocker):
@@ -287,7 +308,7 @@ def test_a_failed_sacct_query_returns_no_contexts_marks_discovery_incomplete_and
 ):
     from datetime import timezone
 
-    err = subprocess.CalledProcessError(returncode=1, cmd=[], stderr="sacct: error: Problem talking to the database")
+    err = subprocess.CalledProcessError(returncode=1, cmd=[], stderr=b"sacct: error: Problem talking to the database")
     mocker.patch("subprocess.run", side_effect=err)
     adapter = SlurmExecutionContextAdapter(cluster_tz="UTC")
     start = datetime(2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc)

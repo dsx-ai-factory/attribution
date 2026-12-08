@@ -186,8 +186,11 @@ submitted, line breaks included, and ends each row with a newline, so a
 newline in one of these fields splits its row across lines. The Slurm adapter
 now splits the `sacct` output only at a newline and joins the lines of a split
 row back together, with a newline between them. A line is added to the row
-before it when that row has at least 2 but fewer than 14 fields and the line
-does not take it past 14 fields. A line is also added when that row has 14 or
+before it when that row has at least 11 but fewer than 14 fields and the line
+does not take it past 14 fields. The first line of a row has at least 11
+fields, because the 10 fields before `StdOut` hold no newline, so a row with
+10 or fewer fields is part of another row and cannot be read, and no line is
+added to it. A line is also added when that row has 14 or
 more fields and the line has no `|`, an empty line included, so that the line
 is the rest of the job name, the last field. Any other line starts a new row.
 A row that no line completes therefore has fewer than 14 fields and cannot be
@@ -206,8 +209,7 @@ from a job name. For example, a line after the first line of a job name that
 starts with a digit and holds 13 or more `|` is read as such a row, so it can
 be attributed as a context of its own, or skipped like a pending job, without
 marking discovery incomplete. A field keeps any other line-break character,
-such as a form feed. The adapter reads the `sacct` output as text, which turns
-a carriage return, alone or before a newline, into one newline. Before, the
+such as a carriage return or a form feed. Before, the
 adapter split the output at every line break and skipped blank lines, so a job
 name was cut at its first line break, a row with a line break in `StdOut` or
 `StdErr` was lost, each part with fewer than 14 fields was skipped with a

@@ -2109,6 +2109,13 @@ def test_incomplete_discovery_returns_failure_even_after_output_succeeds(
             True,
         ),
         (
+            "echo '4242|4242||COMPLETED|2026-05-01T12:00:00|2026-05-01T12:30:00|node001||60|cpu=8|/o|/e|alice|run-7731'\n"
+            "echo '4243|4243|sluid-4243|COMPLETED|2026-05-01T12:00:00|2026-05-01T12:30:00|node001||60|cpu=8|/o|/e|alice|run-7731'\n",
+            1,
+            "Attribution complete: 1/1 execution contexts succeeded.",
+            True,
+        ),
+        (
             "printf '4242|4242|sluid-4242|PENDING|Unknown|Unknown|None assigned||60|cpu=8|/o|/e|alice|run-7731\\rv2\\nv3\\n'\n"
             "echo '4243|4243|sluid-4243|CANCELLED by 1000|None|2026-05-01T12:10:00|None assigned||60|cpu=8|/o|/e|alice|run-7731'\n"
             "echo '4244|4244||PENDING|||None assigned||60|cpu=8|/o|/e|alice|run-7731'\n",
@@ -2121,13 +2128,20 @@ def test_incomplete_discovery_returns_failure_even_after_output_succeeds(
         "no-matching-jobs-exits-0",
         "failed-query-exits-1",
         "unreadable-row-exits-1",
+        "readable-row-beside-an-unreadable-row-is-attributed-then-exits-1",
         "rows-with-no-start-or-end-and-a-multi-line-job-name-exit-0",
     ],
 )
 def test_slurm_run_exits_1_only_when_discovery_is_incomplete(
-    tmp_path, monkeypatch, clean_env, log_messages, sacct_script, exit_code, logged, reports_incomplete
+    tmp_path, mocker, monkeypatch, clean_env, log_messages, sacct_script, exit_code, logged, reports_incomplete
 ):
     monkeypatch.setattr(cli, "_configure_logging", lambda: None)  # cli.main would remove the test's log sink
+    # The Service is stubbed, so a readable row gets a verdict, which the default stdout output writes.
+    mocker.patch.object(AttributionConnector, "create_attributor", return_value="attributor-4243")
+    mocker.patch.object(
+        AttributionConnector, "get_attribution", return_value={"verdict": {"attribution_outcome": "Pass"}}
+    )
+    mocker.patch.object(AttributionConnector, "delete_attributor")
     sacct = tmp_path / "sacct"
     sacct.write_text("#!/bin/sh\n" + sacct_script)
     sacct.chmod(0o755)
