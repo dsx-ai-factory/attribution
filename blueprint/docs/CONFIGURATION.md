@@ -1252,18 +1252,17 @@ reports an error for that context instead of querying another cluster.
 Connector metrics use the OpenTelemetry metrics API. They are off by default.
 The API does nothing unless you configure an OpenTelemetry SDK.
 
-| Metric | Unit | Meaning |
-| --- | --- | --- |
-| `attribution.connector.requests` | `{request}` | Requests started |
-| `attribution.connector.successes` | `{request}` | Requests that succeeded |
-| `attribution.connector.errors` | `{request}` | Requests that failed |
-| `attribution.connector.response.size` | `By` | Decoded response bytes received |
-| `attribution.connector.request.duration` | `s` | Time spent on each request |
+| Metric | Type | Unit | Labels | Meaning |
+| --- | --- | --- | --- | --- |
+| `attribution.connector.requests` | Counter | `{request}` | `connector`, `operation` | Requests started |
+| `attribution.connector.successes` | Counter | `{request}` | `connector`, `operation` | Requests that succeeded |
+| `attribution.connector.errors` | Counter | `{request}` | `connector`, `operation`, `error.type` | Requests that failed |
+| `attribution.connector.response.size` | Counter | `By` | `connector`, `operation` | Decoded response bytes received |
+| `attribution.connector.request.duration` | Histogram | `s` | `connector`, `operation`, and `error.type` for a failed request | Time spent on each request |
 
-Every metric has `connector` and `operation` labels. Errors and failed request
-durations also have an `error.type` label. Its value is the HTTP status code
-or the exception class name. An exception or an HTTP status of 400 or higher
-counts as an error. HTTP retries count once per client call.
+The `error.type` value is the HTTP status code or the exception class name. An
+exception or an HTTP status of 400 or higher counts as an error. HTTP retries
+count once per client call.
 
 | Connector | Operation |
 | --- | --- |
@@ -1282,7 +1281,13 @@ uppercase HTTP method, so resource IDs do not become labels.
 Response size measures the decoded body, not compressed bytes on the wire.
 It includes the body of an error response.
 Command calls measure encoded stdout. Streamed HTTP responses omit size.
-Kafka output records no response size.
+Kafka output records no response size. Its `error.type` is
+`KafkaDeliveryUncertainError` when a write gets no delivery report or a
+`_MSG_TIMED_OUT` report, and `KafkaOutputError` for any other delivery report
+error. For the cases, refer to
+[delivery behavior](output_schema.md#delivery-behavior). Closing the output is
+not measured; a record still pending at close belongs to a write that already
+raised and was counted then.
 Kubernetes watch and log-follow calls record no response size, because their bodies are streams that the metrics must not read.
 The Kafka input consumer has its own metrics, described in
 [Kafka Input Consumer Metrics](#kafka-input-consumer-metrics).
@@ -1350,8 +1355,17 @@ described in [Push to an OTLP Receiver](#push-to-an-otlp-receiver).
 The scraper sees these names. Request labels are `connector`, `operation`, and
 `error_type` for failures. A label name with a dot, such as `error.type`, uses
 an underscore. Histogram buckets also have the `le` label.
-The Prometheus exporter also adds `otel_scope_name`, `otel_scope_version`, and
-`otel_scope_schema_url` labels to every series.
+From OpenTelemetry SDK 1.43 on (Prometheus exporter 0.64b0), the exporter also
+adds `otel_scope_name="attribution_blueprint"` to every `attribution_*` series,
+and `otel_scope_version` and `otel_scope_schema_url` labels with empty values,
+which Prometheus treats as absent. The endpoint
+also serves series without them: `target_info`, and the `python_*` and, on
+Linux, `process_*` series that the Prometheus client library adds for the
+process. `target_info` is always 1, and its labels are the resource attributes.
+With the [push](#push-to-an-otlp-receiver) on, they are the attributes that the
+push sends. Without it, the OpenTelemetry SDK sets them. From OpenTelemetry SDK
+1.43 on, they include a `service_instance_id`, by default a random one for each
+process. `OTEL_RESOURCE_ATTRIBUTES` can set it as `service.instance.id`.
 
 | OpenTelemetry metric | Prometheus name |
 | --- | --- |
@@ -1423,8 +1437,10 @@ push is on. The next push that succeeds carries the count to the receiver,
 including the failures of every push dropped since the last success. While a
 receiver stays down, every interval sends a push, which carries the count. No
 later push can carry a failure of the last push. When the last
-push fails, or has not finished when the command exits, Blueprint logs a warning
-whose message starts with `the last metrics push`, and keeps the exit code.
+push fails, or is still sending when the command exits, Blueprint logs a warning
+whose message starts with `the last metrics push`, and keeps the exit code. To
+confirm that pushes reach the receiver, use the delivery check earlier in this
+section.
 
 The exporter applies the standard `OTEL_EXPORTER_OTLP_HEADERS` (put credentials
 here, not in the URL), certificate, client key, client certificate, compression

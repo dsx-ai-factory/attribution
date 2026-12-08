@@ -42,6 +42,7 @@ Do not start the reference stack if you already have monitoring.
 ```promql
 up{job="attribution-service"}
 nvidia_attribution_service_version_info{job="attribution-service"}
+nvidia_attribution_service_ready{job="attribution-service"}
 time() - timestamp(nvidia_attribution_service_version_info{job="attribution-service"})
 ```
 
@@ -189,7 +190,9 @@ existing-Service example. In Explore, select **Attribution Prometheus** and use
 the version query above. No operational dashboard is provisioned yet.
 
 The read-only smoke check verifies both scrape hops, one version for the configured
-Service instance, and actual stored-sample freshness through Grafana. It uses
+Service instance, and actual stored-sample freshness through Grafana. It also
+prints the Service's readiness, but does not fail on it: it checks the monitoring
+path, not the Service. It uses
 `MONITORING_SERVICE_TARGET` or `--target host:port` (including bracketed IPv6).
 Pass `--grafana-url` when changing the Grafana port. The check is specific to this
 reference topology, datasource UID and 5-second intervals—not a general test for
@@ -201,8 +204,10 @@ tests, so past HTTP errors do not prevent a recovered Service from passing.
 | `up{job="attribution-collector"}` | Prometheus can scrape Collector. |
 | `up{job="attribution-service"}` | Collector can scrape Service. |
 | Service version | Identifies the build; does not prove attribution is progressing. |
+| `nvidia_attribution_service_ready{job="attribution-service"}` | `1` while the Service's `/readyz` would answer `200`, otherwise `0`. No series means a Service without readiness metrics or a failed scrape: unknown, not ready. |
 | `{service_name="attribution-service"}` in Loki | Service log lines. No lines can mean a quiet Service or a failed export. |
 | `attribution_connector_requests_total{job="NAMESPACE/attribution-blueprint"}` | Totals of pushed Blueprint runs. No sample in a window means no run pushed or its push was lost, not a healthy idle state. |
+| `attribution_metrics_push_failures_total{job="NAMESPACE/attribution-blueprint"}` | Blueprint pushes that failed, carried by a later push that succeeds. The series appears only after a failure; Blueprint runs are short and the Collector drops the series 30 seconds after a push, so check stored samples with `present_over_time(attribution_metrics_push_failures_total[1d])`, not the current value or a graph. A run's last failed push is never counted; Blueprint logs a warning starting `the last metrics push` instead. |
 
 Zero `up` means a failed scrape; missing or stale data is unknown, not healthy.
 Collector preserves source timestamps and expires cached metrics after 30 seconds.
