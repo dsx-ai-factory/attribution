@@ -2472,12 +2472,18 @@ def test_falling_back_to_retained_history_marks_discovery_incomplete_and_logs_th
     assert any("timed out; using retained history" in line for line in logged)
 
 
-def test_a_complete_kueue_discovery_clears_the_incomplete_flag(mocker):
+@pytest.mark.parametrize("by_ids", [False, True], ids=["by-time-range", "by-ids"])
+def test_a_complete_kueue_discovery_clears_the_incomplete_flag(mocker, by_ids):
     _wire_kubectl(mocker)
     adapter = KueueExecutionContextAdapter()
     adapter.discovery_incomplete = True
 
-    adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+    if by_ids:
+        adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+    else:
+        adapter.discover_by_time_range(
+            datetime(2026, 5, 1, tzinfo=timezone.utc), datetime(2026, 5, 2, tzinfo=timezone.utc)
+        )
 
     assert adapter.discovery_incomplete is False
 
