@@ -65,7 +65,7 @@ def test_lifespan_cancels_and_awaits_cleanup_task(monkeypatch):
         assert task.cancelled() is True
 
     asyncio.run(exercise_lifespan())
-    provider.force_flush.assert_called_once_with(timeout_millis=5000)
+    provider.force_flush.assert_called_once_with()
     provider.shutdown.assert_called_once_with()
 
 
