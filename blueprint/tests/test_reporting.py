@@ -444,7 +444,8 @@ def test_the_mca_help_lists_reporting_and_its_settings(cli_env, capsys):
 @pytest.mark.parametrize(
     ("section", "problem"),
     [
-        pytest.param('path = "test"', NO_INSTALLATION_ID, id="no-installation-id"),
+        pytest.param('path = "test"', NO_INSTALLATION_ID, id="path-without-installation-id"),
+        pytest.param('log_file = "records.jsonl"', NO_INSTALLATION_ID, id="log-file-without-installation-id"),
         pytest.param('installation_id = ""', BAD_INSTALLATION_ID, id="empty"),
         pytest.param(f'installation_id = "{"a" * 65}"', BAD_INSTALLATION_ID, id="65-characters"),
         pytest.param("installation_id = 123", BAD_INSTALLATION_ID, id="number"),
@@ -474,34 +475,62 @@ def test_an_invalid_setting_stops_the_cli_with_exit_2_unquoted_after_closing_the
     assert not cli_env.mention(TOKEN)
 
 
-def test_a_setting_comes_from_the_cli_then_the_environment_then_the_toml_file(cli_env, tmp_path, monkeypatch):
-    (tmp_path / "hourly.toml").write_text(_reporting_section(tmp_path / "records.jsonl", 'path = "toml"'))
+@pytest.mark.parametrize(
+    ("arguments", "log_file", "identity"),
+    [
+        pytest.param([], "environment.jsonl", ("site-b", "environment"), id="environment-over-toml"),
+        pytest.param(
+            [
+                *["--connector", "reporting", "installation_id", "site-c"],
+                *["--connector", "reporting", "path", "cli"],
+                *["--connector", "reporting", "log_file", "cli.jsonl"],
+            ],
+            "cli.jsonl",
+            ("site-c", "cli"),
+            id="cli-over-environment-and-toml",
+        ),
+    ],
+)
+def test_each_setting_comes_from_the_cli_then_the_environment_then_the_toml_file(
+    cli_env, tmp_path, monkeypatch, arguments, log_file, identity
+):
+    (tmp_path / "hourly.toml").write_text(_reporting_section(tmp_path / "toml.jsonl", 'path = "toml"'))
     monkeypatch.setenv("NVAB_REPORTING_INSTALLATION_ID", "site-b")
     monkeypatch.setenv("NVAB_REPORTING_PATH", "environment")
+    monkeypatch.setenv("NVAB_REPORTING_LOG_FILE", "environment.jsonl")  # in tmp_path, where the CLI runs
 
-    assert cli.main(["--config", "hourly.toml", "--connector", "reporting", "path", "cli"]) == 0
+    assert cli.main(["--config", "hourly.toml", *arguments]) == 0
 
-    [record] = _records(tmp_path / "records.jsonl")
-    assert (record["installation_id"], record["path"]) == ("site-b", "cli")
+    [record] = _records(tmp_path / log_file)
+    assert (record["installation_id"], record["path"]) == identity
 
 
 def test_each_pass_reports_its_start_with_its_own_identity_before_it_discovers_work(cli_env, tmp_path):
     log_file = tmp_path / "records.jsonl"
     (tmp_path / "daily.toml").write_text(_reporting_section(log_file, 'path = "test"'))
-    (tmp_path / "hourly.conf").write_text(_reporting_section(log_file))
+    (tmp_path / "hourly.toml").write_text(_reporting_section(log_file))
     lines_at_discovery: list[int] = []
     analyze = cli.AttributionOrchestrator.return_value.analyze
     analyze.side_effect = lambda **_: lines_at_discovery.append(len(_records(log_file)))
 
-    assert cli.main(["--config", "daily.toml", "--config", "hourly.conf"]) == 0
+    assert cli.main(["--config", "daily.toml", "--config", "hourly.toml"]) == 0
 
     daily, hourly = _records(log_file)
     assert lines_at_discovery == [1, 2]
     assert (daily["kind"], daily["installation_id"], daily["component"]) == ("pass_started", "site-a", "blueprint")
     assert (daily["path"], daily["seq"], daily["config"]) == ("test", 0, "daily")
-    assert (hourly["seq"], hourly["config"], "path" in hourly) == (0, "hourly.conf", False)
+    assert (hourly["seq"], hourly["config"], "path" in hourly) == (0, "hourly", False)
     assert re.fullmatch(r"[0-9a-f]{32}", daily["pass_id"])
     assert daily["pass_id"] != hourly["pass_id"]
+
+
+def test_a_configuration_file_name_that_does_not_end_in_toml_is_kept_whole_as_config(cli_env, tmp_path):
+    (tmp_path / "hourly.conf").write_text(_reporting_section(tmp_path / "records.jsonl"))
+
+    assert cli.main(["--config", "hourly.conf"]) == 0
+
+    [record] = _records(tmp_path / "records.jsonl")
+    assert record["config"] == "hourly.conf"
 
 
 @pytest.mark.parametrize(

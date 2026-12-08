@@ -141,8 +141,7 @@ each required field that is missing.
 
 A record whose `record_id` a consumer already has is a duplicate of it; keep
 one. Records can arrive out of order: order the records of a pass by `seq`,
-not by `observed_at`, which comes from each producer's own clock and does not
-order records from different machines.
+not by `observed_at`.
 
 ## Record kinds
 

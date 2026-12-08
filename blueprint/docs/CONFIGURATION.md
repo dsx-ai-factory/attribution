@@ -725,8 +725,8 @@ Values that Blueprint accepts:
 - `path` or `log_file` without `installation_id` is invalid.
 
 An invalid value stops Blueprint with exit code 2 before the pass of that
-configuration starts, as any invalid setting does. The message names the
-setting and does not repeat the value.
+configuration starts. The message names the setting and does not repeat the
+value.
 
 The record carries the configuration file name without `.toml` as `config`,
 such as `hourly` for `hourly.toml`. The name follows the label rules. When it
@@ -1415,7 +1415,10 @@ A short-lived run exits after its last job. A scraper sees its metrics only
 while that run is active. To keep a short run's final values, push them as
 described in [Push to an OTLP Receiver](#push-to-an-otlp-receiver).
 
-The scraper sees these names. Request labels are `connector`, `operation`, and
+The table below gives the names that the scraper sees for the connector, query
+result and push failure metrics. The [`[reporting]`](#reporting) and
+[Kafka input consumer](#kafka-input-consumer-metrics) sections give the names
+of their metrics. Request labels are `connector`, `operation`, and
 `error_type` for failures. A label name with a dot, such as `error.type`, uses
 an underscore. Histogram buckets also have the `le` label.
 From OpenTelemetry SDK 1.43 on (Prometheus exporter 0.64b0), the exporter also
