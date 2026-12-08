@@ -1437,8 +1437,10 @@ push is on. The next push that succeeds carries the count to the receiver,
 including the failures of every push dropped since the last success. While a
 receiver stays down, every interval sends a push, which carries the count. No
 later push can carry a failure of the last push. When the last
-push fails, or has not finished when the command exits, Blueprint logs a warning
-whose message starts with `the last metrics push`, and keeps the exit code.
+push fails, or is still sending when the command exits, Blueprint logs a warning
+whose message starts with `the last metrics push`, and keeps the exit code. To
+confirm that pushes reach the receiver, use the delivery check earlier in this
+section.
 
 The exporter applies the standard `OTEL_EXPORTER_OTLP_HEADERS` (put credentials
 here, not in the URL), certificate, client key, client certificate, compression
