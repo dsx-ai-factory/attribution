@@ -93,7 +93,8 @@ wait_for_url "http://127.0.0.1:${web_port}/"
 
 ATTRIBUTION_TEST_SERVICE_URL="http://127.0.0.1:${service_port}" \
 uv run --project blueprint --frozen --extra dev pytest \
-    blueprint/tests/connectors/attribution/test_session_lifecycle.py -q
+    blueprint/tests/connectors/attribution/test_session_lifecycle.py \
+    blueprint/tests/test_metrics_push_integration.py -q
 
 uv run --project blueprint --frozen nvidia-attribution-blueprint \
     --configs blueprint/examples/static/configs \
