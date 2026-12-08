@@ -97,19 +97,35 @@ import json
 import os
 import urllib.error
 import urllib.request
+from http.client import HTTPMessage
+from typing import IO
 
+REQUEST_TIMEOUT_SECONDS = 10
 service_url = f"http://127.0.0.1:{os.environ['END_TO_END_SERVICE_PORT']}"
+
+
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect, so a 3xx raises HTTPError with its own status instead of checking another URL."""
+
+    def redirect_request(
+        self, req: urllib.request.Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage, newurl: str
+    ) -> None:
+        """Return no new request, which makes urllib raise HTTPError for the 3xx answer."""
+        return None
+
+
+opener = urllib.request.build_opener(NoRedirectHandler())
 
 
 def read(path: str) -> str:
     """Return the body of a Service GET that answers 200; exit with the status and body on any other status.
 
     One request, no retry: uvicorn accepts connections only after the application's startup finishes, and
-    /v2/healthz has already answered. Other failures, such as a refused connection, raise. The 10 s timeout
-    applies to each socket operation.
+    /v2/healthz has already answered. Other failures, such as a refused connection, raise. The timeout applies
+    to each socket operation.
     """
     try:
-        with urllib.request.urlopen(f"{service_url}{path}", timeout=10) as response:
+        with opener.open(f"{service_url}{path}", timeout=REQUEST_TIMEOUT_SECONDS) as response:
             status, body = response.status, response.read().decode()
     except urllib.error.HTTPError as error:
         status, body = error.code, error.read().decode()
