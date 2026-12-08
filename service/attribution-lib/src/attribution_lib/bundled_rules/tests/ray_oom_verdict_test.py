@@ -77,3 +77,5 @@ def test_task_oom_error_with_raylet_summary_is_one_fail_user_diagnosis(attribute
     outcome = result.outcome_attr.value()
     assert outcome.outcome == "Fail User"
     assert outcome.root_cause_symptom == _OOM_SYMPTOM
+    # The summary is not failure evidence for the symptom: the task's own error is its only bad source.
+    assert [source.rule for source in result.symptoms[_OOM_SYMPTOM]] == ["RayMemoryMonitorOomKill"]

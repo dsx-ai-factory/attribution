@@ -669,32 +669,41 @@ def test_ray_forwarded_worker_error_blames_the_worker_node_not_the_head(app_tst_
 
 
 @pytest.mark.parametrize(
-    "lines",
+    "lines,event_type",
     [
-        [
-            "ray.exceptions.OutOfMemoryError: 1 worker(s) were killed due to the node running low on memory. "
-            "Memory on the node (IP: {ip}, ID: 5e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a5) "
-            "was 29.12GB used / 30.00GB limit (0.970671)",
-        ],
+        (
+            [
+                "ray.exceptions.OutOfMemoryError: 1 worker(s) were killed due to the node running low on memory. "
+                "Memory on the node (IP: {ip}, ID: 5e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a5) "
+                "was 29.12GB used / 30.00GB limit (0.970671)",
+            ],
+            "Attribution.node.bad",
+        ),
         # Through Ray 2.54 the first line names no node, so the two lines are one kill.
-        [
-            "ray.exceptions.OutOfMemoryError: Task was killed due to the node running low on memory.",
-            "Memory on the node (IP: {ip}, ID: 5e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a5) "
-            "where the task (task ID: 0f1e2d3c4b5a6978ffffffffffffffffffffffff01000000, name=preprocess_shard, "
-            "pid=4321, memory used=12.40GB) was running was 29.12GB / 30.00GB (0.970671), which exceeds the "
-            "memory usage threshold of 0.95. Ray killed this worker "
-            "(ID: b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3) because it was the most recently "
-            "scheduled task; to see more information about memory usage on this node, use "
-            "`ray logs raylet.out -ip {ip}`. To see the logs of the worker, use "
-            "`ray logs worker-b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3*out -ip {ip}. "
-            "Top 10 memory users:",
-        ],
-        [
-            "1 Workers (tasks / actors) killed due to memory pressure (OOM), 0 Workers crashed due to other "
-            "reasons at node (ID: 5e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a5, IP: {ip}) over the "
-            "last time period. To see more information about the Workers killed on this node, use "
-            "`ray logs raylet.out -ip {ip}`",
-        ],
+        (
+            [
+                "ray.exceptions.OutOfMemoryError: Task was killed due to the node running low on memory.",
+                "Memory on the node (IP: {ip}, ID: 5e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a5) "
+                "where the task (task ID: 0f1e2d3c4b5a6978ffffffffffffffffffffffff01000000, name=preprocess_shard, "
+                "pid=4321, memory used=12.40GB) was running was 29.12GB / 30.00GB (0.970671), which exceeds the "
+                "memory usage threshold of 0.95. Ray killed this worker "
+                "(ID: b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3) because it was the most recently "
+                "scheduled task; to see more information about memory usage on this node, use "
+                "`ray logs raylet.out -ip {ip}`. To see the logs of the worker, use "
+                "`ray logs worker-b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3*out -ip {ip}. "
+                "Top 10 memory users:",
+            ],
+            "Attribution.node.bad",
+        ),
+        (
+            [
+                "1 Workers (tasks / actors) killed due to memory pressure (OOM), 0 Workers crashed due to other "
+                "reasons at node (ID: 5e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a5, IP: {ip}) over the "
+                "last time period. To see more information about the Workers killed on this node, use "
+                "`ray logs raylet.out -ip {ip}`",
+            ],
+            "Attribution.node.interesting",
+        ),
     ],
     ids=["memory-monitor-kill", "two-line-kill", "raylet-summary"],
 )
@@ -725,7 +734,7 @@ def test_ray_forwarded_worker_error_blames_the_worker_node_not_the_head(app_tst_
     ],
 )
 def test_ray_oom_kill_blames_the_reported_job_node_not_the_logging_node(
-    app_tst_bldr, simple_job_factory, lines, nodes, ip, mapping, expected_node
+    app_tst_bldr, simple_job_factory, lines, event_type, nodes, ip, mapping, expected_node
 ):
     job_info = simple_job_factory(nodes=nodes)
     # Ray forwards the kill through the driver, so every line is stored under the head node.
@@ -739,7 +748,6 @@ def test_ray_oom_kill_blames_the_reported_job_node_not_the_logging_node(
         "AND r.name IN ('RayMemoryMonitorOomKill', 'RayletOomKillSummary')",
         [],
     )
-    event_type = "Attribution.node.interesting" if "Workers (tasks / actors)" in lines[0] else "Attribution.node.bad"
     assert [(name, json.loads(payload)) for name, payload in rows] == [
         (event_type, {"node": expected_node, "symptom": "OOM kill of user task"})
     ]
