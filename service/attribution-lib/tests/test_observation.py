@@ -426,9 +426,10 @@ class TestTimeseriesEntry:
 
 
 class TestRayPrefix:
-    """A Ray-forwarded applog line belongs to the job node at its prefix's last ip=."""
+    """A Ray-forwarded applog line belongs to the job node at its prefix's last ip=, and to nothing the collector declared."""
 
     WORKER_IP = "192.0.2.24"
+    DRIVER_RESOURCES = [{"kind": "node", "hostname": JOB_NODE}, {"kind": "replica", "name": "head-0"}]
 
     @pytest.mark.parametrize(
         ("nodes", "mapping", "body", "resources", "expected"),
@@ -437,9 +438,9 @@ class TestRayPrefix:
                 [JOB_NODE, OTHER_JOB_NODE],
                 {WORKER_IP: OTHER_JOB_NODE},
                 f"(TrainWorker pid=4321, ip={WORKER_IP}) RuntimeError: boom",
-                NODE_RESOURCE,
+                DRIVER_RESOURCES,
                 OTHER_JOB_NODE,
-                id="mapped_address",
+                id="mapped_address_drops_the_driver_replica",
             ),
             pytest.param(
                 [JOB_NODE, OTHER_JOB_NODE],
@@ -459,6 +460,14 @@ class TestRayPrefix:
                 id="undeclared_node",
             ),
             pytest.param(
+                [JOB_NODE, OTHER_JOB_NODE],
+                {WORKER_IP: OTHER_JOB_NODE},
+                f"(TrainWorker pid=4321, ip={WORKER_IP}) RuntimeError: boom",
+                [{"kind": "node", "hostname": OUT_OF_JOB_NODE}],
+                OTHER_JOB_NODE,
+                id="driver_node_outside_the_job",
+            ),
+            pytest.param(
                 ["198.51.100.7", "198.51.100.8"],
                 {},
                 "(TrainWorker pid=4321, ip=198.51.100.8) RuntimeError: boom",
@@ -470,17 +479,25 @@ class TestRayPrefix:
                 [JOB_NODE, OTHER_JOB_NODE],
                 {},
                 f"(TrainWorker pid=4321, ip={WORKER_IP}) RuntimeError: boom",
-                NODE_RESOURCE,
-                JOB_NODE,
-                id="unmapped_address_keeps_the_collected_node",
+                DRIVER_RESOURCES,
+                None,
+                id="unmapped_address_is_not_the_driver_node",
             ),
             pytest.param(
                 [JOB_NODE, OTHER_JOB_NODE],
                 {WORKER_IP: OUT_OF_JOB_NODE},
                 f"(TrainWorker pid=4321, ip={WORKER_IP}) RuntimeError: boom",
                 NODE_RESOURCE,
+                None,
+                id="address_of_a_node_outside_the_job_is_not_the_driver_node",
+            ),
+            pytest.param(
+                [JOB_NODE, OTHER_JOB_NODE],
+                {WORKER_IP: OTHER_JOB_NODE},
+                "(TrainWorker pid=4321) RuntimeError: boom",
+                NODE_RESOURCE,
                 JOB_NODE,
-                id="address_of_a_node_outside_the_job_keeps_the_collected_node",
+                id="prefix_without_an_address_is_the_driver_node",
             ),
             pytest.param(
                 [JOB_NODE, OTHER_JOB_NODE],
@@ -492,11 +509,27 @@ class TestRayPrefix:
             ),
         ],
     )
-    def test_node(self, simple_job_factory, timezone, nodes, mapping, body, resources, expected):
+    def test_source(self, simple_job_factory, timezone, nodes, mapping, body, resources, expected):
         job_info = simple_job_factory(nodes=nodes)
+        engine = Mock()
         with hostname_mapping(mapping):
-            (made,) = observation_base(job_info, timezone, ObservationSource.APPLOG, [entry(body, resources=resources)])
-            assert made.node(job_info) == expected
+            process_observation_source(
+                event_stream=None,
+                observation_source=observation_base(
+                    job_info, timezone, ObservationSource.APPLOG, [entry(body, resources=resources)]
+                ),
+                job_info=job_info,
+                rules_engine=engine,
+                pre_filtered=True,
+            )
+
+        ((source,), _) = engine.observation_processor.return_value.process_line.call_args
+        if expected is None:
+            assert source.resources == ResourceSetClass.ANY
+            assert source.declared_node is None
+        else:
+            assert source.resources == ResourceSetClass([Node(hostname=expected)])
+            assert source.declared_node == expected
 
 
 METRIC_BODY = "time: 1718452800, metric_name: up, metric_value: 0, threshold: None, cluster: c1, node: x, component: "

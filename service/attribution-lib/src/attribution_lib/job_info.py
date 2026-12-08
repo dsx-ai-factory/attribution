@@ -322,13 +322,11 @@ class JobInfo(NamedTuple):
     def applog_extract_node(self, line: str) -> str:
         """Try to get a valid node out of this applog line, or raise an error.
 
-        A Ray prefix naming a job node wins. NCCL lines often carry both a
-        hostname and an srun rank. Prefer the hostname when it belongs to this
-        job. If it does not (shared cycle logs, fixtures with synthetic
-        hostnames), fall back to the rank so in-job rank prefixes still map.
+        NCCL lines often carry both a hostname and an srun rank. Prefer the
+        hostname when it belongs to this job. If it does not (shared cycle
+        logs, fixtures with synthetic hostnames), fall back to the rank so
+        in-job rank prefixes still map.
         """
-        if (ray_node := self.ray_emitter_node(line)) is not None:
-            return ray_node
         node, rank = utils.applog_extract_node_rank(line)
         if node is not None:
             try:

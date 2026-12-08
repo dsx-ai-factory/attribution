@@ -51,12 +51,14 @@ from attribution_lib.rule_types.definitions import (
     RuleLocation,
 )
 from attribution_lib.rule_types.observation import ObservationProcessor
+from attribution_lib.sources import Source
 from attribution_lib.symptoms.declarations import SymptomDeclaration
 from attribution_lib.symptoms.predicate_registry import SymptomPredicate
+from attribution_lib.utils import ray_prefix_ip
 
 # Bump when extraction output changes without an extractor rule change, such as a
 # fix to timestamp parsing, so that cached events are extracted again.
-_EXTRACTION_VERSION = "3"
+_EXTRACTION_VERSION = "4"
 
 
 @dataclass(frozen=True, slots=True)
@@ -526,6 +528,27 @@ def _node_drop_reason(error: UnknownResourceError) -> DropReason:
     return DropReason.UNKNOWN_NODE if isinstance(error, (UnknownNodeError, InvalidRankError)) else DropReason.NO_NODE
 
 
+def _applog_source_base(entry: EntryProtocol, job_info: JobInfo) -> Source:
+    """The entry's attribution source, on the node of the Ray process that wrote it.
+
+    Ray forwards a process's output to the driver, which logs it under the driver's own pod and node.
+    Ray adds ``ip=`` to the prefix only when the process runs on another node than the driver, so a
+    line with an address belongs to the job node at that address and to nothing the collector declared.
+    That node is also the declared node, because rules read the declared node as the line's writer.
+
+    Raises:
+        UnknownResourceError: When the entry's own resources do not resolve, or when its Ray address
+            is not a job node. The line is then not the driver node's either.
+    """
+    if (ip := ray_prefix_ip(entry.body())) is None:
+        return entry.attribution_source_base(job_info)
+    if (node := job_info.ray_emitter_node(entry.body())) is None:
+        raise UnknownNodeError(ip)
+    return entry.attribution_source_base(None)._replace(
+        resources=ResourceSetClass([NodeResource(hostname=node)]), declared_node=node
+    )
+
+
 def _time_filter_reason(
     entry_time: Optional[datetime],
     time_start: Optional[datetime],
@@ -605,7 +628,10 @@ def process_observation_source(
         # Node resolution and source building
         if fallback_unknown_nodes:
             try:
-                att_src_base = entry.attribution_source_base(job_info)
+                if source_type == ObservationSource.APPLOG:
+                    att_src_base = _applog_source_base(entry, job_info)
+                else:
+                    att_src_base = entry.attribution_source_base(job_info)
             except UnknownResourceError as e:
                 log_ignored_node_line(e, entry, job_info, entry.context().source)
                 att_src_base = entry.attribution_source_base(None)
