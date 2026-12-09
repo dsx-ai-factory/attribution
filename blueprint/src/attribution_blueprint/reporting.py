@@ -12,12 +12,14 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from io import FileIO
 from time import monotonic_ns
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
@@ -43,6 +45,7 @@ from attribution_blueprint.operations import (
     is_identifier,
     is_label,
     new_record,
+    utc_timestamp,
     validate_record,
 )
 from attribution_blueprint.types import ExecutionContext
@@ -50,6 +53,9 @@ from attribution_blueprint.types import ExecutionContext
 if TYPE_CHECKING:  # a run-time import would register the eca framework early and reorder the MCA help
     from attribution_blueprint.connectors.execution_contexts import ExecutionContextAdapter
 
+DEFAULT_HEARTBEAT_SECONDS = 60
+MIN_HEARTBEAT_SECONDS = 10
+MAX_HEARTBEAT_SECONDS = 3600
 _NS_PER_MS = 10**6
 # The identity of an execution in records: each of its names, and the key of the execution context that gives it.
 _EXECUTION_KEYS = (
@@ -84,6 +90,7 @@ class ReportingSettings:
     installation_id: str
     path: str | None = None
     log_file: str | None = None
+    heartbeat_seconds: int = DEFAULT_HEARTBEAT_SECONDS
 
     def __post_init__(self) -> None:
         """Reject an invalid value without quoting it, since it can be a credential set by mistake."""
@@ -93,6 +100,15 @@ class ReportingSettings:
             raise MCAError(f"reporting.path must be {LABEL_RULE}")
         if self.log_file is not None and (not isinstance(self.log_file, str) or self.log_file == ""):
             raise MCAError("reporting.log_file must be a non-empty file path; leave it out to report to stderr")
+        seconds = self.heartbeat_seconds
+        if (
+            isinstance(seconds, bool)
+            or not isinstance(seconds, int)
+            or not MIN_HEARTBEAT_SECONDS <= seconds <= MAX_HEARTBEAT_SECONDS
+        ):
+            raise MCAError(
+                f"reporting.heartbeat_seconds must be an integer from {MIN_HEARTBEAT_SECONDS} to {MAX_HEARTBEAT_SECONDS}"
+            )
 
     @classmethod
     def from_section(cls, section: Mapping[str, object] | None) -> "ReportingSettings | None":
@@ -102,8 +118,35 @@ class ReportingSettings:
         if "installation_id" not in section:
             raise MCAError("reporting.installation_id is required when any reporting setting is set")
         return cls(
-            installation_id=section["installation_id"], path=section.get("path"), log_file=section.get("log_file")
+            installation_id=section["installation_id"],
+            path=section.get("path"),
+            log_file=section.get("log_file"),
+            heartbeat_seconds=_whole_number(section.get("heartbeat_seconds", DEFAULT_HEARTBEAT_SECONDS)),
         )
+
+
+def _whole_number(value: object) -> object:
+    """Return text of ASCII digits, as the environment and --connector give a number, as an int.
+
+    Any other value is returned unchanged, for ``ReportingSettings`` to accept or reject.
+    """
+    if not (isinstance(value, str) and value.isascii() and value.isdigit()):
+        return value
+    try:
+        return int(value)
+    except ValueError:  # more digits than Python converts to an int, which no valid value has
+        return value
+
+
+def _serialized(method: Callable[..., None]) -> Callable[..., None]:
+    """Run ``method`` of a ``RecordLog`` under the log's lock."""
+
+    @functools.wraps(method)
+    def serialized(self: "RecordLog", *args: object, **kwargs: object) -> None:
+        with self._lock:
+            method(self, *args, **kwargs)
+
+    return serialized
 
 
 class RecordLog:
@@ -131,10 +174,11 @@ class RecordLog:
     drops the record instead of waiting for a reader, and so does a FIFO
     whose reader has stopped reading, once its buffer is full.
 
-    Writes from several threads must be serialized by the caller.
+    Threads can share it: one lock serializes ``add_config``, ``write``, ``drop`` and ``close``.
     """
 
     def __init__(self, log_file: str | None) -> None:
+        self._lock = threading.RLock()  # re-entrant, since write and close drop records under it
         self._log_file = log_file
         self._file: FileIO | None = None
         self._opened: os.stat_result | None = None
@@ -142,6 +186,7 @@ class RecordLog:
         self.dropped = 0
         self._metrics_failed = False
 
+    @_serialized
     def add_config(self, config_name: str | None) -> None:
         """Name a pass that reports to this log in its warnings: by ``config_name`` if it is a label, else ``none``.
 
@@ -150,6 +195,7 @@ class RecordLog:
         """
         self._configs[config_name if is_label(config_name) else _NO_CONFIG] = None
 
+    @_serialized
     def write(self, record: OperationalRecord) -> None:
         """Append ``record`` as one line, or drop and count it if it is invalid or cannot be written."""
         if validate_record(record):
@@ -168,6 +214,7 @@ class RecordLog:
         except (OSError, ValueError) as error:  # ValueError: such as for a path with a null byte
             self.drop(error)
 
+    @_serialized
     def close(self) -> None:
         """Close the file, and log how many records were dropped, if any.
 
@@ -217,6 +264,7 @@ class RecordLog:
         if file is not None:
             file.close()
 
+    @_serialized
     def drop(self, error: Exception) -> None:
         """Count a record that was invalid or could not be built or written as dropped, and warn on the first one.
 
@@ -321,6 +369,28 @@ def _contained(method: Callable[..., None]) -> Callable[..., None]:
     return contained
 
 
+class _Heartbeat:
+    """Call ``beat`` every ``seconds`` on a daemon thread, which never delays the exit of the process, until stopped."""
+
+    def __init__(self, beat: Callable[[], None], seconds: float) -> None:
+        self._beat = beat
+        self._seconds = seconds
+        self._stopped = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="reporting-heartbeat", daemon=True)
+
+    def start(self) -> None:
+        """Start the thread."""
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop the thread after any beat in progress, without waiting for it."""
+        self._stopped.set()
+
+    def _run(self) -> None:
+        while not self._stopped.wait(self._seconds):
+            self._beat()
+
+
 class _StageClock:
     """Measure the time spent in each stage with a monotonic clock, from the stage that it is made in.
 
@@ -384,7 +454,7 @@ class SkipCountingAdapter(Protocol):
 
 
 class PassReporter:
-    """Report one pass in records and metrics, as the orchestrator tells it: its start, its executions and its end.
+    """Report one pass in records and metrics, as the orchestrator tells it: its start, heartbeats, executions and end.
 
     A pass whose configuration never ran is reported by ``skipped`` instead.
     """
@@ -410,14 +480,22 @@ class PassReporter:
         self._execution: _Execution | None = None
         self._stage = Stage.DISCOVER
         self._discovered: int | None = None
+        # Orders the seq of the records of the pass, and pairs each heartbeat's stage with its progress_at, since the
+        # heartbeat thread also writes records. Re-entrant, so a method that holds it can call another that takes it.
+        self._lock = threading.RLock()
+        self._finished = False
         self._stats: Mapping[str, int] | None = None
+        self._progress_at: datetime | None = None
+        self._snapshot = self._pass_counts(dict.fromkeys(Count, 0))
+        self._heartbeat = _Heartbeat(self.beat, settings.heartbeat_seconds)
 
     @_contained
     def pass_started(self) -> None:
-        """Report that the pass started, as its first record."""
+        """Report that the pass started, as its first record, then start its heartbeats."""
         self._pass_id = uuid.uuid4().hex  # inside the boundary, so a failure drops the record and is counted
         self._emit(Kind.PASS_STARTED, "started")
         self._metrics.started()
+        self._heartbeat.start()
 
     @_contained
     def skipped(self) -> None:
@@ -428,11 +506,12 @@ class PassReporter:
 
     @_contained
     def discovered(self, stats: Mapping[str, int]) -> None:
-        """Note how many executions discovery returned, or that it did not complete, which is progress."""
+        """Note how many executions discovery returned, or that it did not complete, which is progress; then beat."""
         incomplete = any(adapter.discovery_incomplete for adapter in self._adapters)
         self._discovered = None if incomplete else stats["attempted"]
         self._stats = stats
         self._progressed()
+        self.beat()
 
     @_contained
     def context_started(self, ctx: ExecutionContext) -> None:
@@ -477,14 +556,28 @@ class PassReporter:
     def closing_outputs(self) -> None:
         """Count the time that the pass spends closing its outputs, such as flushing them, in its output stage.
 
-        The stage that the pass reports if it fails stays the one where it stopped.
+        The stage that the pass reports if it fails stays the one where it stopped, and progress does not move.
         """
         self._clock.enter(Stage.OUTPUT)
         self._metrics.entered(Stage.OUTPUT)
 
     @_contained
+    def beat(self) -> None:
+        """Report that the pass is still running, with when it last progressed and its counts then."""
+        with self._lock:
+            if self._finished:
+                return
+            fields: dict[str, object] = {"stage": self._clock.stage}
+            if self._progress_at is not None:
+                fields["progress_at"] = utc_timestamp(self._progress_at)
+            self._write(Kind.HEARTBEAT, "running", **fields, **self._snapshot)
+
+    @_contained
     def pass_finished(self, stats: Mapping[str, int], *, error: BaseException | None = None) -> None:
         """Report how the pass ended: interrupted, stopped by ``error``, discovery incomplete, or as ``stats`` say."""
+        with self._lock:  # first, so that no heartbeat follows, even if the record cannot be built
+            self._finished = True
+        self._heartbeat.stop()
         fields: dict[str, object] = {"counts": self._pass_counts(stats)}
         if self._counting:
             fields["skipped_events"] = self._skipped_events()
@@ -504,15 +597,18 @@ class PassReporter:
 
     def _enter(self, stage: Stage) -> None:
         """Note that the pass is in ``stage`` now, which is progress."""
-        self._stage = stage
-        self._progressed()
-        self._clock.enter(stage)
-        self._metrics.entered(stage)
+        with self._lock:  # so that no heartbeat pairs the new stage with the progress before it
+            self._stage = stage
+            self._progressed()
+            self._clock.enter(stage)
+            self._metrics.entered(stage)
 
     @_contained
     def _progressed(self) -> None:
-        """Note that the pass progressed now: show its counts in its metrics."""
-        self._metrics.progressed(self._pass_counts(self._stats))
+        """Note that the pass progressed now, and its counts then, for its next heartbeats and its metrics."""
+        with self._lock:
+            self._progress_at, self._snapshot = datetime.now(UTC), self._pass_counts(self._stats)
+            self._metrics.progressed(self._snapshot, self._progress_at.timestamp())
 
     def _pass_counts(self, stats: Mapping[str, int]) -> dict[str, int | None]:
         """Return the pass's ``counts`` from its run statistics, with ``discovered`` None when it was not measured."""
@@ -540,6 +636,11 @@ class PassReporter:
         self._metrics.finished(record)
 
     def _emit(self, kind: Kind, status: str, **fields: object) -> OperationalRecord:
+        with self._lock:
+            return self._write(kind, status, **fields)
+
+    def _write(self, kind: Kind, status: str, **fields: object) -> OperationalRecord:
+        """Number, build and write a record. The caller holds the lock."""
         seq, self._seq = self._seq, self._seq + 1  # taken before the record is built, so a dropped record leaves a gap
         record = new_record(
             kind,
