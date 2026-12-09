@@ -292,6 +292,11 @@ def error_reason(code: ReasonCode, error: BaseException) -> Reason:
     return reason
 
 
+def is_count(value: object) -> TypeGuard[int]:
+    """Return True if records accept ``value`` as a count: an integer from 0 to 2^53 - 1 that is not a bool."""
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX_COUNT
+
+
 def is_label(value: object) -> TypeGuard[str]:
     """Return True if records accept ``value`` as a label: the label format, and no credential-like text."""
     return isinstance(value, str) and _LABEL.fullmatch(value) is not None and not contains_credential(value)
@@ -336,7 +341,7 @@ def _format_problems(record: dict[str, object]) -> list[str]:
         if key in record:
             problems += _text_problems(key, record[key], pattern)
     for key in ("seq", "duration_ms"):
-        if key in record and not _is_count(record[key]):
+        if key in record and not is_count(record[key]):
             problems.append(f"{key} must be an integer from 0 to {_MAX_COUNT}")
     if "observed_at" in record and not _is_timestamp(record["observed_at"]):
         problems.append("observed_at must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp")
@@ -386,7 +391,7 @@ def _named_counts_problems(field: str, value: Mapping[object, object], names: Co
         choice = _as_choice(name, names)
         if choice is None:
             problems.append(f"{field} has an undocumented name {_shown(name)}")
-        elif not _is_count(count):
+        elif not is_count(count):
             problems.append(f"{field}.{choice} must be an integer from 0 to {_MAX_COUNT}")
     return problems
 
@@ -408,10 +413,6 @@ def _details_problems(details: object) -> list[str]:
     if not isinstance(details, dict) or details.keys() != _DETAILS_FIELDS:
         return ["reason.details must be an object with error_type only"]
     return _text_problems("reason.details.error_type", details["error_type"], _ERROR_TYPE)
-
-
-def _is_count(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX_COUNT
 
 
 def _as_choice(value: object, choices: Collection[str]) -> str | None:
