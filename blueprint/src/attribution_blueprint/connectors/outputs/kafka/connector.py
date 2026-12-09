@@ -12,30 +12,48 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Any, Callable, Protocol
+from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
 from attribution_blueprint.telemetry import track
 from attribution_blueprint.types import ExecutionContext, context_run_id
+
+if TYPE_CHECKING:
+    from confluent_kafka import KafkaError, Message
 
 EVENT_TYPE = "com.nvidia.attribution.job.attributed.v1"
 EVENT_SOURCE = "/attribution/blueprint"
 DEFAULT_MAX_MESSAGE_BYTES = 64 * 1024
 _SUMMARY_FIELDS = ("terminal_state", "sub_domain", "tenant_sre_action", "cloud_operator_sre_action")
 _REPORT_FIELDS = ("connector_reports", "ingestion_reports", "evidence_status")
+# The client gives up after message.timeout.ms, which may be after the broker stored the record.
+_MESSAGE_TIMED_OUT = "_MSG_TIMED_OUT"
 
 
 class KafkaProducer(Protocol):
     """The native producer operations needed by this sink."""
 
-    def produce(self, topic: str, *, key: bytes, value: bytes, headers: list, on_delivery: Callable) -> None: ...
+    def produce(
+        self,
+        topic: str,
+        *,
+        key: bytes,
+        value: bytes,
+        headers: list[tuple[str, str]],
+        on_delivery: Callable[[KafkaError | None, Message], None],
+    ) -> None: ...
 
     def flush(self, timeout: float) -> int: ...
 
 
 class KafkaOutputError(RuntimeError):
     """Publishing a result failed or its delivery could not be confirmed."""
+
+
+class KafkaDeliveryUncertainError(KafkaOutputError):
+    """No acknowledgement arrived, but the broker may still have stored the record."""
 
 
 def _validate_options(topic: str, event_type: str, source: str, max_bytes: int, timeout: float) -> None:
@@ -115,7 +133,7 @@ class KafkaOutput:
                 f"output.kafka event is {len(value)} bytes, over max_message_bytes={self._max_bytes}"
             )
         with track("kafka", "produce"):
-            delivery: list[Any] = []
+            delivery: list[KafkaError | None] = []
             self._producer.produce(
                 self._topic,
                 key=str(context_run_id(context)).encode(),
@@ -125,10 +143,12 @@ class KafkaOutput:
             )
             remaining = self._producer.flush(self._timeout)
             if not delivery:
-                raise KafkaOutputError(
+                raise KafkaDeliveryUncertainError(
                     f"output.kafka delivery unconfirmed after {self._timeout}s ({remaining} pending)"
                 )
             if delivery[0] is not None:
+                if delivery[0].name() == _MESSAGE_TIMED_OUT:
+                    raise KafkaDeliveryUncertainError(f"output.kafka delivery uncertain: {delivery[0]}")
                 raise KafkaOutputError(f"output.kafka delivery failed: {delivery[0]}")
 
     def close(self) -> None:
@@ -138,4 +158,6 @@ class KafkaOutput:
         self._closed = True
         remaining = self._producer.flush(self._timeout)
         if remaining:
-            raise KafkaOutputError(f"output.kafka close left {remaining} records pending; delivery is uncertain")
+            raise KafkaDeliveryUncertainError(
+                f"output.kafka close left {remaining} records pending; delivery is uncertain"
+            )

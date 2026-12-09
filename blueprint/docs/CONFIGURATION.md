@@ -685,6 +685,83 @@ gpus_per_node = 8
 For `nodes = ["node-a", "node-b"]`, the service v2 payload contains
 `{"node-a": [0, 1, 2, 3, 4, 5, 6, 7], "node-b": [8, 9, 10, 11, 12, 13, 14, 15]}`.
 
+### `[reporting]`
+
+Optional. With `installation_id` set, Blueprint writes a `pass_started`
+[operational status record](./operational_status.md) at the start of each
+pass, as one JSON line, for a log collector to read. The record identifies the
+installation, the pass and its configuration, as
+[How a record identifies what it describes](./operational_status.md#how-a-record-identifies-what-it-describes)
+explains. When neither the TOML file, the environment nor the CLI sets a
+reporting value, Blueprint writes no records and logs nothing about
+reporting.
+
+| Field | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `installation_id` | Yes, to turn reporting on | None | Stable ID of this deployment, such as `example-slurm`. |
+| `path` | No | None | Processing-path label, such as `production` or `test`. Without it, records have no path label, which does not mean `production`. |
+| `log_file` | No | Standard error | File that records are appended to. Without it, records go to standard error, among Blueprint's own log lines. |
+
+```toml
+[reporting]
+installation_id = "example-slurm"
+path = "production"
+log_file = "/var/log/attribution/records.jsonl"
+```
+
+As for every setting, `NVAB_REPORTING_INSTALLATION_ID`, `NVAB_REPORTING_PATH`
+and `NVAB_REPORTING_LOG_FILE` override the TOML file, and
+`--connector reporting <key> <value>` overrides both:
+`CLI > environment > TOML > built-in defaults`.
+
+Values that Blueprint accepts:
+
+- `installation_id` and `path` are labels: 1 to 64 ASCII letters, digits, `.`,
+  `_` and `-`, starting with a letter or digit, with no credential-like text,
+  such as an access token. In TOML they are strings, so
+  `installation_id = 123` is invalid.
+- `log_file` is a string that is not empty. Leave it out to write to standard
+  error. Blueprint does not check that it differs from the other files that
+  it reads or writes. A record appended to a configuration file makes the
+  next read of that file stop Blueprint with exit code 2. To recover, remove
+  the appended record lines from that file, or restore it, and set `log_file`
+  to a file that Blueprint does not read.
+- `path` or `log_file` without `installation_id` is invalid.
+
+An invalid value stops Blueprint with exit code 2 before the pass of that
+configuration starts. The message names the setting and does not repeat the
+value.
+
+The record carries the configuration file name without `.toml` as `config`,
+such as `hourly` for `hourly.toml`. The name follows the label rules. When it
+does not, such as for `nightly run.toml`, the record leaves `config` out and
+Blueprint logs a warning at the start of the pass. Rename the file to tell
+the passes of different configurations apart.
+
+Each record is in the log file as soon as it is written. Rotation by renaming
+or removing the file is safe: Blueprint opens the path again before its next
+record. With `copytruncate`, a record written between the copy and the
+truncation is lost.
+
+A record that is invalid or cannot be built or written is dropped, and the pass continues.
+Blueprint logs a warning that names the error class at the first drop for
+each log file or standard error, and, when the command ends, unless a signal
+such as SIGTERM stops it, how many records each one dropped. Each of these
+warnings ends with the `config` of each pass so far whose records go to that
+log file or standard error, once each, such as `(config: hourly, nightly)`,
+with `none` for a pass whose records carry no `config` and for a configuration
+named `none`. With
+[metrics](#connector-metrics) on, Blueprint records these metrics:
+
+| Metric | Type | Unit | Labels | Meaning |
+| --- | --- | --- | --- | --- |
+| `attribution.reporting.dropped` | Counter | `{record}` | None | Operational records that were invalid or could not be built or written; no sample until the process drops a record, so `increase()` does not see the first drop: use the last-drop gauge to detect it |
+| `attribution.reporting.last_dropped.timestamp` | Gauge | `s` | None | Unix time of the last drop; no sample until the process drops a record |
+
+On the [built-in scrape endpoint](#built-in-scrape-endpoint) they are
+`attribution_reporting_dropped_total` and
+`attribution_reporting_last_dropped_timestamp_seconds`.
+
 ### `[output.<name>]`
 
 Outputs are named instances. The instance name is yours, such as `db`, `console`, or `primary`. The name `component` and names starting with `_` are reserved.
@@ -1281,7 +1358,13 @@ uppercase HTTP method, so resource IDs do not become labels.
 Response size measures the decoded body, not compressed bytes on the wire.
 It includes the body of an error response.
 Command calls measure encoded stdout. Streamed HTTP responses omit size.
-Kafka output records no response size.
+Kafka output records no response size. Its `error.type` is
+`KafkaDeliveryUncertainError` when a write gets no delivery report or a
+`_MSG_TIMED_OUT` report, and `KafkaOutputError` for any other delivery report
+error. For the cases, refer to
+[delivery behavior](output_schema.md#delivery-behavior). Closing the output is
+not measured; a record still pending at close belongs to a write that already
+raised and was counted then.
 Kubernetes watch and log-follow calls record no response size, because their bodies are streams that the metrics must not read.
 The Kafka input consumer has its own metrics, described in
 [Kafka Input Consumer Metrics](#kafka-input-consumer-metrics).
@@ -1346,7 +1429,10 @@ A short-lived run exits after its last job. A scraper sees its metrics only
 while that run is active. To keep a short run's final values, push them as
 described in [Push to an OTLP Receiver](#push-to-an-otlp-receiver).
 
-The scraper sees these names. Request labels are `connector`, `operation`, and
+The table below gives the names that the scraper sees for the connector, query
+result and push failure metrics. The [`[reporting]`](#reporting) and
+[Kafka input consumer](#kafka-input-consumer-metrics) sections give the names
+of their metrics. Request labels are `connector`, `operation`, and
 `error_type` for failures. A label name with a dot, such as `error.type`, uses
 an underscore. Histogram buckets also have the `le` label.
 From OpenTelemetry SDK 1.43 on (Prometheus exporter 0.64b0), the exporter also

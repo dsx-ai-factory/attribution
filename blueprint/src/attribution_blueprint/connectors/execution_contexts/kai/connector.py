@@ -46,9 +46,10 @@ DynamoGraphDeployment; the owner must still exist with the same UID.
 Discovery reads only the owner resource kind referenced by each PodGroup
 (`get` on that owner resource, plus `list` on `batch/v1` Jobs when the
 owner is a JobSet). Owner lookups that return NotFound are skipped as
-absent. An owner read denied with Forbidden (403) logs a warning, skips
-that PodGroup or takes it only from retained history, and sets
-`discovery_incomplete`; any other failed owner read raises.
+absent. An owner read denied with Forbidden (403), or an owner lookup
+answered with a 404 that does not name the owner, logs a warning,
+skips that PodGroup or takes it only from retained history, and
+sets `discovery_incomplete`; any other failed owner read raises.
 """
 
 from __future__ import annotations
@@ -1317,7 +1318,9 @@ class KaiExecutionContextAdapter:
     def discover_by_ids(self, ids: list[str]) -> list[KaiExecutionContext]:
         """Look up PodGroups by `<namespace>/<name>` (or bare `<name>` when the
         adapter is namespace-scoped). Failed lookups use retained history when
-        available; otherwise missing PodGroups are skipped and other errors raise."""
+        available; otherwise a PodGroup that the API reports as NotFound is skipped,
+        a 404 that does not name it is skipped and sets `discovery_incomplete`, and
+        other errors raise."""
         self.discovery_incomplete = False
         podgroups: list[dict] = []
         retained_evidence: list[_WorkloadEvidence] = []
@@ -1355,6 +1358,11 @@ class KaiExecutionContextAdapter:
                         self.discovery_incomplete = True
                     continue
                 if error.status == _HTTP_NOT_FOUND:
+                    if not error.object_missing:
+                        # A path the server does not serve, such as an API version removed while a cached API
+                        # discovery still lists it: the PodGroup may exist, so discovery is not complete.
+                        logger.warning(f"live PodGroup lookup failed for {ns}/{name}: {error}; skipping it")
+                        self.discovery_incomplete = True
                     continue
                 raise
             if obj is not None:
@@ -1565,10 +1573,10 @@ class KaiExecutionContextAdapter:
         owner: dict,
         owner_resource: str,
     ) -> dict | None:
-        """Fetch the live owner object, falling back to group lookup if a version is unserved.
+        """Fetch the live owner object, falling back to group lookup if the client cannot resolve its version.
 
-        Returns None when the owner is NotFound (404); other API errors (including
-        403 Forbidden, handled per PodGroup by `_collect_live_podgroup`) raise.
+        Returns None for a 404, setting `discovery_incomplete` when it does not name the owner;
+        other API errors (including 403 Forbidden, handled per PodGroup by `_collect_live_podgroup`) raise.
         """
         if not namespace:
             return None
@@ -1591,6 +1599,14 @@ class KaiExecutionContextAdapter:
                     continue
                 if error.status != _HTTP_NOT_FOUND:
                     raise
+                if not error.object_missing:
+                    # A path the server does not serve, such as an owner API version removed while a cached API
+                    # discovery still lists it: the owner may exist, so discovery is not complete.
+                    logger.warning(
+                        f"owner {owner['kind']} {owner['name']!r} lookup in {namespace} failed: {error}; "
+                        "skipping its PodGroup"
+                    )
+                    self.discovery_incomplete = True
                 return None
         return None
 

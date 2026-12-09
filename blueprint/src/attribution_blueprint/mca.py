@@ -34,6 +34,7 @@ from attribution_blueprint.connectors.metrics import MetricsConnector
 from attribution_blueprint.connectors.outputs import OutputConnector
 from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.mca_registry import _PARAM
+from attribution_blueprint.reporting import ReportingSettings
 from attribution_blueprint.types import Source
 
 # --- Schema ------------------------------------------------------------------
@@ -51,6 +52,11 @@ if "attribution" not in _registry._FRAMEWORKS:
     )
 if "workload" not in _registry._FRAMEWORKS:
     _registry.register_framework(name="workload", direct_params={"gpus_per_node": _PARAM})
+if "reporting" not in _registry._FRAMEWORKS:
+    _registry.register_framework(
+        name="reporting",
+        direct_params={"installation_id": _PARAM, "path": _PARAM, "log_file": _PARAM},
+    )
 
 # Auto-discover every connector package under attribution_blueprint.connectors.
 # Each package registers its framework and/or component via side-effect imports
@@ -515,6 +521,9 @@ def deep_merge(*sources: dict, _path: tuple[str, ...] = ()) -> dict:
     Emits a debug log whenever a non-dict leaf is replaced by a later source so
     users can trace where an unexpected setting came from. `_path` is private
     and only used by the recursive call to surface the full dotted key.
+
+    The log leaves out the values of `[reporting]` settings, since one can be a
+    credential set by mistake.
     """
     result: dict = {}
     for src in sources:
@@ -526,12 +535,11 @@ def deep_merge(*sources: dict, _path: tuple[str, ...] = ()) -> dict:
                 result[k] = deep_merge(result[k], v, _path=sub_path)
             else:
                 if k in result and result[k] != v:
-                    logger.debug(
-                        "settings overwrite {}: {!r} -> {!r}",
-                        ".".join(sub_path),
-                        result[k],
-                        v,
-                    )
+                    key = ".".join(sub_path)
+                    if sub_path[0] == "reporting":
+                        logger.debug("settings overwrite {}", key)
+                    else:
+                        logger.debug("settings overwrite {}: {!r} -> {!r}", key, result[k], v)
                 result[k] = v
     return result
 
@@ -559,6 +567,7 @@ class Config:
     log_connectors: list[LogConnector]
     metrics_connectors: list[MetricsConnector]
     gpus_per_node: int | None = None
+    reporting: ReportingSettings | None = None
 
 
 def _coerce_int(value: Any, field: str) -> int:
@@ -616,6 +625,8 @@ def _component_or_raise(framework: str, name: str):
 
 
 def build_config(merged: dict) -> Config:
+    reporting = ReportingSettings.from_section(merged.get("reporting"))
+
     attr = merged.get("attribution") or {}
     service_url = attr.get("service_url", "http://localhost:8080")
     timeout = _coerce_float(attr.get("timeout_seconds", 60.0), "attribution.timeout_seconds")
@@ -648,6 +659,7 @@ def build_config(merged: dict) -> Config:
         log_connectors=log_connectors,
         metrics_connectors=metrics_connectors,
         gpus_per_node=gpus_per_node,
+        reporting=reporting,
     )
 
 
