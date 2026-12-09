@@ -7,15 +7,19 @@ Each record is one JSON line, for a log collector to read.
 """
 
 import errno
+import functools
 import json
 import os
+import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from io import FileIO
+from time import monotonic_ns
+from typing import TYPE_CHECKING
 
 from loguru import logger
 from opentelemetry import metrics
@@ -26,13 +30,23 @@ from attribution_blueprint.observer import NO_REPORTING, PassObserver
 from attribution_blueprint.operations import (
     LABEL_RULE,
     Component,
+    Count,
     InvalidRecordError,
     Kind,
     OperationalRecord,
+    ReasonCode,
+    Stage,
+    error_reason,
     is_label,
     new_record,
     validate_record,
 )
+from attribution_blueprint.types import ExecutionContext
+
+if TYPE_CHECKING:  # a run-time import would register the eca framework early and reorder the MCA help
+    from attribution_blueprint.connectors.execution_contexts import ExecutionContextAdapter
+
+_NS_PER_MS = 10**6
 
 _meter = metrics.get_meter("attribution_blueprint")
 _dropped = _meter.create_counter(
@@ -286,35 +300,141 @@ def _config_label(config_name: str | None) -> str | None:
     return None
 
 
-class PassReporter:
-    """Report one pass in operational status records, as the orchestrator tells it: its start."""
+def _contained(method: Callable[..., None]) -> Callable[..., None]:
+    """Keep a reporting failure inside the reporter: the record is counted as dropped, never raised."""
 
-    def __init__(self, settings: ReportingSettings, log: RecordLog, config_name: str | None) -> None:
+    @functools.wraps(method)
+    def contained(self: "PassReporter", *args: object, **kwargs: object) -> None:
+        try:
+            method(self, *args, **kwargs)
+        except Exception as error:  # the boundary between reporting and the pass: reporting never stops attribution
+            self._log.drop(error)  # logs the error class only, since a traceback can show a rejected value
+
+    return contained
+
+
+class PassReporter:
+    """Report one pass in operational status records, as the orchestrator tells it: its start and how it ends."""
+
+    def __init__(
+        self,
+        settings: ReportingSettings,
+        log: RecordLog,
+        config_name: str | None,
+        adapters: Sequence["ExecutionContextAdapter"],
+    ) -> None:
         self._settings = settings
         self._log = log
         log.add_config(config_name)
         self._config = _config_label(config_name)
+        self._pass_id: str | None = None
+        self._adapters = adapters
+        self._seq = 0
+        self._started_ns = monotonic_ns()
+        self._stage = Stage.DISCOVER
+        self._discovered: int | None = None
 
+    @_contained
     def pass_started(self) -> None:
-        """Report that the pass started, as its first record: ``seq`` 0 and a new ``pass_id``."""
-        try:
-            record = new_record(
-                Kind.PASS_STARTED,
-                installation_id=self._settings.installation_id,
-                component=Component.BLUEPRINT,
-                path=self._settings.path,
-                status="started",
-                pass_id=uuid.uuid4().hex,
-                seq=0,
-                config=self._config,
-            )
-            self._log.write(record)
-        except Exception as error:  # the boundary between reporting and the pass: reporting never stops attribution
-            self._log.drop(error)  # logs the error class only, since a traceback can show a rejected value
+        """Report that the pass started, as its first record."""
+        self._pass_id = uuid.uuid4().hex  # inside the boundary, so a failure drops the record and is counted
+        self._emit(Kind.PASS_STARTED, "started")
+
+    @_contained
+    def discovered(self, stats: Mapping[str, int]) -> None:
+        """Note how many executions discovery returned, or that it did not complete."""
+        incomplete = any(adapter.discovery_incomplete for adapter in self._adapters)
+        self._discovered = None if incomplete else stats["attempted"]
+
+    def context_started(self, ctx: ExecutionContext) -> None:
+        """Note that the pass collects evidence for a new execution."""
+        self._stage = Stage.COLLECT
+
+    def entered(self, stage: Stage) -> None:
+        """Note the stage of the execution in processing."""
+        self._stage = stage
+
+    @_contained
+    def pass_finished(self, stats: Mapping[str, int], *, error: BaseException | None = None) -> None:
+        """Report how the pass ended: interrupted, stopped by ``error``, discovery incomplete, or as ``stats`` say."""
+        fields = self._pass_counts(stats)
+        if isinstance(error, KeyboardInterrupt):
+            self._finish("interrupted", stage=self._stage, **fields)
+            return
+        if error is not None:
+            self._finish("failed", stage=self._stage, reason=error_reason(error_code(error), error), **fields)
+            return
+        if self._discovered is None:  # discovery returned, but did not complete
+            self._finish("failed", stage=Stage.DISCOVER, reason={"code": ReasonCode.DISCOVERY_INCOMPLETE}, **fields)
+            return
+        status, code = pass_outcome(stats)
+        if code is not None:
+            fields["reason"] = {"code": code}
+        self._finish(status, **fields)
+
+    def _pass_counts(self, stats: Mapping[str, int]) -> dict[str, object]:
+        """Return the pass's ``counts`` from its run statistics, and ``unavailable`` if it could not measure one."""
+        counts: dict[str, int] = {name: stats[name] for name in Count if name is not Count.DISCOVERED}
+        if self._discovered is None:
+            return {"counts": counts, "unavailable": [Count.DISCOVERED]}
+        return {"counts": {Count.DISCOVERED: self._discovered, **counts}}
+
+    def _finish(self, status: str, **fields: object) -> None:
+        self._emit(Kind.PASS_FINISHED, status, duration_ms=(monotonic_ns() - self._started_ns) // _NS_PER_MS, **fields)
+
+    def _emit(self, kind: Kind, status: str, **fields: object) -> None:
+        seq, self._seq = self._seq, self._seq + 1  # taken before the record is built, so a dropped record leaves a gap
+        record = new_record(
+            kind,
+            installation_id=self._settings.installation_id,
+            component=Component.BLUEPRINT,
+            path=self._settings.path,
+            status=status,
+            pass_id=self._pass_id,
+            seq=seq,
+            config=self._config,
+            **fields,
+        )
+        self._log.write(record)
 
 
-def pass_observer(settings: ReportingSettings | None, logs: RecordLogs, config_name: str | None) -> PassObserver:
-    """Return the observer that reports a pass of the configuration ``config_name``, or NO_REPORTING if it is off."""
+def pass_observer(
+    settings: ReportingSettings | None,
+    logs: RecordLogs,
+    config_name: str | None,
+    adapters: Sequence["ExecutionContextAdapter"],
+) -> PassObserver:
+    """Return the observer that reports a pass of the configuration ``config_name``, or NO_REPORTING if it is off.
+
+    ``adapters`` are the execution context adapters of the pass, which say whether its discovery completed. An
+    observer that reports is for one pass only, so each pass gets its own.
+    """
     if settings is None:
         return NO_REPORTING
-    return PassReporter(settings, logs.get(settings.log_file), config_name)
+    return PassReporter(settings, logs.get(settings.log_file), config_name, adapters)
+
+
+def pass_outcome(stats: Mapping[str, int]) -> tuple[str, ReasonCode | None]:
+    """Return the status and reason code of a pass whose discovery completed, from its counts."""
+    # Every discovered execution starts in a pass that ends normally, so started equals the discovered count here.
+    if stats[Count.STARTED] == 0:
+        return "no_work", None
+    status = "partial" if stats[Count.SUCCEEDED] > 0 else "failed"
+    if stats[Count.FAILED] > 0:
+        return status, ReasonCode.CONTEXTS_FAILED
+    if stats[Count.ATTRIBUTED] > stats[Count.SUCCEEDED]:
+        return status, ReasonCode.NO_OUTPUT_ACCEPTED
+    if stats[Count.SUCCEEDED] > 0:
+        return "succeeded", None
+    return "failed", ReasonCode.SESSION_CONFLICT
+
+
+def error_code(error: BaseException) -> ReasonCode:
+    """Return the reason code of an error that ended a pass."""
+    if isinstance(error, FileNotFoundError):
+        return ReasonCode.MISSING_FILE
+    if isinstance(error, PermissionError):
+        return ReasonCode.PERMISSION_DENIED
+    if isinstance(error, TimeoutError | subprocess.TimeoutExpired):
+        return ReasonCode.TIMEOUT
+    return ReasonCode.EXCEPTION
