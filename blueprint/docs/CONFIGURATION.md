@@ -773,6 +773,7 @@ record. With `copytruncate`, a record written between the copy and the
 truncation is lost.
 
 A record that is invalid or cannot be built or written is dropped, and the pass continues.
+A failure to update a metric is not a dropped record.
 Blueprint logs a warning that names the error class at the first drop for
 each log file or standard error, and, when the command ends, unless a signal
 such as SIGTERM stops it, how many records each one dropped. Each of these
@@ -789,7 +790,94 @@ named `none`. With
 
 On the [built-in scrape endpoint](#built-in-scrape-endpoint) they are
 `attribution_reporting_dropped_total` and
-`attribution_reporting_last_dropped_timestamp_seconds`.
+`attribution_reporting_last_dropped_timestamp_seconds`. The first failure to
+update them is logged for each log file or standard error, as a warning that
+names the error class, and the command continues.
+
+#### Signals that reporting reuses
+
+The records and metrics of a pass build on the processing counters and logs
+that Blueprint already has, and do not count the same thing twice:
+
+| Existing signal | What it gives | Pass records and metrics |
+| --- | --- | --- |
+| `AttributionOrchestrator.last_run_stats` | The counts of the executions of each pass, which also decide the exit code | Give these counts as `counts`, with its `attempted` as `discovered` when discovery completed |
+| The `discovery_incomplete` flag of the execution context adapters | That discovery did not complete, which also makes the exit code `1` | End the pass `failed` with `discovery_incomplete`, and list `discovered` as unavailable |
+| [Connector metrics](#connector-metrics), such as `attribution.connector.requests` | Requests, successes and errors of each connector | Leave them unchanged, beside the pass metrics |
+| `attribution.reporting.dropped` and `attribution.reporting.last_dropped.timestamp` | Records that reporting dropped | Keep their names and values |
+| The `Attribution complete: N/M execution contexts succeeded.` line logged after a pass whose discovery returned executions. With more than one configuration, when none fails and their discovery returned executions, the command then logs one more with the totals of its passes | The executions that discovery returned (`M`) and those that succeeded (`N`) | Leave it unchanged. When discovery completed, `M` is `discovered` and `N` is `succeeded` of the pass. The line with the totals maps to no single pass |
+
+#### Pass metrics
+
+With reporting and [metrics](#connector-metrics) on, Blueprint also records
+when each pass started and how it ended. It updates these metrics right after
+each `pass_started` and `pass_finished` record; a record that cannot be built
+updates none. With reporting off, Blueprint records none of them.
+
+| Metric | Type | Unit | Labels | Meaning |
+| --- | --- | --- | --- | --- |
+| `attribution.passes` | Counter | `{pass}` | `installation`, `config`, `status`, `reason`, `stage` | Passes that ended, by how their `pass_finished` record says they ended |
+| `attribution.pass.last_started.timestamp` | Gauge | `s` | `installation`, `config` | Unix time a pass of the configuration last started |
+| `attribution.pass.last_finished.timestamp` | Gauge | `s` | `installation`, `config`, `status` | Unix time a pass of the configuration last ended with this status |
+
+On the built-in scrape endpoint they are `attribution_passes_total`,
+`attribution_pass_last_started_timestamp_seconds` and
+`attribution_pass_last_finished_timestamp_seconds`.
+
+On the built-in scrape endpoint, series of one metric can have different label
+names, such as when only some configurations of one command have a `config`.
+From Prometheus exporter 0.61b0 on, the endpoint gives the label an empty value
+on the series that lack it, which Prometheus treats as absent. Before 0.61b0,
+it cannot expose such series: exporters from 0.51b0 to 0.60b0 repeat the
+metric family, which neither the Prometheus text format nor OpenMetrics
+allows, and 0.51b0 also gives them wrong label values. With those versions,
+use configuration file names that are labels. The push is not affected.
+
+| Label | Value |
+| --- | --- |
+| `installation` | The `installation_id` of the records |
+| `config` | The `config` of the records. Left out when the records have none: without a configuration file, or when its name is not a label |
+| `status` | The status of the `pass_finished` record: `succeeded`, `partial`, `failed`, `interrupted` or `no_work`, as [How a pass ends](./operational_status.md#how-a-pass-ends) defines them |
+| `reason` | The [reason code](./operational_status.md#reason-codes) of the `pass_finished` record, or `none` when it has none |
+| `stage` | The stage of the `pass_finished` record: `discover`, `collect`, `attribute` or `output`, or `none` when it has none |
+
+The metrics carry no `path`, pass ID or other value that changes from run to
+run; the records carry those. Each installation and configuration has one
+`last_started` series, one `last_finished` series for each status its passes
+ended with, and one `passes` series for each status, reason and stage that
+occurred together. Passes of one installation and configuration share these
+series whatever their `path`, and so do configurations of one installation
+whose records have no `config`, or that have the same file name.
+
+To read them:
+
+- The last pass that succeeded is the `last_finished` series with
+  `status="succeeded"`. The latest outcome of any status is the `last_finished`
+  series of the configuration with the highest value.
+- A pass that started and has not ended has a `last_started` later than every
+  `last_finished` of its configuration.
+- While the process runs, also while a pass hangs, the gauges it set are in
+  every scrape and every push. A killed process sends nothing more, so its pass
+  never ends in the metrics: the scrape target is down, or no more values are
+  pushed.
+- A pushed gauge is current only while its run pushes. After the run ends,
+  query it with `last_over_time(...[<period>])`, with a period longer than the
+  time between runs.
+- In the [reference monitoring setup](../deploy/monitoring/README.md), the
+  OpenTelemetry Collector drops a series 30 seconds after the push that last
+  carried it, and the command pushes every 60 seconds by default. A running
+  pass's gauges then have no current value for part of each interval. Set
+  `OTEL_METRIC_EXPORT_INTERVAL` below `30000`, or query with
+  `last_over_time(...[<period>])` with a period longer than the push
+  interval.
+- Like every counter, `attribution_passes_total` has no sample before the first
+  pass of a series ends, so `increase()` does not see that pass. Use the
+  `last_finished` gauges for the latest outcome.
+
+A metrics failure is logged once per pass as a warning that names the error
+class and the `config` label of the pass, or `none` without one, and is not
+counted as a dropped record. The pass, its records and the exit
+code do not change.
 
 ### `[output.<name>]`
 
