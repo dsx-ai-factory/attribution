@@ -790,6 +790,14 @@ def _mixed_outcomes() -> dict[str, object]:
     }
 
 
+def _interrupted() -> dict[str, object]:
+    """Two executions: the first is delivered, and Ctrl-C stops the pass while it collects evidence for the second."""
+    return {
+        "eca.discover_by_time_range.return_value": [_make_ctx("1"), _make_ctx("2")],
+        "collector.collect.side_effect": [[_make_obs(Source.APPLOG)], KeyboardInterrupt()],
+    }
+
+
 def _kafka_boundary(mocker, consumer: FakeConsumer) -> None:
     """Read Kafka from ``consumer``, and stub the Attribution Service client."""
     pytest.importorskip("confluent_kafka")
@@ -1026,20 +1034,42 @@ def test_a_pass_that_raises_after_incomplete_discovery_ends_failed_with_its_erro
     }
 
 
-@pytest.mark.parametrize(
+# The second run of an on/off comparison: how reporting is set or broken, and the output that shows reporting ran.
+REPORTING_COLUMNS = pytest.mark.parametrize(
     ("section", "break_reporting", "proof"),
     [
         pytest.param(REPORTING, lambda mocker: None, '"kind":"pass_started"', id="on"),
+        pytest.param(f'{REPORTING}\npath = "test"', lambda mocker: None, '"path":"test"', id="path-set"),
         pytest.param(UNWRITABLE, lambda mocker: None, FIRST_DROP + "FileNotFoundError", id="log-unwritable"),
         pytest.param(RECORDS, _break_reporting, FIRST_DROP + "RuntimeError", id="reporting-raises"),
         pytest.param(RECORDS, _break_metrics, METRICS_FAILED, id="metrics-raise"),
     ],
 )
+
+
+@REPORTING_COLUMNS
 @pytest.mark.parametrize(
-    ("configs", "settings", "exit_code", "pass_stats"),
+    ("configs", "args", "settings", "exit_code", "pass_stats"),
     [
         pytest.param(
+            {"p": WINDOW},
+            (),
+            lambda: {"eca.discover_by_time_range.return_value": []},
+            0,
+            [dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)],
+            id="no-work-in-window",
+        ),
+        pytest.param(
+            {"p": ""},
+            (),
+            lambda: {"eca.discover.return_value": []},
+            0,
+            [dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)],
+            id="no-selection",
+        ),
+        pytest.param(
             {"p": IDS},
+            (),
             _mixed_outcomes,
             0,
             [dict(attempted=4, started=4, attributed=2, succeeded=1, failed=1, conflicted=1)],
@@ -1047,6 +1077,7 @@ def test_a_pass_that_raises_after_incomplete_discovery_ends_failed_with_its_erro
         ),
         pytest.param(
             {"p": WINDOW},
+            (),
             lambda: {"eca.discover_by_time_range.side_effect": RuntimeError("sacct failed")},
             1,
             [dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)],
@@ -1054,13 +1085,43 @@ def test_a_pass_that_raises_after_incomplete_discovery_ends_failed_with_its_erro
         ),
         pytest.param(
             {"p": WINDOW},
+            (),
+            lambda: {
+                "eca.discover_by_time_range.side_effect": FileNotFoundError(
+                    errno.ENOENT, os.strerror(errno.ENOENT), "sacct"
+                )
+            },
+            1,
+            [dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)],
+            id="discovery-tool-missing",
+        ),
+        pytest.param(
+            {"p": WINDOW},
+            (),
             lambda: {"eca.discovery_incomplete": True},
             1,
             [dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0)],
             id="discovery-incomplete",
         ),
         pytest.param(
+            {"p": WINDOW},
+            (),
+            lambda: {"attribution.get_attribution.side_effect": RuntimeError("verdict failed")},
+            1,
+            [dict(attempted=1, started=1, attributed=0, succeeded=0, failed=1, conflicted=0)],
+            id="every-execution-fails",
+        ),
+        pytest.param(
+            {"p": WINDOW},
+            ("--strict",),
+            lambda: {"collector.collect.return_value": []},  # a verdict without evidence is incomplete
+            1,
+            [dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0)],
+            id="strict-with-incomplete-evidence",
+        ),
+        pytest.param(
             {"a": WINDOW, "b": WINDOW, "c": "[eca.slurm\n", "d": WINDOW},
+            (),
             lambda: {"eca.discover_by_time_range.side_effect": [[_make_ctx("1")], RuntimeError("sacct failed")]},
             1,
             [
@@ -1071,6 +1132,7 @@ def test_a_pass_that_raises_after_incomplete_discovery_ends_failed_with_its_erro
         ),
         pytest.param(
             {"p": WINDOW},
+            (),
             lambda: {
                 "eca.last_discovery_stats": {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": 4},
             },
@@ -1082,16 +1144,33 @@ def test_a_pass_that_raises_after_incomplete_discovery_ends_failed_with_its_erro
 )
 @pytest.mark.usefixtures("reader")  # so the on column records metrics through the SDK in every test order
 def test_selected_jobs_verdicts_outputs_counters_and_the_exit_code_are_the_same_with_reporting_on_or_off(
-    cli_env, tmp_path, mocker, capsys, configs, settings, exit_code, pass_stats, section, break_reporting, proof
+    cli_env, tmp_path, mocker, capsys, configs, args, settings, exit_code, pass_stats, section, break_reporting, proof
 ):
     off = _StubbedRun(mocker, tmp_path / "off", configs, "", settings())
-    off_code = cli.main(off.argv)
+    off_code = cli.main([*off.argv, *args])
     break_reporting(mocker)
     on = _StubbedRun(mocker, tmp_path / "on", configs, section, settings())
 
-    assert (cli.main(on.argv), on.seen()) == (off_code, off.seen())
+    assert (cli.main([*on.argv, *args]), on.seen()) == (off_code, off.seen())
     assert [stats for stats, _ in off.seen()[1]] == pass_stats
     assert (off_code, proof in capsys.readouterr().err + "".join(cli_env.texts)) == (exit_code, True)
+
+
+@REPORTING_COLUMNS
+@pytest.mark.usefixtures("reader")  # so the on column records metrics through the SDK in every test order
+def test_an_interrupted_run_raises_after_the_same_calls_with_reporting_on_or_off(
+    cli_env, tmp_path, mocker, capsys, section, break_reporting, proof
+):
+    off = _StubbedRun(mocker, tmp_path / "off", {"p": WINDOW}, "", _interrupted())
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(off.argv)
+    break_reporting(mocker)
+    on = _StubbedRun(mocker, tmp_path / "on", {"p": WINDOW}, section, _interrupted())
+
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(on.argv)
+
+    assert (on.seen(), proof in capsys.readouterr().err + "".join(cli_env.texts)) == (off.seen(), True)
 
 
 def test_the_logs_close_before_the_final_metrics_push(cli_env, mocker):
