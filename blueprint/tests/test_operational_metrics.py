@@ -439,6 +439,21 @@ def test_a_running_pass_shows_1_for_the_stage_it_is_in_and_0_for_the_others_and_
     ]
 
 
+def test_a_pass_whose_discovery_cannot_be_timed_shows_0_for_every_stage_once_it_ends_and_warns(
+    cli_env, metric_points, tmp_path, mocker
+):
+    mocker.patch.object(operational_metrics, "_stage_duration", **{"record.side_effect": RuntimeError("metrics bug")})
+    section = '[reporting]\ninstallation_id = "untimed-end"'
+    no_work = {"eca.discover_by_time_range.return_value": []}  # so that timing discovery is the one failure
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, no_work).argv)
+
+    shown = {point.attributes["stage"]: point.value for point in metric_points(RUNNING, installation="untimed-end")}
+    assert (shown, cli_env.warnings) == (
+        {"discover": 0, "collect": 0, "attribute": 0, "output": 0},
+        [METRICS_FAILED + "RuntimeError (config: p)"],
+    )
+
+
 def test_each_stage_an_execution_entered_and_each_discovery_are_timed_with_the_milliseconds_of_the_records(
     cli_env, metric_points, tmp_path, mocker
 ):

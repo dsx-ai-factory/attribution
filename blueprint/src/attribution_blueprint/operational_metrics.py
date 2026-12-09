@@ -207,19 +207,22 @@ class PassMetrics:
         """Count the pass by how its pass_finished ``record`` says it ended, and show that record's counts and skips.
 
         It also sets the time that the pass ended under its status, and times its discovery from the record's
-        ``stage_ms``. The work that the pass left no longer ages, and the pass is in no stage.
+        ``stage_ms``. The work that the pass left no longer ages, and the pass is in no stage, even when one of the
+        other metrics fails.
         """
         status = record["status"]
         reason = record.get("reason")
         reason_label = NO_VALUE if reason is None else reason["code"]
         stage_label = record.get("stage", NO_VALUE)
-        _passes.add(1, {**self._labels, "status": status, "reason": reason_label, "stage": stage_label})
-        _last_finished.set(time.time(), {**self._labels, "status": status})
-        self._show_counts(record["counts"])
-        _oldest.clear(self._labels)
-        self._show_skipped_events(record.get("skipped_events"))
-        self._time_stage(Stage.DISCOVER, record["stage_ms"][Stage.DISCOVER])
-        self._show_stage(None)
+        try:
+            _passes.add(1, {**self._labels, "status": status, "reason": reason_label, "stage": stage_label})
+            _last_finished.set(time.time(), {**self._labels, "status": status})
+            self._show_counts(record["counts"])
+            _oldest.clear(self._labels)
+            self._show_skipped_events(record.get("skipped_events"))
+            self._time_stage(Stage.DISCOVER, record["stage_ms"][Stage.DISCOVER])
+        finally:
+            self._show_stage(None)
 
     @_contained
     def skipped(self) -> None:
