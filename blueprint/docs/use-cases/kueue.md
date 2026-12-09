@@ -330,23 +330,19 @@ Missing Workload names are skipped unless `kubernetes-daemon` retained their
 history. If no supplied names resolve, the CLI
 reports `0 execution contexts discovered`.
 
-When the server answers a lookup with a 404 that does not name the Workload,
-that name is skipped in the same way, but discovery is marked incomplete, and
-the command exits with code 1. The Kubernetes client keeps its API discovery
-cache between runs, so the cache can still list a Workload API version that a
-Kueue upgrade removed. The first such 404 in a configuration makes the client
-read the API discovery from the server again and retry the lookup once; if
-that reading fails, the 404 is handled as above, and the next such 404 makes
-the client try again.
-
-When the client's API discovery does not list
-`eca.kueue.workload_api_version`, such as after a Kueue upgrade removed it,
-the lookup fails with `Kubernetes resource discovery failed for 'Workload'`. A
-Workload that `kubernetes-daemon` retained is then taken from its history and
-discovery is marked incomplete; a lookup without retained history fails the
-run. Either way, the command exits with code 1. Confirm the served version as
-in [Prerequisites](#prerequisites), then set `eca.kueue.workload_api_version`
-to it.
+A 404 that does not name the Workload can come from API discovery that the
+Blueprint cached before a Kueue upgrade removed the Workload API version. On
+the first such 404 in a configuration, the Blueprint refreshes that discovery
+from the server and retries the read once. A Workload lookup that still gets
+such a 404 is skipped or taken from retained history as above, but the adapter
+logs a warning and marks discovery incomplete. If the refreshed discovery does
+not list `eca.kueue.workload_api_version`, the read fails with
+`Kubernetes resource discovery failed for 'Workload'`. History that
+`kubernetes-daemon` retained is then used where it exists and discovery is
+marked incomplete; the run fails when the read has no retained history to fall
+back on. In each of these cases, the command exits with code 1.
+Confirm the served version as in [Prerequisites](#prerequisites), then set
+`eca.kueue.workload_api_version` to it.
 
 For time-range discovery with optional node filtering, see
 [the Kueue configuration reference](../CONFIGURATION.md#ecakueue).
