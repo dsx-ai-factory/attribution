@@ -69,6 +69,7 @@ Notes:
 - Section aliases: `execution_context` is accepted for `eca`, and `logs` for `log`, on the CLI, in environment variables, and in TOML.
 - A component-qualified CLI or environment assignment also selects that component. `--connector eca kueue ids "team-a/wl-1"` sets `eca.kueue.ids` and implies `eca.component = "kueue"`. TOML does not imply selection; set `component` explicitly in TOML.
 - With `--configs`, environment variables and `--connector` assignments apply to every config file in the run.
+- With several config files, Blueprint runs them in order and stops at the first one that fails, with its exit code. The config files after it do not run.
 
 
 
@@ -562,8 +563,11 @@ with Kafka tooling to replay. Long-lived callers can instead use the
 Malformed, filtered, and within-batch duplicate events are intentional skips
 and their offsets commit too. Each call logs counts in `last_discovery_stats`
 (`consumed`, `accepted`, `filtered`, `malformed`, `redeliveries`, `superseded`, `returned`,
-`commit_failed_partitions`, `dropped_partitions`). Filtered event types and their
-counts appear in `last_unmatched_event_types`. A filtered-only batch succeeds
+`commit_failed_partitions`, `dropped_partitions`). With [`[reporting]`](#reporting) set,
+the `pass_finished` record of a pass whose discovery completes gives the
+`filtered`, `malformed`, `redeliveries` and `superseded` counts as `skipped`,
+as [Skipped events](./operational_status.md#skipped-events) describes. Filtered
+event types and their counts appear in `last_unmatched_event_types`. A filtered-only batch succeeds
 with zero contexts. The CLI exits 1 on operational or commit failure, including
 when it processes a committed subset. A close failure is logged and marks the
 batch incomplete without discarding committed contexts or hiding a read error.
@@ -751,15 +755,31 @@ Values that Blueprint accepts:
   `installation_id = 123` is invalid.
 - `log_file` is a string that is not empty. Leave it out to write to standard
   error. Blueprint does not check that it differs from the other files that
-  it reads or writes. A record appended to a configuration file makes the
-  next read of that file stop Blueprint with exit code 2. To recover, remove
-  the appended record lines from that file, or restore it, and set `log_file`
-  to a file that Blueprint does not read.
+  it reads or writes. A record appended to a configuration file makes that
+  file invalid TOML: a later run of it stops Blueprint with exit code 2, and
+  when it does not run because an earlier configuration failed, it gets no
+  `skipped` record. To recover, remove the appended record lines from that
+  file, or restore it, and set `log_file` to a file that Blueprint does not
+  read.
 - `path` or `log_file` without `installation_id` is invalid.
 
 An invalid value stops Blueprint with exit code 2 before the pass of that
 configuration starts. The message names the setting and does not repeat the
 value.
+
+When a configuration fails, the configurations after it in the same command
+do not run. Each of them whose own settings turn reporting on gets one
+`pass_finished` record with status `skipped`. Its settings come from the CLI,
+the environment and its TOML file, in the same order as when it runs. A
+configuration whose TOML file cannot be read or parsed, including one with an
+unknown key or component or a section of the wrong shape, or whose
+`[reporting]` settings are invalid, gets no record. An unexpected error while
+its settings are read also leaves it without a record, and Blueprint logs a
+warning that names only the error class. The values of its other settings are
+not checked, and Blueprint logs none of them. The exit code stays that of the
+configuration that failed. A configuration that fails before its pass starts,
+such as one with an invalid setting, has no record of its own: only the
+configurations after it get `skipped` records.
 
 The records carry the configuration file name without `.toml` as `config`,
 such as `hourly` for `hourly.toml`. The name follows the label rules. When it
@@ -803,6 +823,8 @@ that Blueprint already has, and do not count the same thing twice:
 | --- | --- | --- |
 | `AttributionOrchestrator.last_run_stats` | The counts of the executions of each pass, which also decide the exit code | Give these counts as `counts`, with its `attempted` as `discovered` when discovery completed |
 | The `discovery_incomplete` flag of the execution context adapters | That discovery did not complete, which also makes the exit code `1` | End the pass `failed` with `discovery_incomplete`, and give `discovered` as `null` |
+| `last_discovery_stats` of the Kafka execution context adapter | The events that its last discovery skipped, by reason | Give these counts as `skipped` in the `pass_finished` record |
+| [`attribution.kafka.consumer.skipped`](#kafka-input-consumer-metrics) | `filtered` and `malformed` events of every pass of the process, by topic and partition | Leave it unchanged; `skipped` gives the same reasons for one pass |
 | [Connector metrics](#connector-metrics), such as `attribution.connector.requests` | Requests, successes and errors of each connector | Leave them unchanged, beside the pass metrics |
 | `attribution.reporting.dropped` and `attribution.reporting.last_dropped.timestamp` | Records that reporting dropped | Keep their names and values |
 | The `Attribution complete: N/M execution contexts succeeded.` line logged after a pass whose discovery returned executions. With more than one configuration, when none fails and their discovery returned executions, the command then logs one more with the totals of its passes | The executions that discovery returned (`M`) and those that succeeded (`N`) | Leave it unchanged. When discovery completed, `M` is `discovered` and `N` is `succeeded` of the pass. The line with the totals maps to no single pass |
@@ -828,17 +850,18 @@ On the built-in scrape endpoint they are `attribution_passes_total`,
 | --- | --- |
 | `installation` | The `installation_id` of the records |
 | `config` | The `config` of the records, or empty when the records have none: without a configuration file, or when its name is not a label. Prometheus treats an empty label as absent |
-| `status` | The status of the `pass_finished` record: `succeeded`, `partial`, `failed`, `interrupted` or `no_work`, as [How a pass ends](./operational_status.md#how-a-pass-ends) defines them |
+| `status` | The status of the `pass_finished` record: `succeeded`, `partial`, `failed`, `interrupted`, `no_work` or `skipped`, as [How a pass ends](./operational_status.md#how-a-pass-ends) defines them |
 | `reason` | The [reason code](./operational_status.md#reason-codes) of the `pass_finished` record, or `none` when it has none |
 | `stage` | The stage of the `pass_finished` record: `discover`, `collect`, `attribute` or `output`, or `none` when it has none |
 
 The metrics carry no `path`, pass ID or other value that changes from run to
 run; the records carry those. Each installation and configuration has one
 `last_started` series, one `last_finished` series for each status its passes
-ended with, and one `passes` series for each status, reason and stage that
-occurred together. Passes of one installation and configuration share these
-series whatever their `path`, and so do configurations of one installation
-whose records have no `config`, or that have the same file name.
+ended with, other than `skipped`, and one `passes` series for each status,
+reason and stage that occurred together. Passes of one installation and
+configuration share these series whatever their `path`, and so do
+configurations of one installation whose records have no `config`, or that
+have the same file name.
 
 To read them:
 
@@ -847,6 +870,9 @@ To read them:
   series of the configuration with the highest value.
 - A pass that started and has not ended has a `last_started` later than every
   `last_finished` of its configuration.
+- A configuration that never ran, because an earlier configuration of the same
+  command failed, is counted in `attribution.passes` with `status="skipped"`
+  and sets neither gauge.
 - While the process runs, also while a pass hangs, the gauges it set are in
   every scrape and every push. A killed process sends nothing more, so its pass
   never ends in the metrics: the scrape target is down, or no more values are

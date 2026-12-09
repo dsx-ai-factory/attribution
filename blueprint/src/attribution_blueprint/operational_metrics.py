@@ -92,7 +92,10 @@ def _contained(method: Callable[..., None]) -> Callable[..., None]:
 
 
 class PassMetrics:
-    """Export one pass's start and end, with the values of its records."""
+    """Export one pass's start and end, with the values of its records.
+
+    A pass whose configuration never ran is counted by ``skipped`` instead.
+    """
 
     def __init__(self, *, installation: str, config: str | None) -> None:
         """Label the metrics of the pass with ``installation`` and with ``config``, empty when it is None."""
@@ -113,3 +116,8 @@ class PassMetrics:
         stage_label = record.get("stage", NO_VALUE)
         _passes.add(1, {**self._labels, "status": status, "reason": reason_label, "stage": stage_label})
         _last_finished.set(time.time(), {**self._labels, "status": status})
+
+    @_contained
+    def skipped(self) -> None:
+        """Count the pass of a configuration that never ran. It sets no time, since the pass never started."""
+        _passes.add(1, {**self._labels, "status": "skipped", "reason": NO_VALUE, "stage": NO_VALUE})
