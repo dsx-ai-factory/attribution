@@ -35,10 +35,12 @@ This page defines the record format. Its values and code are in
 - `error_reason` builds a reason with a code and an error's class name, never
   its message. It leaves the class name out when records do not accept it.
 
-Blueprint writes a `pass_started` record at the start of each pass when
-`[reporting] installation_id` is set, as
-[`[reporting]`](./CONFIGURATION.md#reporting) describes. It writes no other
-kind of record.
+When `[reporting] installation_id` is set, as
+[`[reporting]`](./CONFIGURATION.md#reporting) describes, Blueprint writes a
+`pass_started` record at the start of each pass and a `pass_finished` record
+when the pass ends. It writes no other kind of record.
+[How Blueprint ends a pass](#how-blueprint-ends-a-pass) gives the
+`pass_finished` record of each way that a pass ends.
 
 ## Record fields
 
@@ -149,8 +151,8 @@ each required field that is missing.
   - `seq` is the position of the record among the records of its pass, from
     `0`. It orders the records of one pass only, never the records of
     different passes. A gap in `seq` means that a record of the pass is
-    missing. Blueprint writes one record for each pass, its `pass_started`
-    record, with `seq` `0`.
+    missing. Blueprint writes the `pass_started` record of a pass with `seq`
+    `0` and its `pass_finished` record with `seq` `1`.
   - `config` is the configuration's TOML file name without `.toml`, such as
     `hourly` for `hourly.toml`. It is absent when the pass runs without a
     configuration file, or when the name is not a label or contains
@@ -261,7 +263,7 @@ that of a `skipped` pass, has no counts.
 
 | Code | Meaning |
 | --- | --- |
-| `exception` | The pass raised an error that no other code names. |
+| `exception` | The pass raised an error that no other code names, or an exception other than an interrupt, such as `SystemExit`. |
 | `missing_file` | A file that the pass needed does not exist, such as the `sacct` program. |
 | `permission_denied` | The pass was not allowed to read or run something that it needed. |
 | `timeout` | An operation that the pass waited on timed out. |
@@ -291,6 +293,49 @@ A `pass_started` record without a `pass_finished` record of the same pass
 says only that the pass started: the pass may still be running, or may have
 ended without a `pass_finished` record, such as when its process was killed.
 It does not mean that the pass succeeded.
+
+## How Blueprint ends a pass
+
+Blueprint takes the counts of a `pass_finished` record from the run
+statistics of the pass, the same statistics that decide the exit code of the
+command. Discovery is complete unless an execution context adapter reports
+that it did not complete, which the command also checks for its exit code.
+
+| The pass | Status | Stage | Reason code | Counts | Exit code |
+| --- | --- | --- | --- | --- | --- |
+| Discovery completed and returned no executions, such as when no job matches the job IDs or time window, or, for Slurm, Kueue or KAI, when neither is set | `no_work` | None | None | Every count, all `0` | `0` |
+| At least one result reached an output, every result reached an output, and no execution failed | `succeeded` | None | None | Every count | `0` |
+| At least one result reached an output, and an execution failed or a result reached no output | `partial` | None | `contexts_failed` or `no_output_accepted` | Every count | `0` |
+| Executions started, and no result reached an output | `failed` | None | `contexts_failed`, `no_output_accepted` or `session_conflict` | Every count | `1` |
+| An execution context adapter reported that discovery did not complete | `failed` | `discover` | `discovery_incomplete` | `discovered` is unavailable | `1` |
+| The pass raised an error, such as when discovery failed | `failed` | The stage reached: `discover` when discovery raised it | `missing_file`, `permission_denied`, `timeout` or `exception`, with the error's class name | `discovered` is unavailable when discovery raised the error or did not complete | `1` |
+| `SystemExit`, or another exception that is neither an error nor an interrupt, ended the pass | `failed` | The stage reached | `exception`, with the exception's class name | `discovered` is unavailable when discovery had not returned or did not complete | The exception ends the command, as it does with reporting off |
+| An interrupt that Python raises as `KeyboardInterrupt`, such as Ctrl-C, stopped the pass | `interrupted` | The stage reached | None | `discovered` is unavailable when discovery had not returned or did not complete | The interrupt ends the command, as it does with reporting off |
+| SIGTERM or SIGKILL ended the process during the pass | No `pass_finished` record | | | | |
+
+When more than one row fits, the row is chosen as
+[How a pass ends](#how-a-pass-ends) says.
+
+The status and the exit code are separate: a `partial` pass exits with `0`,
+and with `--strict` the command also exits with `1` when a verdict has
+incomplete evidence, even after every pass `succeeded`. In the
+`Attribution complete: N/M execution contexts succeeded.` line that the
+command logs after a pass whose discovery returned executions, `M` is the
+number of executions that discovery returned, which is `discovered` when
+discovery completed. With more than one configuration, when none fails and
+their discovery returned executions, the command then logs one more such line
+with the totals of its passes, which maps to no single pass.
+
+Without job IDs or a time window, the Slurm, Kueue and KAI execution context
+adapters run no `sacct` command and no Kubernetes API query: discovery returns
+no executions, and the pass is `no_work`. That `no_work` says nothing about
+the jobs of the cluster.
+
+An interrupt stops the execution in processing, and so does any other
+exception that the pass does not handle for each execution on its own, such
+as an error raised while it builds the summary of a result, or `SystemExit`.
+Its processing did not end, so it counts in `started` only, never in
+`attributed` or `failed`.
 
 ## Examples
 
