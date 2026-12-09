@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 
 from loguru import logger
 
+from attribution_blueprint.build_info import installed_version
 from attribution_blueprint.kubernetes.daemon.health import HealthState
 from attribution_blueprint.kubernetes.daemon.models import ResourceSnapshot
 from attribution_blueprint.kubernetes.daemon.store import PlacementStore
@@ -32,6 +33,8 @@ def serve_api(
     cluster_id: str = "default",
     host: str = "0.0.0.0",
 ) -> ThreadingHTTPServer:
+    version = installed_version()
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             parsed = urlparse(self.path)
@@ -41,6 +44,7 @@ def serve_api(
                 ready = state.ready()
                 status, body = (200 if ready else 503), {
                     "status": "ready" if ready else "not-ready",
+                    "version": version,
                     "disabledWatches": state.disabled_watch_status(),
                 }
             elif parsed.path == "/v1/history":
