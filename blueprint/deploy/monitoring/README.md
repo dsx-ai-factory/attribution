@@ -182,6 +182,57 @@ which changes with each Service start; other attributes are structured
 metadata. A Service that loses its Collector keeps running and serving; log
 records it could not send are lost.
 
+## Require TLS and a token on the OTLP ports
+
+By default the OTLP ports take plain-text pushes from anyone who can reach
+them. [`compose.tls.yaml`](compose.tls.yaml) loads
+[`collector-tls.yaml`](collector-tls.yaml) after `collector.yaml`, so both OTLP
+receivers require TLS and a bearer token; everything else, including the
+Service scrape, stays as it is. Use this before a push crosses hosts.
+
+To try it with the demonstration Service, make throwaway certificates and a
+random token, then add the overlay to the commands above:
+
+```bash
+export MONITORING_TLS_DIR="$(mktemp -d)"
+bash blueprint/deploy/monitoring/tls-certs.sh "$MONITORING_TLS_DIR"
+export MONITORING_OTLP_TOKEN="$(openssl rand -hex 32)"
+docker compose -p attribution-monitoring-demo -f blueprint/deploy/monitoring/compose.yaml \
+  -f blueprint/deploy/monitoring/compose.tls.yaml --profile demo up --build -d
+```
+
+The demonstration Service then sends its logs to `https://collector:4317`,
+trusts `ca.crt` and sends the token. Point Blueprint at the HTTPS port with the
+standard OpenTelemetry settings; the SDK URL-decodes header values, so the space
+after `Bearer` is `%20`:
+
+```bash
+export ATTRIBUTION_METRICS_OTLP_ENDPOINT=https://127.0.0.1:14318
+export OTEL_EXPORTER_OTLP_CERTIFICATE="$MONITORING_TLS_DIR/ca.crt"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20$MONITORING_OTLP_TOKEN"
+```
+
+For an existing Service, set `OTEL_EXPORTER_OTLP_ENDPOINT` to an `https://` URL,
+`OTEL_EXPORTER_OTLP_CERTIFICATE` to the CA file and `OTEL_EXPORTER_OTLP_TOKEN`
+to the token. The Collector rejects a push without the right token, over plain
+HTTP, or from a client that does not trust the CA; that data is lost.
+
+Limits:
+
+- `tls-certs.sh` makes a CA and a server certificate for `collector`,
+  `localhost` and `127.0.0.1` that expire after 30 days, and deletes the CA key.
+  For real use, issue the server certificate from your own PKI for the name
+  that clients connect to. The Collector runs as UID 10001 and must be able to
+  read the key file.
+- The token is one shared secret in the environment of the Collector and each
+  client. Inject it from your secret manager, rotate it by restarting them with
+  a new one, and never put it in a URL or a committed file.
+- TLS here authenticates the Collector to clients, not clients to the Collector.
+  For client certificates (mTLS), add `client_ca_file` to the receivers' `tls`
+  settings.
+- The Collector's exporters to Prometheus and Loki stay plain HTTP on the
+  private Compose network.
+
 ## Verify and investigate
 
 Open <http://127.0.0.1:13000> for the demo or <http://127.0.0.1:13001> for the
@@ -231,7 +282,8 @@ logs/configuration containing your own secrets.
   Do not expose this instance through a public tunnel or wildcard bind.
 - Before crossing hosts, configure verified TLS and your authentication on every
   affected connection. Supply credentials through secret mounts or a secret manager,
-  not committed files or URLs. Authenticated remote access is not tested here.
+  not committed files or URLs. For the OTLP ports, refer to
+  [Require TLS and a token on the OTLP ports](#require-tls-and-a-token-on-the-otlp-ports).
 - Prometheus stores samples for up to 24 hours or 512 MB, whichever limit is reached
   first; this is not a total filesystem quota. Loki keeps logs for 24 hours, with
   no size limit, in its own volume. Grafana stores settings in its own volume.
@@ -270,7 +322,9 @@ the Service's logs reach Loki. Another runs
 the real Blueprint command and checks per-installation totals across runs, a run
 during a Collector outage, the reset after a restart, and series expiry. A synthetic
 endpoint covers a recovered HTTP 500, metric conversion and a same-address version
-upgrade. Tests use unique projects and automatically assigned localhost ports;
+upgrade. With the TLS overlay, two tests check that the Collector accepts a push
+only over verified TLS with its token, and that Service logs and a real Blueprint
+run arrive through it. Tests use unique projects and automatically assigned localhost ports;
 they stop their containers and retain volumes.
 
 ```bash

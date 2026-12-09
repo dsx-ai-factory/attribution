@@ -376,6 +376,31 @@ def test_service_logs_go_to_loki_in_their_own_pipeline_with_bounded_retention_an
     ]
 
 
+def test_tls_overlays_require_tls_and_a_token_on_both_otlp_receivers_and_ship_no_secret():
+    overlay = yaml.safe_load((ROOT / "collector-tls.yaml").read_text())
+    receiver = {
+        "tls": {"cert_file": "/etc/otelcol/tls/server.crt", "key_file": "/etc/otelcol/tls/server.key"},
+        "auth": {"authenticator": "bearertokenauth"},
+    }
+    assert overlay == {
+        "extensions": {"bearertokenauth": {"token": "${env:MONITORING_OTLP_TOKEN}"}},
+        "receivers": {"otlp": {"protocols": {"grpc": receiver, "http": receiver}}},
+        "service": {"extensions": ["bearertokenauth"]},
+    }
+    services = yaml.safe_load((ROOT / "compose.tls.yaml").read_text())["services"]
+    collector = services["collector"]
+    assert collector["command"] == ["--config=/etc/otelcol/config.yaml", "--config=/etc/otelcol/tls.yaml"]
+    # The base file's localhost-only ports apply unchanged.
+    assert "ports" not in collector
+    environment = services["attribution-service"]["environment"]
+    assert environment["OTEL_EXPORTER_OTLP_ENDPOINT"] == "https://collector:4317"
+    assert environment["OTEL_EXPORTER_OTLP_CERTIFICATE"] == "/etc/attribution/tls/ca.crt"
+    # The token comes from the caller's environment and is required; no file holds a value.
+    required_token = "${MONITORING_OTLP_TOKEN:?Set the bearer token that OTLP clients send}"
+    assert collector["environment"]["MONITORING_OTLP_TOKEN"] == required_token
+    assert environment["OTEL_EXPORTER_OTLP_TOKEN"] == required_token
+
+
 def test_existing_scraper_example_needs_no_collector_or_reference_stack():
     config = yaml.safe_load((ROOT / "scrape-service.yaml").read_text())
     assert config == {

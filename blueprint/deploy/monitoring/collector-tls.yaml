@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Load after collector.yaml to require TLS and a bearer token on both OTLP
+# receivers; the Collector merges the two files. compose.tls.yaml mounts the
+# certificate and key and sets MONITORING_OTLP_TOKEN.
+
+extensions:
+  bearertokenauth:
+    token: ${env:MONITORING_OTLP_TOKEN}
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        tls:
+          cert_file: /etc/otelcol/tls/server.crt
+          key_file: /etc/otelcol/tls/server.key
+        auth:
+          authenticator: bearertokenauth
+      http:
+        tls:
+          cert_file: /etc/otelcol/tls/server.crt
+          key_file: /etc/otelcol/tls/server.key
+        auth:
+          authenticator: bearertokenauth
+
+service:
+  extensions: [bearertokenauth]

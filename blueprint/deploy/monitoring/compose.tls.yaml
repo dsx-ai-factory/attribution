@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Use after compose.yaml (-f compose.yaml -f compose.tls.yaml) to require TLS and
+# a bearer token on the Collector's OTLP ports. MONITORING_TLS_DIR holds ca.crt,
+# server.crt and server.key, such as those that tls-certs.sh makes.
+
+services:
+  attribution-service:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: https://collector:4317
+      OTEL_EXPORTER_OTLP_CERTIFICATE: /etc/attribution/tls/ca.crt
+      OTEL_EXPORTER_OTLP_TOKEN: ${MONITORING_OTLP_TOKEN:?Set the bearer token that OTLP clients send}
+    volumes:
+      - ${MONITORING_TLS_DIR:?Set the directory with ca.crt, server.crt and server.key}/ca.crt:/etc/attribution/tls/ca.crt:ro
+
+  collector:
+    command: [--config=/etc/otelcol/config.yaml, --config=/etc/otelcol/tls.yaml]
+    environment:
+      MONITORING_OTLP_TOKEN: ${MONITORING_OTLP_TOKEN:?Set the bearer token that OTLP clients send}
+    volumes:
+      - ./collector-tls.yaml:/etc/otelcol/tls.yaml:ro
+      - ${MONITORING_TLS_DIR:?Set the directory with ca.crt, server.crt and server.key}/server.crt:/etc/otelcol/tls/server.crt:ro
+      - ${MONITORING_TLS_DIR:?Set the directory with ca.crt, server.crt and server.key}/server.key:/etc/otelcol/tls/server.key:ro

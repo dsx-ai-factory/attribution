@@ -3,17 +3,23 @@
 
 """Opt-in local Docker tests; all containers belong to disposable, uniquely named projects."""
 
+import contextlib
+import http.client
 import json
 import math
 import os
+import secrets
+import ssl
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 import smoke
@@ -27,18 +33,25 @@ MONITORS = ("collector", "prometheus", "loki", "grafana")
 HTTP_LABELS = 'job="attribution-service",handler="/metrics",method="GET"'
 
 
-def compose_runner(project: str) -> Callable[..., str]:
-    """Isolate the test project, clear inherited profiles and let Docker assign free localhost ports."""
+def compose_runner(
+    project: str, *, overlays: Sequence[str] = (), settings: Mapping[str, str] | None = None
+) -> Callable[..., str]:
+    """Isolate the test project, clear inherited profiles and let Docker assign free localhost ports.
+
+    ``overlays`` are Compose files applied after compose.yaml, and ``settings`` the variables they need.
+    """
     environment = {
         **os.environ,
         "COMPOSE_PROFILES": "",
         **{f"MONITORING_{name}_PORT": "0" for name in ("SERVICE", "GRAFANA", "PROMETHEUS", "OTLP", "OTLP_GRPC")},
+        **(settings or {}),
     }
+    files = [option for name in ("compose.yaml", *overlays) for option in ("-f", str(ROOT / name))]
 
     def run(*args: str, target: str = TARGET) -> str:
         # Include the optional Service in cleanup; start() names exactly what may run.
         return subprocess.run(
-            ["docker", "compose", "-p", project, "-f", str(ROOT / "compose.yaml"), "--profile", "demo", *args],
+            ["docker", "compose", "-p", project, *files, "--profile", "demo", *args],
             env={**environment, "MONITORING_SERVICE_TARGET": target},
             check=True,
             capture_output=True,
@@ -49,14 +62,23 @@ def compose_runner(project: str) -> Callable[..., str]:
     return run
 
 
-@pytest.fixture
-def compose():
-    """Clean up only this test's containers; never delete monitoring volumes."""
-    run = compose_runner(f"attribution-monitoring-test-{uuid.uuid4().hex[:12]}")
+@contextlib.contextmanager
+def disposable_project(
+    *, overlays: Sequence[str] = (), settings: Mapping[str, str] | None = None
+) -> Iterator[Callable[..., str]]:
+    """Run a uniquely named project; clean up only its containers and never delete monitoring volumes."""
+    project = f"attribution-monitoring-test-{uuid.uuid4().hex[:12]}"
+    run = compose_runner(project, overlays=overlays, settings=settings)
     try:
         yield run
     finally:
         run("down")
+
+
+@pytest.fixture
+def compose():
+    with disposable_project() as run:
+        yield run
 
 
 def wait_for(check: Callable[[], None]) -> None:
@@ -248,18 +270,24 @@ def service_log_lines(grafana_url: str) -> list[str]:
     return [line for stream in streams for _, line in stream["values"]]
 
 
+def assert_service_startup_logged(grafana_url: str) -> None:
+    """The Service's startup line is in this project's Loki."""
+    assert any(line.startswith("Current Version:") for line in service_log_lines(grafana_url))
+
+
 def test_service_logs_reach_loki_through_the_collector(compose):
     """The demo Service sends its logs over OTLP/gRPC; each project's Loki holds only its own Service's lines."""
     url = start(compose, service=True)
-
-    def startup_logged() -> None:
-        assert any(line.startswith("Current Version:") for line in service_log_lines(url))
-
-    wait_for(startup_logged)
+    wait_for(lambda: assert_service_startup_logged(url))
 
 
-def run_blueprint(service: str, otlp: str, namespace: str, database: Path) -> float:
-    """Run the real, short-lived Blueprint CLI with its OTLP push on; return how long it took."""
+def run_blueprint(
+    service: str, otlp: str, namespace: str, database: Path, *, push_settings: Mapping[str, str] | None = None
+) -> float:
+    """Run the real, short-lived Blueprint CLI with its OTLP push on; return how long it took.
+
+    ``push_settings`` are further ``OTEL_EXPORTER_OTLP_*`` variables, such as a CA certificate and headers.
+    """
     environment = {
         key: value
         for key, value in os.environ.items()
@@ -269,6 +297,7 @@ def run_blueprint(service: str, otlp: str, namespace: str, database: Path) -> fl
         ATTRIBUTION_METRICS_OTLP_ENDPOINT=otlp,
         OTEL_RESOURCE_ATTRIBUTES=f"service.namespace={namespace}",
         NO_PROXY="127.0.0.1,localhost",
+        **(push_settings or {}),
     )
     started = time.monotonic()
     result = subprocess.run(
@@ -359,3 +388,96 @@ def test_real_blueprint_totals_stay_per_installation_survive_an_outage_reset_on_
 def assert_total(actual: float, expected: float) -> None:
     """Fail with both values, so wait_for retries until the pushed totals converge."""
     assert actual == expected, f"{actual} != {expected}"
+
+
+class TlsStack(NamedTuple):
+    """A project started with compose.tls.yaml, the CA that signed its Collector certificate, and its token."""
+
+    compose: Callable[..., str]
+    ca: Path
+    token: str
+
+
+@pytest.fixture
+def tls_stack(tmp_path):
+    """A disposable project with compose.tls.yaml, throwaway certificates and a random token."""
+    certificates = tmp_path / "tls"
+    subprocess.run(["bash", str(ROOT / "tls-certs.sh"), str(certificates)], check=True, capture_output=True, timeout=60)
+    token = secrets.token_hex(32)
+    settings = {"MONITORING_TLS_DIR": str(certificates), "MONITORING_OTLP_TOKEN": token}
+    with disposable_project(overlays=("compose.tls.yaml",), settings=settings) as run:
+        yield TlsStack(run, certificates / "ca.crt", token)
+
+
+def otlp_push_status(url: str, *, ca: Path | None, token: str | None) -> int:
+    """POST an empty OTLP/HTTP metrics request and return its HTTP status.
+
+    ``ca`` is the CA to trust, or None for the system's CAs; ``token`` is sent as a bearer token when given.
+    """
+    headers = {"Content-Type": "application/x-protobuf"}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(f"{url}/v1/metrics", data=b"", headers=headers, method="POST")
+    # Bypass host proxies, as smoke.query does.
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=ca))
+    )
+    try:
+        with opener.open(request, timeout=10) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+def test_the_tls_collector_accepts_only_verified_pushes_that_carry_its_token(tls_stack):
+    compose, ca, token = tls_stack
+    compose("up", "-d", "collector")
+    address = compose("port", "collector", "4318")
+
+    def accepted() -> None:
+        try:
+            status = otlp_push_status(f"https://{address}", ca=ca, token=token)
+        except OSError as error:  # wait_for retries while the Collector is still starting
+            raise smoke.SmokeFailure("Collector OTLP receiver unavailable") from error
+        assert status == http.client.OK
+
+    wait_for(accepted)
+    assert otlp_push_status(f"https://{address}", ca=ca, token=None) == http.client.UNAUTHORIZED
+    assert otlp_push_status(f"https://{address}", ca=ca, token="not-the-token") == http.client.UNAUTHORIZED
+    # Go's TLS server answers a plain HTTP request with 400 Bad Request.
+    assert otlp_push_status(f"http://{address}", ca=ca, token=token) == http.client.BAD_REQUEST
+    with pytest.raises(urllib.error.URLError) as untrusted:
+        otlp_push_status(f"https://{address}", ca=None, token=token)
+    assert isinstance(untrusted.value.reason, ssl.SSLCertVerificationError)
+
+
+def test_service_logs_and_blueprint_metrics_reach_the_backends_over_tls_with_the_token(tls_stack, tmp_path):
+    """The Service sends logs over OTLP/gRPC and Blueprint pushes metrics over OTLP/HTTP, both verifying the CA."""
+    compose, ca, token = tls_stack
+    url = start(compose, service=True)
+    wait_for(lambda: assert_service_startup_logged(url))
+
+    service = "http://" + compose("port", "attribution-service", "8000")
+    otlp = "https://" + compose("port", "collector", "4318")
+    namespace = f"otlp-tls-test-{uuid.uuid4().hex[:8]}"
+    run_blueprint(
+        service,
+        otlp,
+        namespace,
+        tmp_path / "run.db",
+        push_settings={
+            "OTEL_EXPORTER_OTLP_CERTIFICATE": str(ca),
+            # The SDK URL-decodes header values, so the space after Bearer is written as %20.
+            "OTEL_EXPORTER_OTLP_HEADERS": f"Authorization=Bearer%20{token}",
+        },
+    )
+
+    def pushed() -> None:
+        rows = smoke.query(
+            url,
+            f'sum(last_over_time(attribution_connector_requests_total{{job="{namespace}/attribution-blueprint"}}[5m]))',
+        )
+        assert len(rows) == 1
+        assert rows[0].value > 0
+
+    wait_for(pushed)
