@@ -711,7 +711,7 @@ class TestCheckpointRestoreAtomicity:
             mgr.close()
 
     def test_commit_failure_also_rolls_back(self, monkeypatch):
-        """`conn.commit()` itself can fail. `_atomic()` must roll back in
+        """`conn.commit()` itself can fail. `atomic()` must roll back in
         that case too, not just when a statement inside the block fails.
         """
         import duckdb as duckdb_module
