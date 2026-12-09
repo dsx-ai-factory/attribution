@@ -330,6 +330,13 @@ Missing Workload names are skipped unless `kubernetes-daemon` retained their
 history. If no supplied names resolve, the CLI
 reports `0 execution contexts discovered`.
 
+When the server answers a lookup with a 404 that does not name the Workload,
+such as for a Workload API version removed while the Kubernetes client's cached
+API discovery still lists it, that name is skipped in the same way, but
+discovery is marked incomplete, and the command exits with code 1. Confirm the
+served version as in [Prerequisites](#prerequisites), then set
+`eca.kueue.workload_api_version` to it.
+
 For time-range discovery with optional node filtering, see
 [the Kueue configuration reference](../CONFIGURATION.md#ecakueue).
 
