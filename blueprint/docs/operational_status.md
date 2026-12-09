@@ -4,14 +4,16 @@ An operational status record is one timestamped fact about how attribution
 runs: a pass started, an evidence connector failed, an output acknowledged a
 write, or monitoring checked a component. Records are plain JSON objects. A
 record states a fact: it holds no health assessment and no attribution
-verdict. Only a `pass_started` record identifies its pass, and no record says
-which workload attempt, connector or output the fact is about.
+verdict. `pass_started` and `pass_finished` records identify their pass, and
+no record says which workload attempt, connector or output the fact is about.
 
 This page defines the record format. Its values and code are in
 `attribution_blueprint.operations`:
 
 - `Kind`, `Component` and `SignalSource` name the kinds, components and
   sources.
+- `Stage`, `Count` and `ReasonCode` name the stages, counts and reason codes,
+  and `Reason` is the type of a reason.
 - `STATUSES_BY_KIND` gives the statuses of each kind.
 - `OperationalRecord` is the type of a record.
 - `new_record` builds a record and validates it, and raises
@@ -30,6 +32,8 @@ This page defines the record format. Its values and code are in
 - `is_label` returns whether records accept a value as a label, and
   `LABEL_RULE` states that rule in words, for messages that reject a value.
 - `utc_timestamp` formats a moment as a record timestamp.
+- `error_reason` builds a reason with a code and an error's class name, never
+  its message. It leaves the class name out when records do not accept it.
 
 Blueprint writes a `pass_started` record at the start of each pass when
 `[reporting] installation_id` is set, as
@@ -55,6 +59,11 @@ The fields that a record requires and allows depend on its kind. Refer to
 | `pass_id` | ID of the pass that the record describes. Refer to [How a record identifies what it describes](#how-a-record-identifies-what-it-describes). |
 | `seq` | Position of the record among the records of its pass, from `0`. |
 | `config` | Name of the configuration that the pass runs: its TOML file name without `.toml`. |
+| `stage` | A stage of a pass. Refer to [Stages](#stages), and to [How a pass ends](#how-a-pass-ends) for the stage of a `pass_finished` record. |
+| `counts` | Counts of the executions of the pass, by name. Refer to [Counts](#counts). |
+| `unavailable` | Names of the counts that the producer could not measure. Refer to [Unavailable values](#unavailable-values). |
+| `duration_ms` | Milliseconds from the start of the pass, which its `pass_started` record marks, to the fact that the record states. Measured with a monotonic clock, so a change of the wall clock does not change it. |
+| `reason` | Why the record has its status: `code`, a [reason code](#reason-codes), and, for an error, `details`, whose `error_type` is the error's class name. A reason has no field for the error's message. |
 
 Value formats:
 
@@ -63,9 +72,11 @@ Value formats:
   characters.
 - Identifiers (`record_id`, `pass_id`) are printable ASCII without spaces, at
   most 512 characters.
-- Labels and identifiers must not contain credential-like text, and
-  `validate_record` rejects one that does with a problem that names the field,
-  not the value. Credential-like text is:
+- `error_type` is an ASCII Python class name: letters, digits and `_`, not
+  starting with a digit, at most 128 characters.
+- Labels, identifiers and `error_type` must not contain credential-like text,
+  and `validate_record` rejects one that does with a problem that names the
+  field, not the value. Credential-like text is:
   - A URL with an `@` after its scheme, such as one with user information,
     and `user:password@` before a domain, an IPv4 address, `localhost` or a
     `host:port`. Without a scheme, a password that holds `:` or `@` counts
@@ -88,10 +99,13 @@ Value formats:
   a digit, or is `sk-` or `sk-or-v1-` followed by exactly 32 or 64 lowercase
   hexadecimal digits, so a lowercase name such as `sk-research-east` is not
   taken for one.
-- `seq` is an integer from 0 to 9007199254740991 (2^53 - 1), the top of the
-  integer range that RFC 8259 calls interoperable: a reader that reads
-  numbers as doubles holds every integer up to it exactly. `true` and
-  `false` are not integers.
+- `seq`, `duration_ms` and each count in `counts` are integers from 0 to
+  9007199254740991 (2^53 - 1), the top of the integer range that RFC 8259
+  calls interoperable: a reader that reads numbers as doubles holds every
+  integer up to it exactly. `true` and `false` are not integers.
+- `counts` is an object whose names are [counts](#counts). `unavailable` is a
+  list of distinct count names. `reason` has `code` and, optionally,
+  `details`, and `details` has `error_type` only.
 - Timestamps (`observed_at`) are UTC with exactly millisecond precision, in
   the form `YYYY-MM-DDTHH:MM:SS.mmmZ`, such as `2026-11-10T08:00:00.000Z`, so
   they sort correctly as text.
@@ -114,18 +128,22 @@ each required field that is missing.
 | `context_finished` | None | None |
 | `evidence` | None | None |
 | `delivery` | None | None |
-| `pass_finished` | None | None |
+| `pass_finished` | `pass_id`, `seq` | `config`, `stage`, `counts`, `unavailable`, `duration_ms`, `reason` |
 | `probe` | None | None |
 
 ## How a record identifies what it describes
 
 - `record_id` identifies the record, which is one event. It does not
   identify the pass or anything else that the event is about.
-- `installation_id`, `component` and `path` say which deployment, component
-  and processing path the record describes.
-- A `pass_started` record also identifies its pass. A pass is one
-  configuration processed once by one invocation of Blueprint, so an
-  invocation with several configurations runs several passes.
+- `installation_id` and `component` identify the producer: the deployment
+  and the component that the record describes. `path` is optional metadata on
+  the scope of the processing, such as `production` or `test`, and is not part
+  of that identity.
+- `pass_started` and `pass_finished` records also identify their pass. A pass
+  is one configuration processed once by one invocation of Blueprint, so an
+  invocation with several configurations runs several passes. A run of
+  attribution, in the sense of one processing cycle with a start, an end and
+  an outcome, is a pass. No field links the passes of one invocation.
   - `pass_id` is new for each pass. Blueprint makes it from a random UUID, as
     32 lowercase hexadecimal digits.
   - `seq` is the position of the record among the records of its pass, from
@@ -154,7 +172,7 @@ not by `observed_at`.
 | `context_finished` | Processing of a workload attempt ended. | `attributed`, `failed`, `conflicted` |
 | `evidence` | An evidence connector finished. | `ok`, `partial`, `empty`, `truncated`, `collection_failed`, `not_sent`, `rejected`, `unavailable` |
 | `delivery` | An output finished a write, or monitoring checked a stored result. | `acknowledged`, `verified`, `failed`, `uncertain` |
-| `pass_finished` | A pass ended, including when it failed, or a configuration never ran. | `succeeded`, `partial`, `failed`, `no_work`, `skipped` |
+| `pass_finished` | A pass ended, including when it failed, or a configuration never ran. | `succeeded`, `partial`, `failed`, `interrupted`, `no_work`, `skipped` |
 | `probe` | Monitoring checked a component. | `ok`, `failed`, `unreachable` |
 
 The statuses mean:
@@ -166,9 +184,10 @@ The statuses mean:
 - `context_started`:
   - `started`: processing of a workload attempt began.
 - `context_finished`:
-  - `attributed`: a verdict reached at least one output.
-  - `failed`: no verdict reached an output, and no other session already
-    existed for the workload attempt.
+  - `attributed`: a valid result was obtained for the workload attempt,
+    whether or not an output accepted it.
+  - `failed`: processing ended without a valid result, and no other session
+    already existed for the workload attempt.
   - `conflicted`: another session already existed for the workload attempt.
 - `evidence`: when more than one status fits, the record has the first one in
   this list.
@@ -191,19 +210,115 @@ The statuses mean:
   - `failed`: the output rejected the write, the write failed, or a read-back
     did not find the result stored.
   - `uncertain`: the outcome of the write is unknown, such as after a timeout.
-- `pass_finished`: a pass that raised an error is `failed`, whatever else fits.
-  - `succeeded`: discovery completed, at least one workload attempt was
-    attributed, and none failed.
-  - `partial`: discovery completed and at least one workload attempt was
-    attributed, but others failed.
-  - `failed`: the pass raised an error, discovery did not complete, or it
-    processed workload attempts and attributed none of them.
-  - `no_work`: discovery completed and found nothing to attribute.
+- `pass_finished`: an interrupted pass is `interrupted`, and a pass that
+  raised an error is `failed`, and so is a pass whose discovery did not
+  complete, whatever its counts. [How a pass ends](#how-a-pass-ends) gives the
+  stage and reason of each status.
+  - `succeeded`: discovery completed, at least one result reached an output,
+    every result reached an output, and no execution failed.
+  - `partial`: at least one result reached an output, and at least one
+    execution failed or at least one result reached no output.
+  - `failed`: the pass raised an error, discovery did not complete, or the
+    pass started executions and no result reached an output.
+  - `interrupted`: an interrupt, such as Ctrl-C, stopped the pass.
+  - `no_work`: discovery completed and returned no executions.
   - `skipped`: the configuration never ran.
 - `probe`:
   - `ok`: the component answered and reported itself healthy.
   - `failed`: the component answered and reported itself unhealthy.
   - `unreachable`: monitoring could not reach the component.
+
+## Stages
+
+A pass discovers its executions, and then collects, attributes and outputs
+each one in turn.
+
+| Stage | Meaning |
+| --- | --- |
+| `discover` | Execution context adapters find the executions to process. |
+| `collect` | Log and metric connectors collect evidence for one execution. |
+| `attribute` | Starts when Blueprint opens the Attribution Service session for an execution, and covers sending its observations, getting the verdict and closing the session. |
+| `output` | Blueprint writes the execution's result to each output. |
+
+## Counts
+
+Counts count executions only: the execution contexts that discovery returns.
+
+| Count | Meaning |
+| --- | --- |
+| `discovered` | Executions that the pass's discovery returned. |
+| `started` | Executions whose processing began. Each counts once. |
+| `attributed` | Executions for which a valid result was obtained, whether or not an output accepted it. A failed training job can be attributed: counts describe attribution processing, not the job. |
+| `succeeded` | Attributed executions whose result at least one output accepted. |
+| `failed` | Executions whose processing ended without a valid result, other than conflicted ones. |
+| `conflicted` | Executions whose processing stopped because another Attribution Service session already existed for the workload attempt. |
+
+An execution counts in at most one of `attributed`, `failed` and
+`conflicted`, once its processing ends. An execution still in processing when
+the record is written, such as one that an interrupt stopped, counts in
+`started` only. There is no `attempted` count.
+
+## Unavailable values
+
+A count that the producer could not measure is not given as 0: it is left out
+of `counts` and listed in `unavailable`. For example, when discovery failed or
+did not complete, the number of executions is unknown, so `discovered` is in
+`unavailable`.
+
+A record with `counts` or `unavailable` names each count in exactly one of
+them, and `validate_record` rejects a count that is in both or in neither. A
+`pass_finished` record without `counts` and `unavailable`, such as that of a
+`skipped` pass, has no counts.
+
+## Reason codes
+
+| Code | Meaning |
+| --- | --- |
+| `exception` | The pass raised an error that no other code names. |
+| `missing_file` | A file that the pass needed does not exist, such as the `sacct` program. |
+| `permission_denied` | The pass was not allowed to read or run something that it needed. |
+| `timeout` | An operation that the pass waited on timed out. |
+| `discovery_incomplete` | An execution context adapter reported that discovery did not complete. |
+| `contexts_failed` | At least one execution counts in `failed`. |
+| `no_output_accepted` | At least one valid result reached no output. |
+| `session_conflict` | Every execution that the pass started conflicted with an existing session. |
+
+## How a pass ends
+
+| Status | Stage | Reason code | The pass |
+| --- | --- | --- | --- |
+| `no_work` | None | None | Discovery completed and returned no executions. |
+| `succeeded` | None | None | Discovery completed. At least one result reached an output, no execution failed, and every result reached an output. Conflicted executions do not change this. |
+| `partial` | None | `contexts_failed` | At least one result reached an output, and at least one execution failed. |
+| `partial` | None | `no_output_accepted` | At least one result reached an output, no execution failed, and at least one result reached no output. |
+| `failed` | None | `contexts_failed`, `no_output_accepted` or `session_conflict` | The pass started executions and no result reached an output. The code is chosen in the same order as for `partial`, and is `session_conflict` when every execution conflicted. |
+| `failed` | `discover` | `discovery_incomplete` | Discovery did not complete, so the number of executions is unknown, even if the pass processed what discovery returned. |
+| `failed` | The stage reached | `exception`, `missing_file`, `permission_denied` or `timeout` | The pass raised an error. With `discover` and `discovered` in `unavailable`, discovery itself failed, so the number of executions is unknown. |
+| `interrupted` | The stage reached | None | An interrupt, such as Ctrl-C, stopped the pass. Its counts are those of the moment it stopped. |
+| `skipped` | None | None | The configuration never ran. |
+
+When more than one row fits, an interrupted pass or one that raised an error
+comes first, then incomplete discovery, then the counts.
+
+In terms of how a run of attribution ends, the statuses are:
+
+| The run | Status |
+| --- | --- |
+| Completed: discovery completed, at least one result reached an output, every result reached an output, and no execution failed | `succeeded` |
+| Completed with processing errors: discovery completed, at least one result reached an output, and at least one execution failed or at least one result reached no output | `partial` |
+| Failed: the pass raised an error, discovery did not complete, or the pass started executions and no result reached an output | `failed` |
+| Interrupted: an interrupt, such as Ctrl-C, stopped the pass | `interrupted` |
+| Found no work: discovery completed and returned no executions | `no_work` |
+| Never ran, because an earlier configuration of the same invocation failed | `skipped` |
+
+When more than one row fits, the row is chosen as for
+[How a pass ends](#how-a-pass-ends): an interrupt or an error first, then
+incomplete discovery, then the counts.
+
+A `pass_started` record without a `pass_finished` record of the same pass
+says only that the pass started: the pass may still be running, or may have
+ended without a `pass_finished` record, such as when its process was killed.
+It does not mean that the pass succeeded.
 
 ## Examples
 
@@ -239,6 +354,37 @@ An evidence connector cannot reach its backend:
   "source": "report",
   "status": "unavailable",
   "observed_at": "2026-11-10T08:01:10.250Z"
+}
+```
+
+An interrupt, such as Ctrl-C, stops the same pass while it attributes its
+sixth execution. Discovery returned 10 executions: 4 results reached an
+output, 1 execution failed, 1 was in processing and 4 were waiting:
+
+```json
+{
+  "schema_version": "1",
+  "record_id": "7e3c9b1a4f2d4e8a9c6b0d5f1a2e3c47",
+  "kind": "pass_finished",
+  "installation_id": "example-slurm",
+  "component": "blueprint",
+  "path": "production",
+  "source": "report",
+  "status": "interrupted",
+  "observed_at": "2026-11-10T08:03:20.500Z",
+  "pass_id": "9c41e7b2d05f4a8e8b3f6a2c1d7e0f93",
+  "seq": 1,
+  "config": "hourly",
+  "stage": "attribute",
+  "counts": {
+    "discovered": 10,
+    "started": 6,
+    "attributed": 4,
+    "succeeded": 4,
+    "failed": 1,
+    "conflicted": 0
+  },
+  "duration_ms": 200500
 }
 ```
 
