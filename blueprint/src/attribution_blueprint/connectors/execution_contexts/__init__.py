@@ -10,6 +10,9 @@ from attribution_blueprint.types import ExecutionContext
 
 
 class ExecutionContextAdapter(Protocol):
+    # True when the last discovery did not complete cleanly, such as after a failed query.
+    discovery_incomplete: bool
+
     def discover(self) -> list[ExecutionContext]: ...
 
     def discover_by_ids(self, ids: list[str]) -> list[ExecutionContext]: ...
@@ -20,11 +23,6 @@ class ExecutionContextAdapter(Protocol):
         end: datetime,
         nodelist: list[str] | None = None,
     ) -> list[ExecutionContext]: ...
-
-    @property
-    def discovery_incomplete(self) -> bool:
-        """True when the last discovery did not complete cleanly, such as after a failed query."""
-        ...
 
 
 class InvalidReceiptError(ValueError):

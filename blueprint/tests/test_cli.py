@@ -2077,10 +2077,12 @@ def test_only_attributed_summaries_count_as_evidence_verdicts(mocker, non_verdic
         warning.assert_not_called()
 
 
+@pytest.mark.parametrize("flag", [True, 1], ids=["true", "any-true-value"])
 def test_incomplete_discovery_returns_failure_even_after_output_succeeds(
     patched_pipeline,
     clean_env,
     monkeypatch,
+    flag,
 ):
     from types import SimpleNamespace
 
@@ -2088,12 +2090,42 @@ def test_incomplete_discovery_returns_failure_even_after_output_succeeds(
 
     def incomplete_config(merged):
         config = build(merged)
-        config.execution_context_adapters[:] = [SimpleNamespace(discovery_incomplete=True)]
+        config.execution_context_adapters[:] = [SimpleNamespace(discovery_incomplete=flag)]
         return config
 
     monkeypatch.setattr(cli, "build_config", incomplete_config)
     assert cli.main(["--connector", "eca", "slurm", "ids", "1"]) == 1
     patched_pipeline.return_value.analyze.assert_called_once()
+
+
+def test_an_adapter_without_discovery_incomplete_raises_after_its_pass_and_stops_the_later_configurations(
+    clean_env, monkeypatch, tmp_path, mocker
+):
+    from types import SimpleNamespace
+
+    from .test_orchestrator import _ListOutput, _make_ctx, _make_pipeline
+
+    monkeypatch.chdir(tmp_path)
+    adapter = SimpleNamespace(discover_by_ids=lambda ids: [_make_ctx("1")])
+    output = _ListOutput()
+    pipeline = _make_pipeline(adapter, [], output=output)
+    orchestrator = mocker.patch.object(cli, "AttributionOrchestrator", return_value=pipeline)
+    build = cli.build_config
+
+    def config_without_the_flag(merged):
+        config = build(merged)
+        config.execution_context_adapters[:] = [adapter]
+        return config
+
+    monkeypatch.setattr(cli, "build_config", config_without_the_flag)
+    for name in ["first", "second"]:
+        (tmp_path / f"{name}.toml").write_text('[eca.slurm]\nids = "1"\n')
+
+    with pytest.raises(AttributeError, match="discovery_incomplete"):
+        cli.main(["--config", "first.toml", "--config", "second.toml"])
+
+    written = [(ctx["id"], result["verdict"]["attribution_outcome"]) for ctx, result in output.entries]
+    assert (written, orchestrator.call_count) == ([("1", "Fail User")], 1)  # the second configuration never ran
 
 
 @pytest.mark.parametrize(
