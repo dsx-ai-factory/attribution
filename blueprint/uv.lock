@@ -948,8 +948,8 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aws-msk-iam-sasl-signer-python", marker = "extra == 'kafka-aws'", specifier = ">=1.0.1" },
-    { name = "confluent-kafka", marker = "extra == 'kafka'", specifier = ">=2.6" },
-    { name = "confluent-kafka", marker = "extra == 'kafka-aws'", specifier = ">=2.6" },
+    { name = "confluent-kafka", marker = "extra == 'kafka'", specifier = ">=2.11" },
+    { name = "confluent-kafka", marker = "extra == 'kafka-aws'", specifier = ">=2.11" },
     { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.115" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27" },
     { name = "kubernetes", specifier = ">36.0.0" },
