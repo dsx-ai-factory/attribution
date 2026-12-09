@@ -392,12 +392,13 @@ class PassReporter:
         """Return the counts of the events that discovery skipped, by reason, summed over the adapters.
 
         Return None when they are unknown: discovery did not return or did not complete, or an adapter does not give
-        an integer count for each reason.
+        an integer count for each reason. A bool is not a count, though Python takes it for an integer.
         """
         if self._discovered is None:
             return None
         given = [adapter.last_discovery_stats for adapter in self._counting]
-        if not all(isinstance(stats.get(reason), int) for stats in given for reason in SKIP_REASONS):
+        counts = [stats.get(reason) for stats in given for reason in SKIP_REASONS]
+        if not all(isinstance(count, int) and not isinstance(count, bool) for count in counts):
             return None
         return {reason: sum(stats[reason] for stats in given) for reason in SKIP_REASONS}
 

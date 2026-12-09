@@ -1232,15 +1232,26 @@ def test_a_kafka_pass_reports_the_events_its_discovery_skipped_by_reason_apart_f
     )
 
 
+NO_SKIPS = {"filtered": 0, "malformed": 0, "redeliveries": 0, "superseded": 0}
+SKIPS_UNAVAILABLE = {"unavailable": ["skipped"]}
+
+
 @pytest.mark.parametrize(
-    "stats",
+    ("stats", "skips"),
     [
-        pytest.param({"filtered": 1, "malformed": 2, "redeliveries": 3}, id="count-left-out"),
-        pytest.param({"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": "4"}, id="count-not-an-integer"),
+        pytest.param(NO_SKIPS, {"skipped": NO_SKIPS}, id="counts-0"),
+        pytest.param({"filtered": 1, "malformed": 2, "redeliveries": 3}, SKIPS_UNAVAILABLE, id="count-left-out"),
+        pytest.param(
+            {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": "4"},
+            SKIPS_UNAVAILABLE,
+            id="count-not-an-integer",
+        ),
+        pytest.param({**NO_SKIPS, "filtered": True}, SKIPS_UNAVAILABLE, id="count-true"),
+        pytest.param({**NO_SKIPS, "filtered": False}, SKIPS_UNAVAILABLE, id="count-false"),
     ],
 )
 def test_a_skip_count_that_the_adapter_does_not_give_lists_skipped_as_unavailable_instead_of_reporting_0(
-    cli_env, tmp_path, mocker, stats
+    cli_env, tmp_path, mocker, stats, skips
 ):
     settings = {"eca.__class__": SkipCountingAdapter, "eca.last_discovery_stats": stats}
 
@@ -1250,7 +1261,7 @@ def test_a_skip_count_that_the_adapter_does_not_give_lists_skipped_as_unavailabl
         {
             "status": "succeeded",
             "counts": {"discovered": 1, "started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0},
-            "unavailable": ["skipped"],
+            **skips,
         },
         [],
     )
