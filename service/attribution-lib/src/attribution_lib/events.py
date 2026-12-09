@@ -29,6 +29,7 @@ from attribution_lib.exceptions import (
 )
 
 if TYPE_CHECKING:
+    from attribution_lib.provenance.store import Journal
     from attribution_lib.rules_engine import RuleEngine
 
 from attribution_lib.observation import Context as ObservationContext
@@ -85,12 +86,12 @@ def _translate_out_of_memory():
 
 
 @contextlib.contextmanager
-def _atomic(conn: duckdb.DuckDBPyConnection):
+def atomic(conn: duckdb.DuckDBPyConnection):
     """Run a block of statements as one transaction, rolling back on any
     failure, including a failing `conn.commit()` itself, so a mid-block
     error can't leave a paired DROP/CREATE or DELETE/INSERT half-applied.
     Callers should nest this *inside* `_translate_out_of_memory()` (i.e.
-    `with _translate_out_of_memory(), _atomic(conn):`) so an
+    `with _translate_out_of_memory(), atomic(conn):`) so an
     `OutOfMemoryException` raised by `commit()` still gets translated to
     `EventStorageOutOfMemoryError`: that only happens if this context
     manager's own `__exit__` (where `commit()` runs) exits *before*
@@ -249,6 +250,18 @@ CREATE TABLE events (
 
 -- Index for time-range queries (most common analytical pattern)
 CREATE INDEX idx_events_ctx_timestamp ON events(context_id, timestamp);
+
+-- Provenance of the latest attribute() call on each stream; see attribution_lib.provenance.store.
+CREATE TABLE provenance_runs (
+    context_id INTEGER PRIMARY KEY, status VARCHAR NOT NULL, error VARCHAR,
+    start_watermark BIGINT NOT NULL, end_watermark BIGINT, unexplained_changes BIGINT
+);
+CREATE TABLE provenance_operations (
+    context_id INTEGER NOT NULL, id BIGINT NOT NULL, action VARCHAR NOT NULL, rule VARCHAR NOT NULL
+);
+CREATE TABLE provenance_inputs (
+    context_id INTEGER NOT NULL, operation_id BIGINT NOT NULL, event_id BIGINT NOT NULL, role VARCHAR NOT NULL
+);
 """
 
 _COLS = "context_id,event_type,timestamp,status,line_num,source_datum,source_rule,resources,obs_context_id,payload"
@@ -465,6 +478,19 @@ class EventStream:
         self._mgr = mgr
         self._batch: list[tuple[str, dict[str, Any], Source]] = []
         self._batch_size_threshold = 500  # Auto-flush after this many events
+        # The rule or stage changing this stream's events now (set by the rule engines), and the journal
+        # recording those changes during `attribute()`.
+        self.executing_rule: Optional[str] = None
+        self.journal: Optional["Journal"] = None
+
+    @contextlib.contextmanager
+    def executing(self, rule: str):
+        """Name the rule or stage that operations opened inside this context belong to."""
+        previous, self.executing_rule = self.executing_rule, rule
+        try:
+            yield
+        finally:
+            self.executing_rule = previous
 
     @property
     def ctx_id(self) -> int:
@@ -555,6 +581,10 @@ class EventStream:
     def flush(self) -> None:
         """Flush pending events to the database."""
         self._flush()
+
+    def discard_pending(self) -> None:
+        """Drop events added but not yet written."""
+        self._batch.clear()
 
     def register_observation_context(self, obs: ObservationContext) -> None:
         """Register an observation context upfront before adding events.
@@ -1216,14 +1246,14 @@ class EventManager:
         for stream in self._streams.values():
             stream.flush()
         shadow = f"_ckpt_{name}"
-        with _translate_out_of_memory(), _atomic(self._conn):
+        with _translate_out_of_memory(), atomic(self._conn):
             self._conn.execute(f'DROP TABLE IF EXISTS "{shadow}"')
             self._conn.execute(f'CREATE TABLE "{shadow}" AS SELECT * FROM events')
 
     def restore(self, name: str) -> None:
         """Restore the events table from a previous checkpoint."""
         shadow = f"_ckpt_{name}"
-        with _translate_out_of_memory(), _atomic(self._conn):
+        with _translate_out_of_memory(), atomic(self._conn):
             self._conn.execute("DELETE FROM events")
             self._conn.execute(f'INSERT INTO events SELECT * FROM "{shadow}"')
 

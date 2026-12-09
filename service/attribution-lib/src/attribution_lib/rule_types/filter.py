@@ -5,7 +5,7 @@
 
 import hashlib
 
-from attribution_lib.rule_types.bases import OrderedLoader, OrderedSubEngine, rule_type
+from attribution_lib.rule_types.bases import OrderedLoader, OrderedSubEngine, executing, rule_type
 from attribution_lib.rule_types.definitions import (
     ExecutionContext,
     FilterContext,
@@ -31,12 +31,14 @@ class FilterEngine(OrderedSubEngine[FilterRule, FilterProcessor]):
         self._ensure_sorted()
         phase = context.phase
         if phase is not None:
-            for _name, processor in self._by_phase.get(phase, []):
-                processor(context)
+            for name, processor in self._by_phase.get(phase, []):
+                with executing(context.event_stream, name):
+                    processor(context)
             return
         for priority in sorted(self._by_phase.keys()):
-            for _name, processor in self._by_phase[priority]:
-                processor(context)
+            for name, processor in self._by_phase[priority]:
+                with executing(context.event_stream, name):
+                    processor(context)
 
     def attribution_hash_contribution(self) -> bytes:
         """Name and priority of every filter rule, for attribution cache keying."""

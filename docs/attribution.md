@@ -384,6 +384,17 @@ def demote_insufficient_permissions(context: FilterContext):
 
 The rule reads and writes the event stream directly via `context.event_stream`, demoting any bad-node event carrying this symptom to an interesting-node event.
 
+#### Changing events
+
+Filters and refiners retire events inside an operation from `attribution_lib.event_ops`, so that each change records which rule made it:
+
+```python
+with operation(event_stream, "demote") as op:
+    op.retire(where_sql, params)  # deactivate the matching active events
+```
+
+All changes in an operation commit or roll back together, and operations do not nest. The engine records which rule is running, so the operation does not name it. Opening an operation outside a running rule raises an error; code that runs outside the engines wraps it in `EventStream.executing(rule)`. A rule that writes events another way, such as through `EventStream.execute`, still works, but its changes have no recorded origin: the `attribute()` call counts them as unexplained changes.
+
 ### Refiner
 
 Refiner rules are focused on manipulating sets of [symptoms](#symptoms) to capture known cascading and other interactions. The intention is to reduce the number of symptoms present during the final stages of attribution for a clearer signal. See [Phase 3: Refinement](#phase-3-refinement) for where these rules run in the overall process.
@@ -439,6 +450,14 @@ Outcome is intended to convey a category (or multiple categories) for the attrib
 5. Store the engine as `attribution_lib._rules_engine`.
 6. Compile the symptom registry: builds the runtime `GeneratedSymptomRegistry` (registered symptoms, outcome rules, metadata, aliases, docs) once from the loaded declarations, stored as `attribution_lib._symptom_registry`. 
 
-### Checkpointing
+### Undoing an `attribute()` call
 
-The [Ingest-Attribution Cycle](#ingest-attribution-cycle) process is made possible by careful handling of the event table during the attribution process. Since ingestion is append-only, and attribution has stages that can cause destructive modification to the event table, we create a snapshot of the event table before beginning attribution, and we restore this checkpoint before another ingestion begins. This checkpoint can be done in-memory, as part of a database restore point, or on disk. 
+The [Ingest-Attribution Cycle](#ingest-attribution-cycle) process is made possible by careful handling of the event table during the attribution process. Ingestion only appends, and an `attribute()` call only inserts rows and retires existing ones. So each call records the stream's highest event id when it begins and ends, and the next `attribute()` undoes the previous call exactly: it deletes the rows that call inserted and reactivates the rows it retired. Undoing a call touches only its own stream's rows.
+
+Until the next call, the stream holds the working events from the latest `attribute()` call, which is what that call's provenance reads. This is also true after a failed call: its changes stay, and its provenance is kept with the error. Rows that `ingest()` adds afterwards stay outside that provenance and survive the undo. If a call could not record its end (for example, recording the failure also failed), `ingest()` first fixes that end at the stream's current highest event id, so the rows it adds are never taken for the call's.
+
+`ingest_batch()` undoes this stream's latest call, and drops its provenance, before it restores the extraction cache. A cache restore rewrites the events of every stream on the event manager and does not keep the other streams' provenance consistent, so give each attributor its own manager when it batch-ingests.
+
+`Attributor.provenance()` returns the latest call's provenance as a graph: the evidence (observation lines), the operations that extracted events from them, and the operations that rules recorded, each linked to the events it read and wrote. It also counts the changes the call made outside any operation.
+
+A caller that queries `event_stream` after `attribute()` therefore sees the working events, not the extracted evidence: rows that `attribute()` retired are inactive, and rows it derived are present. To read extracted evidence, query before attributing, or use a collector.
