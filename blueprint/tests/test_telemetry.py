@@ -297,6 +297,7 @@ def test_prometheus_endpoint():
 import os
 import socket
 from urllib.request import ProxyHandler, build_opener
+from attribution_blueprint.operational_metrics import PassMetrics
 from attribution_blueprint.reporting import RecordLog
 from attribution_blueprint.telemetry import (
     QueryTruncation,
@@ -321,6 +322,9 @@ except ValueError:
 record_paginated_query("scrape_test", "read", entries=3, pages=1, truncations={QueryTruncation.PAGE_LIMIT})
 record_series("scrape_test", "read", 2)
 RecordLog(None).drop(RuntimeError())
+pass_metrics = PassMetrics(installation="site-a", config="hourly")
+pass_metrics.started()
+pass_metrics.finished("no_work", reason=None, stage=None)
 with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/metrics", timeout=5) as response:
     print(response.read().decode())
 """,
@@ -344,6 +348,9 @@ with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/metrics", tim
         "attribution_connector_query_truncations_total",
         "attribution_reporting_dropped_total",
         "attribution_reporting_last_dropped_timestamp_seconds",
+        "attribution_passes_total",
+        "attribution_pass_last_started_timestamp_seconds",
+        "attribution_pass_last_finished_timestamp_seconds",
     ):
         assert name in result.stdout
     # the drop counter's HELP text
