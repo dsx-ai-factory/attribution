@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Collection
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import NotRequired, TypedDict
+from typing import NamedTuple, NotRequired, TypedDict, TypeGuard, cast
 
 from attribution_blueprint.exceptions import BlueprintComponentError
 from attribution_blueprint.operations.credentials import contains_credential
@@ -86,10 +86,13 @@ class OperationalRecord(TypedDict):
     status: str
     observed_at: str
     path: NotRequired[str]
+    pass_id: NotRequired[str]
+    seq: NotRequired[int]
+    config: NotRequired[str]
 
 
 class InvalidRecordError(BlueprintComponentError):
-    """Raised by ``new_record`` for a record that breaks the format."""
+    """Raised by ``new_record`` for a record that breaks the format, or for a generated field that it is given."""
 
 
 class InvalidTimestampError(BlueprintComponentError):
@@ -113,15 +116,48 @@ def utc_timestamp(moment: datetime) -> str:
     return utc.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-_ALLOWED = frozenset(OperationalRecord.__annotations__)
+class _KindFields(NamedTuple):
+    """The fields that the records of one kind require and can also have, beyond the fields of every record."""
+
+    required: tuple[str, ...] = ()
+    optional: tuple[str, ...] = ()
+
+
 # In the order that OperationalRecord declares them, which is the order of the problems about missing fields.
 _REQUIRED = tuple(key for key in OperationalRecord.__annotations__ if key in OperationalRecord.__required_keys__)
+_OPTIONAL = ("path",)  # the fields that every record can also have
+# A pass_started record identifies its pass.
+_FIELDS_BY_KIND: dict[str, _KindFields] = {
+    **{kind.value: _KindFields() for kind in Kind},
+    Kind.PASS_STARTED.value: _KindFields(required=("pass_id", "seq"), optional=("config",)),
+}
+_REQUIRED_BY_KIND = {kind: _REQUIRED + fields.required for kind, fields in _FIELDS_BY_KIND.items()}
+_ALLOWED_BY_KIND = {
+    kind: frozenset(_REQUIRED_BY_KIND[kind] + _OPTIONAL + fields.optional) for kind, fields in _FIELDS_BY_KIND.items()
+}
 _COMPONENTS = frozenset(component.value for component in Component)
 # Operator-chosen labels, such as installation and path names.
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# What is_label accepts, in words, for messages that reject a value.
+LABEL_RULE = (
+    "a label of 1 to 64 ASCII letters, digits, '.', '_' and '-' that starts with a letter or digit "
+    "and contains no credential-like text"
+)
 # Identifiers copied from producers: printable ASCII, no spaces.
 _IDENTIFIER = re.compile(r"[!-~]{1,512}")
+_FORMATS = (
+    ("installation_id", _LABEL),
+    ("path", _LABEL),
+    ("config", _LABEL),
+    ("record_id", _IDENTIFIER),
+    ("pass_id", _IDENTIFIER),
+)
 _MAX_QUOTED_NAME = 64
+# The top of the integer range that RFC 8259 calls interoperable: a reader that reads numbers as doubles holds every
+# integer up to it exactly.
+_MAX_COUNT = 2**53 - 1
+# Fields that new_record sets itself, so that a caller can neither reuse a record_id nor claim another format version.
+_GENERATED = ("schema_version", "record_id")
 
 
 def new_record(
@@ -133,14 +169,19 @@ def new_record(
     path: str | None = None,
     source: SignalSource = SignalSource.REPORT,
     observed_at: str | None = None,
+    **fields: object,
 ) -> OperationalRecord:
-    """Build a record and validate it. Raises InvalidRecordError if it breaks the format.
+    """Build a record and validate it. Raises InvalidRecordError if it breaks the format or sets a generated field.
 
     ``schema_version`` and ``record_id`` are generated, and ``observed_at`` is
     the current time unless it is given. ``path`` has no default, so an
-    unlabeled run is never reported as production.
+    unlabeled run is never reported as production. ``fields`` are the fields
+    of the record's kind, and cannot set a generated field.
     """
-    record: OperationalRecord = {
+    generated = [key for key in _GENERATED if key in fields]
+    if generated:
+        raise InvalidRecordError("; ".join(f"field {key!r} is set by new_record" for key in generated))
+    record: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
         "record_id": uuid.uuid4().hex,
         "kind": kind,
@@ -152,17 +193,23 @@ def new_record(
     }
     if path is not None:
         record["path"] = path
+    record.update(fields)
     problems = validate_record(record)
     if problems:
         raise InvalidRecordError("; ".join(problems))
-    return record
+    return cast(OperationalRecord, record)
+
+
+def is_label(value: object) -> TypeGuard[str]:
+    """Return True if records accept ``value`` as a label: the label format, and no credential-like text."""
+    return isinstance(value, str) and _LABEL.fullmatch(value) is not None and not contains_credential(value)
 
 
 def validate_record(record: object) -> list[str]:
     """Return the problems of ``record``. An empty list means that it is valid.
 
     A value that is not a dict, or a record of an undocumented kind, gets that
-    one problem only. A label or ``record_id`` that contains credential-like
+    one problem only. A label or identifier that contains credential-like
     text is rejected. Problems never quote a value, and quote a field name only
     when it has at most 64 printable ASCII characters and no credential-like
     text.
@@ -172,8 +219,11 @@ def validate_record(record: object) -> list[str]:
     kind = _as_choice(record.get("kind"), STATUSES_BY_KIND)
     if kind is None:
         return [f"kind must be one of {sorted(STATUSES_BY_KIND)}"]
-    problems = [f"field {_shown(name)} is not allowed for {kind} records" for name in record if name not in _ALLOWED]
-    problems += [f"field {key!r} is required for {kind} records" for key in _REQUIRED if key not in record]
+    allowed = _ALLOWED_BY_KIND[kind]
+    problems = [f"field {_shown(name)} is not allowed for {kind} records" for name in record if name not in allowed]
+    problems += [
+        f"field {key!r} is required for {kind} records" for key in _REQUIRED_BY_KIND[kind] if key not in record
+    ]
     if "schema_version" in record and _as_choice(record["schema_version"], (SCHEMA_VERSION,)) is None:
         problems.append(f"schema_version must be {SCHEMA_VERSION!r}")
     for key, choices, suffix in (
@@ -187,9 +237,9 @@ def validate_record(record: object) -> list[str]:
 
 
 def _format_problems(record: dict[str, object]) -> list[str]:
-    """Return the problems of the labels, ``record_id`` and ``observed_at`` of ``record``."""
+    """Return the problems of the labels, identifiers, ``seq`` and ``observed_at`` of ``record``."""
     problems: list[str] = []
-    for key, pattern in (("installation_id", _LABEL), ("path", _LABEL), ("record_id", _IDENTIFIER)):
+    for key, pattern in _FORMATS:
         if key not in record:
             continue
         value = record[key]
@@ -197,9 +247,15 @@ def _format_problems(record: dict[str, object]) -> list[str]:
             problems.append(f"{key} must match {pattern.pattern}")
         elif contains_credential(value):  # after the format check, so it reads at most 512 characters
             problems.append(f"{key} contains credential-like text")
+    if "seq" in record and not _is_count(record["seq"]):
+        problems.append(f"seq must be an integer from 0 to {_MAX_COUNT}")
     if "observed_at" in record and not _is_timestamp(record["observed_at"]):
         problems.append("observed_at must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp")
     return problems
+
+
+def _is_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX_COUNT
 
 
 def _as_choice(value: object, choices: Collection[str]) -> str | None:
