@@ -756,6 +756,7 @@ def _break_reporting(mocker) -> None:
 def _break_metrics(mocker) -> None:
     mocker.patch.object(RetainedGauge, "set", side_effect=RuntimeError("metrics bug"))
     mocker.patch.object(operational_metrics, "_passes", **{"add.side_effect": RuntimeError("metrics bug")})
+    mocker.patch.object(operational_metrics, "_stage_duration", **{"record.side_effect": RuntimeError("metrics bug")})
 
 
 def _slurm_pass(tmp_path, sacct: str | None, *, ids: str | None = "4242", section: str, mode: int = 0o755) -> int:
