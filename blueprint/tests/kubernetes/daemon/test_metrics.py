@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Check the daemon's readiness, disabled-watch and history-gap gauges."""
+"""Check the daemon's readiness, disabled-watch, history-gap and version gauges."""
 
 import json
 import os
@@ -72,7 +72,12 @@ def test_each_gauge_names_its_cluster_and_watched_namespace_without_scrape_label
         if metric.name.startswith("attribution.daemon.")
     }
     assert namespaces == dict.fromkeys(
-        ("attribution.daemon.ready", "attribution.daemon.watches.disabled", "attribution.daemon.coverage.gaps"),
+        (
+            "attribution.daemon.ready",
+            "attribution.daemon.watches.disabled",
+            "attribution.daemon.coverage.gaps",
+            "attribution.daemon.version_info",
+        ),
         {("cluster-d", "team-a")},
     )
 
@@ -151,25 +156,37 @@ def _free_port() -> int:
 def started_daemon(tmp_path_factory):
     """Run the daemon's main in its own process, as deployed, and return what it prints.
 
-    It prints the address its API listens on, then a scrape of the endpoint it starts.
+    It prints its log, the address its API listens on, a scrape of the endpoint it starts and its readiness.
     """
     pytest.importorskip("kubernetes")
     pytest.importorskip("opentelemetry.exporter.prometheus")
     tmp_path = tmp_path_factory.mktemp("daemon")
-    metrics_port = _free_port()
+    metrics_port, health_port = _free_port(), _free_port()
     script = textwrap.dedent(
         f"""
-        import sys, urllib.request
+        import sys, urllib.error, urllib.request
         from unittest import mock
+        from loguru import logger
+        from attribution_blueprint import build_info
         from attribution_blueprint.kubernetes.daemon import cli
         from attribution_blueprint.kubernetes.daemon.health import HealthState
+
+        logger.remove()  # every option that shapes the printed text is set, so no LOGURU_* variable changes it
+        logger.add(sys.stdout, level="INFO", format="{{message}}", filter=None, colorize=False, serialize=False,
+                   backtrace=False, diagnose=False, enqueue=False)
+        local = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))  # no proxy from the environment
 
         class FakeDaemon:  # stands in for the watches; main still builds the store, metrics and API
             def __init__(self, *args, **kwargs):
                 self.health = HealthState()
 
             def run(self):
-                print(urllib.request.urlopen("http://127.0.0.1:{metrics_port}/metrics", timeout=10).read().decode())
+                print(local.open("http://127.0.0.1:{metrics_port}/metrics", timeout=10).read().decode())
+                try:
+                    readiness = local.open("http://127.0.0.1:{health_port}/readyz", timeout=10)
+                except urllib.error.HTTPError as error:  # 503 while not ready
+                    readiness = error
+                print("readyz", readiness.status, readiness.read().decode())
 
             def stop(self):
                 pass
@@ -183,9 +200,10 @@ def started_daemon(tmp_path_factory):
 
         sys.argv = ["kubernetes-daemon", "--namespace", "team-a", "--cluster-id", "cluster-e",
                     "--kubeconfig", "unused", "--sqlite-path", {str(tmp_path / "placements.sqlite")!r},
-                    "--health-host", "127.0.0.1", "--health-port", "{_free_port()}"]
+                    "--health-host", "127.0.0.1", "--health-port", "{health_port}"]
+        installed = {{"nvidia-attribution-blueprint": "0.1.0+12"}}.__getitem__  # not the committed __version__
         with mock.patch.object(cli, "KubernetesDaemon", FakeDaemon), mock.patch("kubernetes.config.load_kube_config"):
-            with mock.patch.object(cli, "serve_api", serve_api):
+            with mock.patch.object(cli, "serve_api", serve_api), mock.patch.object(build_info, "version", installed):
                 cli.main()
         """
     )
@@ -196,13 +214,32 @@ def started_daemon(tmp_path_factory):
 
 
 def test_a_started_daemon_serves_its_gauges_on_the_scrape_endpoint(started_daemon):
-    for name in ("attribution_daemon_ready", "attribution_daemon_watches_disabled", "attribution_daemon_coverage_gaps"):
+    for name in (
+        "attribution_daemon_ready",
+        "attribution_daemon_watches_disabled",
+        "attribution_daemon_coverage_gaps",
+        "attribution_daemon_version_info",
+    ):
         (line,) = re.findall(rf"^{name}{{.*}} .*$", started_daemon, re.MULTILINE)
         assert 'cluster_id="cluster-e"' in line and 'watch_namespace="team-a"' in line, line
 
 
 def test_a_started_daemon_api_listens_on_the_health_host(started_daemon):
     assert "api listens on 127.0.0.1" in started_daemon
+
+
+def test_a_started_daemon_logs_its_installed_version_when_it_starts(started_daemon):
+    assert "starting KubernetesDaemon version 0.1.0+12\n" in started_daemon
+
+
+def test_a_started_daemon_serves_its_installed_version_on_the_scrape_endpoint(started_daemon):
+    (line,) = re.findall(r"^attribution_daemon_version_info{.*} .*$", started_daemon, re.MULTILINE)
+    assert 'version="0.1.0+12"' in line and line.endswith(" 1.0"), line
+
+
+def test_a_started_daemon_that_is_not_ready_names_its_installed_version_in_readyz(started_daemon):
+    (body,) = re.findall(r"^readyz 503 (.*)$", started_daemon, re.MULTILINE)
+    assert json.loads(body) == {"status": "not-ready", "version": "0.1.0+12", "disabledWatches": {}}
 
 
 _CHART = Path(__file__).parents[3] / "deploy" / "kubernetes-daemon"
