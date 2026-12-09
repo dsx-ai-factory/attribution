@@ -4140,6 +4140,13 @@ class TestPythonExceptionFromFile:
         _run(stream, job_info, symptoms, raw_keywords=raw_kw)
         assert "Python Exception" in symptoms
 
+    def test_completed_job_with_traceback_ends_as_process_completes(self, stream, obs_ctx):
+        symptoms = SymptomSet()
+        raw_kw = _make_raw_keywords(obs_ctx, 'File "')
+        _run(stream, _job_info_with(state="COMPLETED", exit_code_signal=0), symptoms, raw_keywords=raw_kw)
+        assert "Python Exception" not in symptoms
+        assert "the process completes" in symptoms
+
     def test_suppressed_by_watchdog(self, stream, obs_ctx, job_info):
         symptoms = _make_symptoms(obs_ctx, "PyTorch NCCL watchdog")
         raw_kw = _make_raw_keywords(obs_ctx, 'File "')

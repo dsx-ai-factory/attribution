@@ -1332,7 +1332,7 @@ def training_validation_completion(context: RefinerContext):
     name="PythonExceptionFromFile", author="NVIDIA Attribution team", priority=_priority("PythonExceptionFromFile")
 )
 def python_exception_from_file(context: RefinerContext):
-    """Promote File " raw keyword to Python Exception unless higher-priority symptoms exist.
+    """Promote File " raw keyword to Python Exception unless the job completed or higher-priority symptoms exist.
 
     Covers exception patterns like:
         raise EOFError
@@ -1347,6 +1347,11 @@ def python_exception_from_file(context: RefinerContext):
     symptoms = context.symptoms
     if raw_keywords is None or symptoms is None:
         return
+
+    # a COMPLETED job's traceback is treated as an error the job handled, e.g. a skipped benchmark task.
+    if context.job_info.state == "COMPLETED":
+        return
+
     if 'File "' in raw_keywords:
         if (
             "PyTorch NCCL watchdog" not in symptoms
