@@ -54,14 +54,31 @@ def security_config(spec: dict, path: str) -> dict:
     return config
 
 
-def _credential(spec: dict, path: str, key: str, missing: str) -> str:
-    """Read the credential from the environment variable named by `spec[key]`."""
+def _credential(spec: dict, path: str, key: str, missing: str, *, allow_empty: bool = True) -> str:
+    """Read the credential from the environment variable named by `spec[key]`.
+
+    Args:
+        spec: Connector configuration section.
+        path: Configuration path used in error messages.
+        key: Setting that names the environment variable.
+        missing: Error text when the setting is absent.
+        allow_empty: Accept an empty value. SASL username and password keep their
+            existing behavior; OIDC client credentials must not be empty.
+
+    Returns:
+        The environment variable's value.
+    """
     env_name = spec.get(key)
     if not env_name:
         raise MCAError(f"{path} {missing}")
+    if not isinstance(env_name, str):
+        raise MCAError(f"{path}.{key} must be an environment variable name")
     if env_name not in os.environ:
         raise MCAError(f"{path}.{key} references unset environment variable: {env_name}")
-    return os.environ[env_name]
+    value = os.environ[env_name]
+    if value == "" and not allow_empty:
+        raise MCAError(f"{path}.{key} references empty environment variable: {env_name}")
+    return value
 
 
 def _token_endpoint(spec: dict, path: str) -> str:
@@ -120,12 +137,14 @@ def _oauthbearer_config(spec: dict, path: str, security_protocol: str) -> dict:
             path,
             "sasl_oauthbearer_client_id_env",
             f"sasl_mechanism={OAUTHBEARER} requires sasl_oauthbearer_client_id_env",
+            allow_empty=False,
         ),
         "sasl.oauthbearer.client.secret": _credential(
             spec,
             path,
             "sasl_oauthbearer_client_secret_env",
             f"sasl_mechanism={OAUTHBEARER} requires sasl_oauthbearer_client_secret_env",
+            allow_empty=False,
         ),
     }
     for key, setting in (

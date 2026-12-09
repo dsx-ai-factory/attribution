@@ -148,6 +148,7 @@ OAUTHBEARER = {
 def oidc_env(monkeypatch):
     monkeypatch.setenv("EXAMPLE_KAFKA_CLIENT_ID", "example-client")
     monkeypatch.setenv("EXAMPLE_KAFKA_CLIENT_SECRET", "example-secret")
+    monkeypatch.setenv("EXAMPLE_EMPTY", "")
 
 
 def test_oauthbearer_uses_librdkafka_oidc(oidc_env):
@@ -200,6 +201,8 @@ def test_oauthbearer_omits_unset_optional_settings(oidc_env):
         ({"sasl_oauthbearer_client_id_env": None}, "requires sasl_oauthbearer_client_id_env"),
         ({"sasl_oauthbearer_client_secret_env": ""}, "requires sasl_oauthbearer_client_secret_env"),
         ({"sasl_oauthbearer_client_secret_env": "EXAMPLE_UNSET"}, "references unset environment variable"),
+        ({"sasl_oauthbearer_client_id_env": 123}, "must be an environment variable name"),
+        ({"sasl_oauthbearer_client_secret_env": "EXAMPLE_EMPTY"}, "references empty environment variable"),
         ({"sasl_oauthbearer_token_endpoint_url": "https://client@idp.example.com/token"}, "must not contain"),
         *[({"sasl_oauthbearer_scope": value}, "sasl_oauthbearer_scope must be") for value in ("", " ", ["kafka"], 5)],
         *[({"https_ca_location": value}, "https_ca_location must be") for value in ("", ["/ca.pem"], 5)],
@@ -235,8 +238,35 @@ def test_native_clients_accept_oauthbearer_settings(oidc_env, tmp_path):
     native = pytest.importorskip("confluent_kafka")
     ca_bundle = tmp_path / "ca.pem"
     ca_bundle.write_text("")
-    security = security_config({**OAUTHBEARER, "https_ca_location": str(ca_bundle)}, "eca.kafka")
+    # Loopback endpoint and broker: a token request or connection attempt cannot leave the host.
+    security = security_config(
+        {
+            **OAUTHBEARER,
+            "sasl_oauthbearer_token_endpoint_url": "https://127.0.0.1:1/token",
+            "https_ca_location": str(ca_bundle),
+        },
+        "eca.kafka",
+    )
     unreachable = {"bootstrap.servers": "127.0.0.1:1"}
 
     native.Consumer({**unreachable, "group.id": "attribution", **security}).close()
     native.Producer({**unreachable, **security}).flush(0)
+
+
+SCRAM = {
+    "security_protocol": "SASL_SSL",
+    "sasl_mechanism": "SCRAM-SHA-512",
+    "sasl_username_env": "EXAMPLE_KAFKA_USER",
+    "sasl_password_env": "EXAMPLE_EMPTY",
+}
+
+
+def test_sasl_rejects_non_string_environment_variable_name(oidc_env):
+    with pytest.raises(MCAError, match="sasl_username_env must be an environment variable name"):
+        security_config({**SCRAM, "sasl_username_env": 123}, "eca.kafka")
+
+
+def test_sasl_keeps_accepting_an_empty_password(oidc_env, monkeypatch):
+    monkeypatch.setenv("EXAMPLE_KAFKA_USER", "example-user")
+
+    assert security_config(dict(SCRAM), "eca.kafka")["sasl.password"] == ""
