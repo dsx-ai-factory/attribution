@@ -22,10 +22,11 @@ from unittest.mock import DEFAULT, MagicMock
 import pytest
 from loguru import logger
 
-from attribution_blueprint import cli, observer, reporting
+from attribution_blueprint import cli, observer, operational_metrics, reporting
 from attribution_blueprint.connectors.attribution import AttributorConflictError
 from attribution_blueprint.connectors.execution_contexts.slurm import SlurmExecutionContextAdapter
 from attribution_blueprint.mca import build_config
+from attribution_blueprint.operational_metrics import RetainedGauge
 from attribution_blueprint.operations import OperationalRecord
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.reporting import RecordLog, RecordLogs
@@ -56,6 +57,7 @@ SECOND_LINE = (
     '"component":"blueprint","source":"report","status":"started","observed_at":"2026-11-10T08:00:00.000Z"}\n'
 )
 FIRST_DROP = "operational reporting failed, records are dropped: "
+METRICS_FAILED = "operational metrics failed, the metrics of this pass may be incomplete: "
 UNLESS_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root can read a file without read permission")
 LABEL_RULE = (
     "a label of 1 to 64 ASCII letters, digits, '.', '_' and '-' that starts with a letter or digit "
@@ -91,20 +93,6 @@ def warnings_logged():
     )
     yield messages
     logger.remove(sink)
-
-
-def _points(reader, name):
-    data = reader.get_metrics_data()
-    if data is None:
-        return []
-    return [
-        point
-        for resource in data.resource_metrics
-        for scope in resource.scope_metrics
-        for metric in scope.metrics
-        if metric.name == name
-        for point in metric.data.data_points
-    ]
 
 
 class _FullDisk(FileIO):
@@ -326,21 +314,18 @@ def test_a_record_goes_unchanged_to_the_opened_file_when_rotation_replaces_the_p
         assert original.read() == LINE.encode()
 
 
-def test_each_drop_adds_to_the_counter_and_sets_the_time_of_the_last_drop(reader, tmp_path):
-    counted = sum(point.value for point in _points(reader, "attribution.reporting.dropped"))
+def test_each_drop_adds_to_the_counter_and_sets_the_time_of_the_last_drop_without_labels(metric_points, tmp_path):
+    counted = sum(point.value for point in metric_points("attribution.reporting.dropped"))
     before = time.time()
     log = RecordLog(str(tmp_path / "missing" / "records.jsonl"))
 
     log.write(RECORD)
     log.write(SECOND)
 
-    (last_drop,) = _points(reader, "attribution.reporting.last_dropped.timestamp")
-    assert sum(point.value for point in _points(reader, "attribution.reporting.dropped")) == counted + 2
+    (last_drop,) = metric_points("attribution.reporting.last_dropped.timestamp")
+    assert sum(point.value for point in metric_points("attribution.reporting.dropped")) == counted + 2
     assert before <= last_drop.value <= time.time()
-
-
-def test_the_last_drop_gauge_has_no_sample_before_the_first_drop():
-    assert reporting._LastDrop().observe(None) == []
+    assert last_drop.attributes == {}
 
 
 @pytest.mark.parametrize(
@@ -725,6 +710,11 @@ def _break_reporting(mocker) -> None:
     mocker.patch.object(reporting, "new_record", side_effect=RuntimeError("reporting bug"))
 
 
+def _break_metrics(mocker) -> None:
+    mocker.patch.object(RetainedGauge, "set", side_effect=RuntimeError("metrics bug"))
+    mocker.patch.object(operational_metrics, "_passes", **{"add.side_effect": RuntimeError("metrics bug")})
+
+
 def _slurm_pass(tmp_path, sacct: str | None, *, ids: str | None = "4242", section: str, mode: int = 0o755) -> int:
     """Run the CLI on ``p.toml``: ``section``, then a Slurm section with a stand-in ``sacct``; return its exit code.
 
@@ -980,6 +970,7 @@ def test_a_pass_that_raises_after_incomplete_discovery_ends_failed_with_its_erro
         pytest.param(REPORTING, lambda mocker: None, '"kind":"pass_started"', id="on"),
         pytest.param(UNWRITABLE, lambda mocker: None, FIRST_DROP + "FileNotFoundError", id="log-unwritable"),
         pytest.param(RECORDS, _break_reporting, FIRST_DROP + "RuntimeError", id="reporting-raises"),
+        pytest.param(RECORDS, _break_metrics, METRICS_FAILED, id="metrics-raise"),
     ],
 )
 @pytest.mark.parametrize(
@@ -1008,6 +999,7 @@ def test_a_pass_that_raises_after_incomplete_discovery_ends_failed_with_its_erro
         ),
     ],
 )
+@pytest.mark.usefixtures("reader")  # so the on column records metrics through the SDK in every test order
 def test_selected_jobs_verdicts_outputs_counters_and_the_exit_code_are_the_same_with_reporting_on_or_off(
     cli_env, tmp_path, mocker, capsys, configs, settings, exit_code, pass_stats, section, break_reporting, proof
 ):
@@ -1029,3 +1021,27 @@ def test_the_logs_close_before_the_final_metrics_push(cli_env, mocker):
     assert cli.main([]) == 0
 
     push.shutdown.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("instrument", "update"),
+    [pytest.param("_dropped", "add", id="counter"), pytest.param("_last_drop", "set", id="gauge")],
+)
+def test_only_the_first_failure_of_the_drop_metrics_of_each_log_is_warned_by_its_class_and_the_pass_continues(
+    cli_env, tmp_path, mocker, instrument, update
+):
+    mocker.patch.object(reporting, instrument, **{f"{update}.side_effect": RuntimeError("drop metrics bug")})
+    configs = {name: f"{_reporting_section(f'missing-dir/{name}.jsonl')}\n{WINDOW}" for name in ("a", "b")}
+
+    assert cli.main(_StubbedRun(mocker, tmp_path / "configs", configs, "", {}).argv) == 0
+
+    assert cli_env.warnings == [
+        FIRST_DROP + "FileNotFoundError (No such file or directory) (config: a)",
+        "operational metrics failed, the drop metrics may be incomplete: RuntimeError",
+        FIRST_DROP + "FileNotFoundError (No such file or directory) (config: b)",
+        "operational metrics failed, the drop metrics may be incomplete: RuntimeError",
+        "operational reporting dropped records: 2 (config: a)",
+        "operational reporting dropped records: 2 (config: b)",
+    ]
+    assert not cli_env.mention("drop metrics bug")
+    assert not cli_env.mention("missing-dir")

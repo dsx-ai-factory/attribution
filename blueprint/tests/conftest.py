@@ -29,3 +29,27 @@ def no_metrics_export(monkeypatch):
     """Keep a developer's metrics settings from starting an export when a test runs the CLI in this process."""
     monkeypatch.delenv("ATTRIBUTION_METRICS_ADDR", raising=False)
     monkeypatch.delenv("ATTRIBUTION_METRICS_OTLP_ENDPOINT", raising=False)
+
+
+@pytest.fixture
+def metric_points(reader):
+    """Return ``points(name, **labels)``: the data points of metric ``name`` whose attributes include ``labels``.
+
+    The points are read from the session reader, which keeps the measurements of every test.
+    """
+
+    def points(name: str, **labels: str) -> list:
+        data = reader.get_metrics_data()
+        if data is None:
+            return []
+        return [
+            point
+            for resource in data.resource_metrics
+            for scope in resource.scope_metrics
+            for metric in scope.metrics
+            if metric.name == name
+            for point in metric.data.data_points
+            if labels.items() <= point.attributes.items()
+        ]
+
+    return points
