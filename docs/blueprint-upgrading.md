@@ -134,8 +134,7 @@ that were never recorded, so such a pass is not complete. A later pass without s
 lookup by ID that the API answers with its NotFound status for the deleted
 Workload or PodGroup is not a failure: when retained history has that
 object, the pass uses it and stays complete. A 404 that does not name the
-object, such as for an API removed after discovery, still marks discovery
-incomplete.
+object still marks discovery incomplete.
 
 A 404 that does not name the object now also marks discovery incomplete for a
 Workload or PodGroup looked up by ID without retained history, and for a KAI
@@ -143,13 +142,25 @@ owner lookup with or without retained history. As before, that Workload or
 PodGroup is skipped, or taken only from retained history; the adapter now logs
 a warning that names the lookup, and the command exits with code 1. When the
 command runs more than one configuration, the configurations after the one
-that hit such a 404 do not run, as after any configuration that exits 1. Such
-a 404 can come from an API version that the server no longer serves while the
-Kubernetes client's cached API discovery still lists it. The client keeps that
-cache in a file named `osrcp-<hash>.json` in the temporary directory of the
-process (usually `$TMPDIR` or `/tmp`) and reuses it in later runs. For Kueue,
-set `eca.kueue.workload_api_version` to a version the server serves; for KAI,
-remove the cache file, so the next run reads the API discovery again.
+that hit such a 404 do not run, as after any configuration that exits 1.
+
+The Kubernetes client that the Kueue and KAI adapters use keeps its API
+discovery cache between runs, so the cache can still list an API version that
+a CRD upgrade removed. On the first 404 that does not name the object in a
+configuration, the client now reads the API discovery from the server again
+and retries the lookup once; if that reading fails, the 404 is handled as
+before, and the next such 404 makes the client try again. Before, later runs
+kept using the removed version, and its lookups failed with a 404. After the
+reading, a KAI PodGroup, or a KAI owner whose `apiVersion` the server no
+longer serves, is read at the version that its API group serves. A lookup now
+fails with `Kubernetes resource discovery failed for '<Kind>'` when the
+reloaded API discovery lists the KAI kind at no version or at more than one,
+or does not list `eca.kueue.workload_api_version`. A PodGroup or Workload with
+retained history is then taken from it and discovery is marked incomplete, as
+before. A KAI owner lookup, and a PodGroup or Workload lookup by ID without
+retained history, now fail the run; before, with the stale cache, they were
+skipped and discovery was marked incomplete. Set
+`eca.kueue.workload_api_version` to a version the server serves.
 
 When `sacct` exits with a non-zero code, the Slurm adapter now sets
 `discovery_incomplete` too. It still logs a warning with the exit code and the

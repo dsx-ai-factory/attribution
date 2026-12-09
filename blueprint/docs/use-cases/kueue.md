@@ -331,11 +331,22 @@ history. If no supplied names resolve, the CLI
 reports `0 execution contexts discovered`.
 
 When the server answers a lookup with a 404 that does not name the Workload,
-such as for a Workload API version removed while the Kubernetes client's cached
-API discovery still lists it, that name is skipped in the same way, but
-discovery is marked incomplete, and the command exits with code 1. Confirm the
-served version as in [Prerequisites](#prerequisites), then set
-`eca.kueue.workload_api_version` to it.
+that name is skipped in the same way, but discovery is marked incomplete, and
+the command exits with code 1. The Kubernetes client keeps its API discovery
+cache between runs, so the cache can still list a Workload API version that a
+Kueue upgrade removed. The first such 404 in a configuration makes the client
+read the API discovery from the server again and retry the lookup once; if
+that reading fails, the 404 is handled as above, and the next such 404 makes
+the client try again.
+
+When the client's API discovery does not list
+`eca.kueue.workload_api_version`, such as after a Kueue upgrade removed it,
+the lookup fails with `Kubernetes resource discovery failed for 'Workload'`. A
+Workload that `kubernetes-daemon` retained is then taken from its history and
+discovery is marked incomplete; a lookup without retained history fails the
+run. Either way, the command exits with code 1. Confirm the served version as
+in [Prerequisites](#prerequisites), then set `eca.kueue.workload_api_version`
+to it.
 
 For time-range discovery with optional node filtering, see
 [the Kueue configuration reference](../CONFIGURATION.md#ecakueue).

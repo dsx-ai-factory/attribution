@@ -18,11 +18,19 @@ skips that PodGroup, or takes it only from retained history, so other readable
 workloads in the same pass are still attributed. It then marks discovery
 incomplete, and the command exits with code 1. Grant the missing access.
 A PodGroup lookup by ID, or an owner lookup, that the server answers with a
-404 that does not name the object, such as for an API version removed while
-the Kubernetes client's cached API discovery still lists it, is handled the
-same way. The client keeps that cache in an `osrcp-<hash>.json` file in the
-temporary directory; remove that file after a KAI or owner CRD upgrade removes
-a version. Then confirm the PodGroup CRD and access:
+404 that does not name the object is handled the same way. The Kubernetes
+client keeps its API discovery cache between runs, so the cache can still list
+a version that a KAI or owner CRD upgrade removed. The first such 404 in a
+configuration makes the client read the API discovery from the server again
+and retry the lookup once; if that reading fails, the 404 is handled as above,
+and the next such 404 makes the client try again. After the reading, a
+PodGroup, or an owner whose `apiVersion` the server no longer serves, is read
+at the version that its API group serves. When the client's API discovery
+lists that kind at no version or at more than one, the lookup fails with
+`Kubernetes resource discovery failed for '<Kind>'`: a PodGroup with retained
+history is taken from it and discovery is marked incomplete, and an owner
+lookup, or a PodGroup lookup without retained history, fails the run. Either
+way, the command exits with code 1. Then confirm the PodGroup CRD and access:
 
 ```bash
 kubectl get crd podgroups.scheduling.run.ai \

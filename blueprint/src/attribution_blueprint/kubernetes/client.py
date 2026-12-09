@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import json
 import threading
+from http import HTTPStatus
+
+from loguru import logger
 
 from attribution_blueprint.telemetry import track
 
@@ -18,10 +21,10 @@ class KubernetesClientError(RuntimeError):
 
     `status` carries the HTTP status code when the failure was an API
     response (e.g. 404, 403); it is `None` for connection-level failures
-    (timeout, DNS, malformed response, ...). `object_missing` is True only
-    for a 404 whose body is the API's NotFound status for a named object,
-    not for a path the server does not serve, such as an API removed after
-    discovery.
+    (timeout, DNS, malformed response, ...) and when the resource kind cannot
+    be resolved. `object_missing` is True only for a 404 whose body is the
+    API's NotFound status for a named object, not for another 404, such as
+    for a path the server does not serve.
     """
 
     def __init__(self, message: str, *, status: int | None = None, object_missing: bool = False):
@@ -45,6 +48,14 @@ class KubernetesClient:
     `get_one` and `list` raise `KubernetesClientError` for every failure
     (not-found, forbidden, connection error, timeout, malformed response),
     with `error.status` carrying the HTTP status when there is one.
+
+    The client library keeps API discovery in a cache file that later clients
+    read, so the cache can still list an API version that the server no
+    longer serves. Until API discovery has been reloaded once, a read that
+    gets a 404 that does not name the object reloads it from the server,
+    resolves the kind again and retries once; when the reload fails, the read
+    raises that 404. Do not share one client across threads: the client
+    library's API discovery cache has no lock.
     """
 
     def __init__(
@@ -58,6 +69,7 @@ class KubernetesClient:
         self.timeout_seconds = timeout_seconds
         self._client_lock = threading.Lock()
         self._api = None
+        self._discovery_reloaded = False
 
     def get_one(
         self,
@@ -74,16 +86,9 @@ class KubernetesClient:
         "not found" means "skip this id" or "this object must exist" —
         this never collapses that into a silent `None`.
         """
-        resource = self._resource(kind, group=group, api_version=api_version, prefix=prefix)
-        try:
-            payload = self._client().get(
-                resource,
-                name=name,
-                namespace=namespace or None,
-                _request_timeout=self.timeout_seconds,
-            )
-        except Exception as error:
-            raise self._query_error(error) from error
+        payload = self._read(
+            kind, group=group, api_version=api_version, prefix=prefix, name=name, namespace=namespace or None
+        )
         return self._as_dict(payload, kind)
 
     def list(
@@ -97,17 +102,15 @@ class KubernetesClient:
         api_version: str | None = None,
         prefix: str | None = None,
     ) -> list[dict]:
-        resource = self._resource(kind, group=group, api_version=api_version, prefix=prefix)
-        try:
-            payload = self._client().get(
-                resource,
-                namespace=namespace,
-                field_selector=field_selector,
-                label_selector=label_selector,
-                _request_timeout=self.timeout_seconds,
-            )
-        except Exception as error:
-            raise self._query_error(error) from error
+        payload = self._read(
+            kind,
+            group=group,
+            api_version=api_version,
+            prefix=prefix,
+            namespace=namespace,
+            field_selector=field_selector,
+            label_selector=label_selector,
+        )
         data = self._as_dict(payload, kind)
         items = data.get("items")
         if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
@@ -118,15 +121,52 @@ class KubernetesClient:
     def _query_error(error: Exception) -> KubernetesClientError:
         # bare exception keeps the raw API response body out of logs.
         status = getattr(error, "status", None)
-        reason = getattr(error, "reason", None)
-        reason = reason if isinstance(reason, str) and reason else str(error)
+        reason = _reason(error)
         if status is not None:
             return KubernetesClientError(
                 f"Kubernetes API query failed with status {status}: {reason}",
                 status=status,
-                object_missing=status == 404 and _names_missing_object(getattr(error, "body", None)),
+                object_missing=status == HTTPStatus.NOT_FOUND and _names_missing_object(getattr(error, "body", None)),
             )
         return KubernetesClientError(f"Kubernetes API query failed: {type(error).__name__}: {reason}")
+
+    def _read(self, kind: str, *, group: str | None, api_version: str | None, prefix: str | None, **query: object):
+        """Resolve `kind` and read it with `query`.
+
+        Until API discovery has been reloaded once, a 404 that does not name
+        the object reloads it and retries the read once.
+        """
+        try:
+            return self._request(self._resource(kind, group=group, api_version=api_version, prefix=prefix), query)
+        except KubernetesClientError as error:
+            # A reload refreshes every API version this client cached, so retrying a later such 404 would only repeat it.
+            if self._discovery_reloaded or error.status != HTTPStatus.NOT_FOUND or error.object_missing:
+                raise
+            self._reload_discovery(kind, error)
+        return self._request(self._resource(kind, group=group, api_version=api_version, prefix=prefix), query)
+
+    def _reload_discovery(self, kind: str, error: KubernetesClientError) -> None:
+        """Reload API discovery from the server after `error`, raising `error` when the reload fails."""
+        logger.info(f"{error}; reloading API discovery for {kind!r} and retrying once")
+        try:
+            self._client().resources.invalidate_cache()
+        except Exception as reload_error:
+            # A failed reload leaves the library's discovery cache half reset, so the next read builds a new client.
+            with self._client_lock:
+                self._api = None
+            logger.warning(
+                f"Kubernetes API discovery reload for {kind!r} failed: "
+                f"{type(reload_error).__name__}: {_reason(reload_error)}"
+            )
+            raise error
+        self._discovery_reloaded = True
+
+    def _request(self, resource, query: dict[str, object]):
+        """GET `resource` with `query`; any failure raises `KubernetesClientError`."""
+        try:
+            return self._client().get(resource, _request_timeout=self.timeout_seconds, **query)
+        except Exception as error:
+            raise self._query_error(error) from error
 
     def _resource(self, kind: str, *, group: str | None, api_version: str | None, prefix: str | None):
         """Resolve `kind` to a queryable resource; any failure here is a hard
@@ -135,10 +175,8 @@ class KubernetesClient:
         try:
             return self._client().resources.get(kind=kind, group=group, api_version=api_version, prefix=prefix)
         except Exception as error:
-            reason = getattr(error, "reason", None)
-            reason = reason if isinstance(reason, str) and reason else str(error)
             raise KubernetesClientError(
-                f"Kubernetes resource discovery failed for {kind!r}: {type(error).__name__}: {reason}"
+                f"Kubernetes resource discovery failed for {kind!r}: {type(error).__name__}: {_reason(error)}"
             ) from error
 
     @staticmethod
@@ -194,6 +232,12 @@ def _set_default_request_timeout(api_client, timeout_seconds: float) -> None:
             return response
 
     api_client.call_api = call_api_with_timeout
+
+
+def _reason(error: Exception) -> str:
+    """Return the `reason` of `error` when it has one, else its text."""
+    reason = getattr(error, "reason", None)
+    return reason if isinstance(reason, str) and reason else str(error)
 
 
 def _names_missing_object(body: object) -> bool:
