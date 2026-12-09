@@ -14,6 +14,7 @@ from loguru import logger
 
 from attribution_lib.attr_types import EventHelper
 from attribution_lib.event_helpers import query_events_with_source
+from attribution_lib.event_ops import operation
 from attribution_lib.events import DemotionTypes, EventStream, sql_placeholders
 from attribution_lib.rules import (
     FilterContext,
@@ -423,9 +424,7 @@ def demote_dataloader_errors(context: FilterContext):
     _sql_demote_events(event_stream, "BEFORE_DATALOADER_DEMOTION", where_clause, params, type_id_map)
 
 
-@filter_def(
-    name="ProcessCompletesCascade", author="NVIDIA Attribution team", derived_rules=["the process completes cascade"]
-)
+@filter_def(name="ProcessCompletesCascade", author="NVIDIA Attribution team")
 def process_completes_cascade(context: FilterContext):
     """Deactivate events with 'No such file or directory' after 'the process completes' events."""
     event_stream = context.event_stream
@@ -453,14 +452,11 @@ def process_completes_cascade(context: FilterContext):
     first_completes_id, first_completes_ln = rows[0]
 
     # Deactivate warning events after the first "completes"
-    rule_id = event_stream.mgr.rules.get_id("the process completes cascade")
-
-    for warning in warnings_to_discard:
-        event_stream.execute(
-            f"""UPDATE events SET status=0, source_rule=?
-                WHERE context_id=? AND event_type IN ({type_ph}) AND status=1
-                AND CAST(payload AS VARCHAR) LIKE ? AND line_num>?""",
-            [rule_id, event_stream.ctx_id] + type_ids + [f"%{warning}%", first_completes_ln],
+    warning_ph = " OR ".join(["CAST(payload AS VARCHAR) LIKE ?"] * len(warnings_to_discard))
+    with operation(event_stream, "retire") as op:
+        op.retire(
+            f"event_type IN ({type_ph}) AND ({warning_ph}) AND line_num > ?",
+            type_ids + [f"%{warning}%" for warning in warnings_to_discard] + [first_completes_ln],
         )
 
 

@@ -38,6 +38,7 @@ from attribution_lib.observation.inbound import (
     TimeInterval,
 )
 from attribution_lib.prefilters import PreFilterSpec
+from attribution_lib.provenance import RunStatus, store
 from attribution_lib.rule_types.definitions import EventTriple, ExtractorRule, RuleLocation
 from attribution_lib.rules_engine import RuleLoader
 from test_support.helpers import line_entries, make_node_to_ranks, make_syslog_entry
@@ -412,6 +413,81 @@ def test_attribute_preingested_interleave(request, event_manager, job_info):
     assert result2 is not None
 
 
+def test_new_evidence_keeps_the_latest_result_and_reattribution_matches_a_fresh_attributor(
+    request, event_manager, job_info
+):
+    """Ingesting leaves the latest `attribute()` call explainable; the next call undoes it and starts from the extraction."""
+    context, entries = _poisoned_gsp_then_xid140(job_info)
+    observations = [InboundObservation(context, entries[:3]), InboundObservation(context, entries[3:])]
+    streaming = Attributor.new(event_manager.create_stream(request.node.name), job_info)
+    streaming.ingest(observations[0])
+    streaming.attribute()
+    graph = streaming.provenance()
+    streaming.ingest(observations[1])
+    streaming.event_stream.flush()  # written, as a larger ingest would be
+    assert streaming.provenance() == graph  # the new rows stay outside the graph of the earlier call
+
+    fresh = Attributor.new(event_manager.create_stream(f"{request.node.name}_fresh"), job_info)
+    for observation in observations:
+        fresh.ingest(observation)
+    results = [attributor.attribute() for attributor in (streaming, fresh)]
+
+    def events(attributor):
+        return attributor.event_stream.query_raw(
+            "SELECT event_type, line_num, source_datum, status, payload FROM events WHERE context_id = ? ORDER BY id",
+            [attributor.event_stream.ctx_id],
+        )
+
+    assert events(streaming) == events(fresh)
+    assert results[0].outcome_attr.value() == results[1].outcome_attr.value()
+    assert results[0].outcome_attr.value().root_cause_symptom == "XID-140-UNRECOVERABLE_ECC_ERROR_ESCAPE"
+
+
+def test_rows_ingested_after_an_unrecordable_failure_survive_the_next_call(
+    request, event_manager, job_info, monkeypatch
+):
+    """A failed call whose end was never recorded owns only the rows that existed when ingest resumed."""
+    context, entries = _poisoned_gsp_then_xid140(job_info)
+    attributor = Attributor.new(event_manager.create_stream(request.node.name), job_info)
+    attributor.ingest(InboundObservation(context, entries[:3]))
+    with monkeypatch.context() as patched:
+        patched.setattr(attributor, "_run_attribution", lambda **_: 1 / 0)
+        patched.setattr(store, "end", lambda *_: 1 / 0)
+        patched.setattr(store, "undo", lambda *_: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            attributor.attribute()
+    failed = attributor.provenance()
+    assert (failed.status, failed.unexplained_changes) == (RunStatus.RUNNING, None)  # readable, though never ended
+    stream = attributor.event_stream
+    attributor.ingest(InboundObservation(context, entries[3:]))
+    stream.flush()
+    assert attributor.provenance() == failed  # the new rows stay outside it
+    ingested = {row[0] for row in stream.query_raw("SELECT id FROM events WHERE context_id = ?", [stream.ctx_id])}
+    attributor.attribute()
+    survivors = {row[0] for row in stream.query_raw("SELECT id FROM events WHERE context_id = ?", [stream.ctx_id])}
+    assert ingested <= survivors
+
+
+PROVENANCE_TABLES = ("provenance_runs", "provenance_operations", "provenance_inputs")
+
+
+def test_repeated_attribution_keeps_row_counts_flat(request, event_manager, job_info):
+    """Each `attribute()` call undoes the previous one's event writes and provenance rows instead of accumulating them."""
+    attributor = Attributor.new(event_manager.create_stream(request.node.name), job_info)
+    attributor.ingest(InboundObservation(*_poisoned_gsp_then_xid140(job_info)))
+
+    def row_counts():
+        conn = event_manager._conn
+        statuses = conn.execute("SELECT status, count(*) FROM events GROUP BY status ORDER BY status").fetchall()
+        return statuses, [conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in PROVENANCE_TABLES]
+
+    attributor.attribute()
+    after_first = row_counts()
+    for _ in range(4):
+        attributor.attribute()
+    assert row_counts() == after_first
+
+
 def test_attribute_preingested_consistent(request, event_manager, job_info):
     """Calling attribute twice without new data produces the same outcome."""
     event_stream = event_manager.create_stream(request.node.name)
@@ -517,6 +593,16 @@ def test_attribute_batch_applog_prefilter_keywords(request, event_manager, job_i
     result = attributor.attribute(backend)
 
     assert "Python Exception" in result.symptoms
+
+
+def test_ingest_batch_undoes_the_latest_call_before_restoring_the_cache(request, event_manager, job_info):
+    observation = make_inbound_observation(ObservationSource.APPLOG, lines=DEFAULT_LINES)
+    backend = MemoryCheckpointBackend()
+    attributor = Attributor.new(event_manager.create_stream(request.node.name), job_info)
+    attributor.ingest_batch([observation], backend)
+    attributor.attribute(backend)
+    attributor.ingest_batch([observation], backend)  # a cache hit restores the same manager's events
+    assert attributor.provenance() is None
 
 
 def test_attribute_batch_recomputes_incompatible_snapshot(request, event_manager, job_info, tmp_path, monkeypatch):
@@ -721,17 +807,8 @@ def test_attribute_batch_retains_prefilter_keywords_during_incremental_extractio
     assert "Python Exception" in result.symptoms
 
 
-def test_incremental_xid140_replaces_poisoned_gsp_and_retains_evidence(request, event_manager, job_info):
-    """Replace a poisoned-GSP diagnosis when XID-140 is appended to cached syslog.
-
-    Args:
-        request: Pytest request used to name the event streams.
-        event_manager: Event manager fixture.
-        job_info: Job information fixture shared by both attribution passes.
-
-    Returns:
-        None.
-    """
+def _poisoned_gsp_then_xid140(job_info):
+    """A syslog context and node1 entries whose first three diagnose poisoned GSP and whose fourth is XID-140."""
     lines = [
         "NVRM: kgspServiceFatalHwError_GB100: NV_PGSP_FALCON_IRQSTAT_FATAL_ERROR FB Poison pending (mask: 0x1)",
         "NVRM: Xid (PCI:0000:06:00): 94, Contained: GSP. RST: Yes, D-RST: No",
@@ -749,6 +826,22 @@ def test_incremental_xid140_replaces_poisoned_gsp_and_retains_evidence(request, 
         make_syslog_entry(line, node="node1", timestamp_ns=base_ns + index * 1_000_000)
         for index, line in enumerate(lines)
     ]
+    return context, entries
+
+
+def test_incremental_xid140_replaces_poisoned_gsp_and_retains_evidence(request, event_manager, job_info):
+    """Replace a poisoned-GSP diagnosis when XID-140 is appended to cached syslog.
+
+    Args:
+        request: Pytest request used to name the event streams.
+        event_manager: Event manager fixture.
+        job_info: Job information fixture shared by both attribution passes.
+
+    Returns:
+        None.
+    """
+    context, entries = _poisoned_gsp_then_xid140(job_info)
+    lines = [entry["body"] for entry in entries]
     backend = MemoryCheckpointBackend()
     first_attributor = Attributor.new(event_manager.create_stream(request.node.name), job_info)
     first_attributor.ingest_batch([InboundObservation(context, entries[:3])], backend)
@@ -1079,3 +1172,46 @@ def test_job_level_symptoms_survive_merge_and_demote_on_clear():
     left.clear()
     assert "IO error" not in left.job_level
     assert not left.job_level.is_void()
+
+
+def _syslog_observation(job_info, *lines):
+    context = ObservationContext(
+        time_interval=TimeInterval(job_info.job_start_time, job_info.job_end_time),
+        source=ObservationSource.SYSLOG,
+        format=ObservationFormat.ENTRY_TIMESERIES,
+        timezone=job_info.timezone,
+    )
+    reboot_ns = int((job_info.job_start_time + timedelta(minutes=1)).timestamp() * 1e9)
+    return InboundObservation(context, [make_syslog_entry(line, "node1", reboot_ns) for line in lines])
+
+
+def _extraction_lineage(request, event_manager, job_info, backend, name, *lines):
+    """Ingest syslog lines through the cache; return the first `attribute()` call's extraction lineage."""
+    attributor = Attributor.new(event_manager.create_stream(f"{request.node.name}_{name}"), job_info)
+    attributor.ingest_batch([_syslog_observation(job_info, *lines)], backend)
+    attributor.attribute(backend)
+    return {(a.id.split(":")[0], a.observation_id, a.line_num, a.event_type) for a in attributor.provenance().artifacts}
+
+
+REBOOT, SUDO_REBOOT = (
+    "System is rebooting.",
+    "sudo: alice : TTY=pts/0 ; PWD=/tmp ; USER=root ; COMMAND=/usr/bin/systemctl reboot",
+)
+
+
+def test_extraction_lineage_is_the_same_cold_and_cached(request, event_manager, job_info):
+    """Cache reuse must not change what the evidence is."""
+    backend = MemoryCheckpointBackend()
+    cold = _extraction_lineage(request, event_manager, job_info, backend, "cold", REBOOT)
+    cached = _extraction_lineage(request, event_manager, job_info, backend, "cached", REBOOT)
+    assert cold and cached == cold
+
+
+def test_appended_lines_are_a_new_observation_revision_and_keep_the_old_evidence(request, event_manager, job_info):
+    """Appended data is extracted alone, as its own observation: earlier evidence keeps its identity."""
+    backend = MemoryCheckpointBackend()
+    first = _extraction_lineage(request, event_manager, job_info, backend, "first", REBOOT)
+    appended = _extraction_lineage(request, event_manager, job_info, backend, "appended", REBOOT, SUDO_REBOOT)
+
+    evidence = lambda lineage: {key[1:3] for key in lineage if key[0] == "evidence"}  # noqa: E731
+    assert evidence(first) < evidence(appended)  # the original evidence survives, with the appended line's added

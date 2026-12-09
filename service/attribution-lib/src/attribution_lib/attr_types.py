@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any, Optional
 
 from attribution_lib.event_helpers import query_events_with_source
+from attribution_lib.event_ops import operation
 from attribution_lib.events import DemotionTypes, EventStream
 from attribution_lib.exceptions import (
     MismatchedNodeAttributionGroupUpdateError,
@@ -234,13 +235,13 @@ class JobNodeAttributions:
 
             event_ids.append(eid)
 
-        # Delete all processed events in ONE query
+        # Consumed events become inactive rather than deleted, so the lineage of an `attribute()` call can still name them.
         if event_ids:
-            ph = ",".join(["?"] * len(event_ids))
-            event_stream.execute(
-                f"DELETE FROM events WHERE context_id=? AND id IN ({ph})",
-                [event_stream.ctx_id] + event_ids,
-            )
+            with (
+                event_stream.executing("node-attributions"),
+                operation(event_stream, "consume") as op,
+            ):
+                op.retire("id IN (SELECT unnest(?::INTEGER[]))", [event_ids])
 
         return res
 
