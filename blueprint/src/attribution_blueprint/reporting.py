@@ -7,13 +7,12 @@ Each record is one JSON line, for a log collector to read.
 """
 
 import errno
-import functools
 import json
 import os
 import sys
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from io import FileIO
@@ -272,37 +271,19 @@ class RecordLogs:
             log.close()
 
 
-def _common_fields(settings: ReportingSettings, config_name: str | None) -> dict[str, object]:
-    """Return the fields other than ``pass_id`` that every record of a pass carries.
+def _config_label(config_name: str | None) -> str | None:
+    """Return ``config_name`` as the ``config`` of the records of its pass, or None when they carry no config.
 
     ``config_name`` is None without a configuration file. A name that is not a label is left out with a warning.
     """
-    fields: dict[str, object] = {
-        "installation_id": settings.installation_id,
-        "component": Component.BLUEPRINT,
-        "path": settings.path,
-    }
     if is_label(config_name):
-        fields["config"] = config_name
-    elif config_name is not None:
+        return config_name
+    if config_name is not None:
         logger.warning(
             f"the configuration file name without .toml is not {LABEL_RULE}, "
             "so the operational records of its pass carry no config"
         )
-    return fields
-
-
-def _contained(method: Callable[..., None]) -> Callable[..., None]:
-    """Keep a reporting failure inside the reporter: the record is counted as dropped, never raised."""
-
-    @functools.wraps(method)
-    def contained(self: "PassReporter", *args: object, **kwargs: object) -> None:
-        try:
-            method(self, *args, **kwargs)
-        except Exception as error:  # the boundary between reporting and the pass: reporting never stops attribution
-            self._log.drop(error)  # logs the error class only, since a traceback can show a rejected value
-
-    return contained
+    return None
 
 
 class PassObserver(Protocol):
@@ -327,15 +308,27 @@ class PassReporter:
     """Report one pass in operational status records, as the orchestrator tells it: its start."""
 
     def __init__(self, settings: ReportingSettings, log: RecordLog, config_name: str | None) -> None:
+        self._settings = settings
         self._log = log
         log.add_config(config_name)
-        self._common = _common_fields(settings, config_name)
+        self._config = _config_label(config_name)
 
-    @_contained
     def pass_started(self) -> None:
         """Report that the pass started, as its first record: ``seq`` 0 and a new ``pass_id``."""
-        self._common["pass_id"] = uuid.uuid4().hex  # inside the boundary, so a failure drops the record and is counted
-        self._log.write(new_record(Kind.PASS_STARTED, status="started", seq=0, **self._common))
+        try:
+            record = new_record(
+                Kind.PASS_STARTED,
+                installation_id=self._settings.installation_id,
+                component=Component.BLUEPRINT,
+                path=self._settings.path,
+                status="started",
+                pass_id=uuid.uuid4().hex,
+                seq=0,
+                config=self._config,
+            )
+            self._log.write(record)
+        except Exception as error:  # the boundary between reporting and the pass: reporting never stops attribution
+            self._log.drop(error)  # logs the error class only, since a traceback can show a rejected value
 
 
 def pass_observer(settings: ReportingSettings | None, logs: RecordLogs, config_name: str | None) -> PassObserver:

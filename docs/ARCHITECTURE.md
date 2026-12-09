@@ -119,10 +119,10 @@ abandoned-session handling.
 
 `AttributionOrchestrator` takes an optional `observer`, which implements
 `attribution_blueprint.reporting.PassObserver`. The orchestrator tells it when
-the pass starts, before discovery. An observer must not change the run or
-raise. Without `[reporting]`, the CLI passes `NO_REPORTING`, whose methods do
-nothing. With `[reporting]` set, it passes an observer that writes the
-operational status records of each pass.
+the pass starts, before discovery. An observer must not change the pass or
+raise. When reporting is off, the CLI passes `NO_REPORTING`, whose methods do
+nothing. With a reporting `installation_id` set, it passes an observer that
+writes the `pass_started` record of each pass.
 
 ## Connector frameworks
 

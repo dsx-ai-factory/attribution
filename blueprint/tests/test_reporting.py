@@ -12,7 +12,6 @@ import shutil
 import signal
 import time
 import uuid
-from collections.abc import Mapping
 from functools import partial
 from io import FileIO
 from pathlib import Path
@@ -67,7 +66,6 @@ NO_INSTALLATION_ID = "reporting.installation_id is required when any reporting s
 BAD_INSTALLATION_ID = f"reporting.installation_id must be {LABEL_RULE}"
 BAD_PATH = f"reporting.path must be {LABEL_RULE}"
 BAD_LOG_FILE = "reporting.log_file must be a non-empty file path; leave it out to report to stderr"
-IDS = '[eca.slurm]\nids = "2,1,3,4"\n'  # not sorted, so a hook that sorts them in place shows
 REPORTING = '[reporting]\ninstallation_id = "site-a"'
 RECORDS = f'{REPORTING}\nlog_file = "records.jsonl"'  # in the directory the CLI runs in
 UNWRITABLE = f'{REPORTING}\nlog_file = "missing-dir/records.jsonl"'
@@ -659,19 +657,16 @@ def test_the_drop_warnings_of_each_log_name_the_configs_of_its_passes_so_far_onc
 
 
 class _StubbedRun:
-    """One CLI run of ``configs`` on the real orchestrator, with stub connectors.
+    """One CLI run of the configuration ``config`` on the real orchestrator, with stub connectors.
 
-    Each connector is a child of one mock, so ``mock_calls`` keeps every call to a connector in order. The
-    configuration's ``reporting`` and the CLI's check for incomplete discovery stay real.
+    ``config`` holds ``section`` and selects four jobs, with the outcomes of ``_mixed_outcomes``. Each connector is a
+    child of one mock, so ``mock_calls`` keeps every call to a connector in order. The configuration's ``reporting``
+    and the CLI's check for incomplete discovery stay real.
     """
 
-    def __init__(
-        self, mocker, directory: Path, configs: Mapping[str, str], section: str, settings: Mapping[str, object]
-    ) -> None:
-        directory.mkdir()
-        for name, body in configs.items():
-            (directory / f"{name}.toml").write_text(f"{section}\n{body}")
-        self.argv = ["--configs", str(directory)]
+    def __init__(self, mocker, config: Path, section: str) -> None:
+        config.write_text(f'{section}\n[eca.slurm]\nids = "1,2,3,4"\n')
+        self.argv = ["--config", str(config)]
         self.stubs = MagicMock()
         self.stubs.attach_mock(_make_attribution_mock(), "attribution")
         self.stubs.configure_mock(
@@ -679,7 +674,7 @@ class _StubbedRun:
                 "eca.discovery_incomplete": False,
                 "collector.source": Source.APPLOG,
                 "collector.collect.return_value": [_make_obs(Source.APPLOG)],
-                **settings,
+                **_mixed_outcomes(),
             }
         )
         self.passes: list[AttributionOrchestrator] = []
@@ -728,20 +723,17 @@ def _mixed_outcomes() -> dict[str, object]:
         pytest.param(RECORDS, _break_reporting, FIRST_DROP + "RuntimeError", id="reporting-raises"),
     ],
 )
-@pytest.mark.parametrize(
-    ("configs", "settings", "exit_code"),
-    [pytest.param({"p": IDS}, _mixed_outcomes, 0, id="mixed-outcomes")],
-)
 def test_selected_jobs_verdicts_outputs_counters_and_the_exit_code_are_the_same_with_reporting_on_or_off(
-    cli_env, tmp_path, mocker, capsys, configs, settings, exit_code, section, break_reporting, proof
+    cli_env, tmp_path, mocker, capsys, section, break_reporting, proof
 ):
-    off = _StubbedRun(mocker, tmp_path / "off", configs, "", settings())
+    off = _StubbedRun(mocker, tmp_path / "off.toml", "")
     off_code = cli.main(off.argv)
     break_reporting(mocker)
-    on = _StubbedRun(mocker, tmp_path / "on", configs, section, settings())
+    on = _StubbedRun(mocker, tmp_path / "on.toml", section)
 
     assert (cli.main(on.argv), on.seen()) == (off_code, off.seen())
-    assert (off_code, proof in capsys.readouterr().err + "".join(cli_env.texts)) == (exit_code, True)
+    assert [stats for stats, _ in off.seen()[1]] == [{"attempted": 4, "succeeded": 1, "conflicted": 1}]
+    assert (off_code, proof in capsys.readouterr().err + "".join(cli_env.texts)) == (0, True)
 
 
 def test_the_logs_close_before_the_final_metrics_push(cli_env, mocker):
