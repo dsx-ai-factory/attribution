@@ -38,6 +38,7 @@ from attribution_blueprint.operations import (
     ReasonCode,
     Stage,
     error_reason,
+    is_count,
     is_label,
     new_record,
     validate_record,
@@ -391,14 +392,13 @@ class PassReporter:
     def _skips(self) -> dict[str, int] | None:
         """Return the counts of the events that discovery skipped, by reason, summed over the adapters.
 
-        Return None when they are unknown: discovery did not return or did not complete, or an adapter does not give
-        an integer count for each reason. A bool is not a count, though Python takes it for an integer.
+        Return None when they are unknown: discovery did not return or did not complete, or an adapter leaves a reason
+        out or gives it a count that records do not accept.
         """
         if self._discovered is None:
             return None
         given = [adapter.last_discovery_stats for adapter in self._counting]
-        counts = [stats.get(reason) for stats in given for reason in SKIP_REASONS]
-        if not all(isinstance(count, int) and not isinstance(count, bool) for count in counts):
+        if not all(is_count(stats.get(reason)) for stats in given for reason in SKIP_REASONS):
             return None
         return {reason: sum(stats[reason] for stats in given) for reason in SKIP_REASONS}
 
