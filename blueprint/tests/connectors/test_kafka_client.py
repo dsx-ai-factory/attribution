@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Amazon MSK IAM settings shared by the Kafka input and output connectors."""
+"""Amazon MSK IAM and OIDC settings shared by the Kafka input and output connectors."""
 
 import base64
 import os
@@ -133,3 +133,110 @@ def test_msk_iam_reads_rotated_credentials_file(tmp_path, monkeypatch):
         query = parse_qs(urlparse(signed_url).query)
         assert query["X-Amz-Credential"][0].split("/")[0] == identity
         assert expiry > 0
+
+
+OAUTHBEARER = {
+    "security_protocol": "SASL_SSL",
+    "sasl_mechanism": "OAUTHBEARER",
+    "sasl_oauthbearer_client_id_env": "EXAMPLE_KAFKA_CLIENT_ID",
+    "sasl_oauthbearer_client_secret_env": "EXAMPLE_KAFKA_CLIENT_SECRET",
+    "sasl_oauthbearer_token_endpoint_url": "https://idp.example.com/token",
+}
+
+
+@pytest.fixture
+def oidc_env(monkeypatch):
+    monkeypatch.setenv("EXAMPLE_KAFKA_CLIENT_ID", "example-client")
+    monkeypatch.setenv("EXAMPLE_KAFKA_CLIENT_SECRET", "example-secret")
+
+
+def test_oauthbearer_uses_librdkafka_oidc(oidc_env):
+    config = security_config(
+        {**OAUTHBEARER, "sasl_oauthbearer_scope": "kafka", "https_ca_location": "/example/ca.pem"}, "eca.kafka"
+    )
+
+    assert config == {
+        "security.protocol": "SASL_SSL",
+        "sasl.mechanism": "OAUTHBEARER",
+        "sasl.oauthbearer.method": "oidc",
+        "sasl.oauthbearer.token.endpoint.url": "https://idp.example.com/token",
+        "sasl.oauthbearer.client.id": "example-client",
+        "sasl.oauthbearer.client.secret": "example-secret",
+        "sasl.oauthbearer.scope": "kafka",
+        "https.ca.location": "/example/ca.pem",
+    }
+
+
+def test_oauthbearer_omits_unset_optional_settings(oidc_env):
+    config = security_config(dict(OAUTHBEARER), "eca.kafka")
+
+    assert "sasl.oauthbearer.scope" not in config
+    assert "https.ca.location" not in config
+    assert "oauth_cb" not in config
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        *[
+            ({"security_protocol": value}, "requires security_protocol=SASL_SSL")
+            for value in (None, "", "PLAINTEXT", "SSL", "SASL_PLAINTEXT")
+        ],
+        *[
+            ({"sasl_oauthbearer_token_endpoint_url": value}, "must be an https URL")
+            for value in (
+                None,
+                "",
+                "http://idp.example.com/token",
+                "https://",
+                "https://idp.example.com/a b",
+                5,
+                "https://[2001:db8::1/token",
+                "https://idp.example.com:84433/token",
+                "https://idp.example.com:port/token",
+                "https://idp.example.com:0/token",
+            )
+        ],
+        ({"sasl_oauthbearer_client_id_env": None}, "requires sasl_oauthbearer_client_id_env"),
+        ({"sasl_oauthbearer_client_secret_env": ""}, "requires sasl_oauthbearer_client_secret_env"),
+        ({"sasl_oauthbearer_client_secret_env": "EXAMPLE_UNSET"}, "references unset environment variable"),
+        ({"sasl_oauthbearer_token_endpoint_url": "https://client@idp.example.com/token"}, "must not contain"),
+        *[({"sasl_oauthbearer_scope": value}, "sasl_oauthbearer_scope must be") for value in ("", " ", ["kafka"], 5)],
+        *[({"https_ca_location": value}, "https_ca_location must be") for value in ("", ["/ca.pem"], 5)],
+    ],
+)
+def test_oauthbearer_rejects_incomplete_settings(oidc_env, override, message):
+    with pytest.raises(MCAError, match=message):
+        security_config({**OAUTHBEARER, **override}, "eca.kafka")
+
+
+def test_input_consumer_uses_oauthbearer(oidc_env):
+    config = _consumer_config(
+        {"bootstrap_servers": "broker:9092", "topic": "job-events", "group_id": "attribution", **OAUTHBEARER}
+    )
+
+    assert config["sasl.oauthbearer.method"] == "oidc"
+    assert config["sasl.oauthbearer.client.id"] == "example-client"
+
+
+def test_output_producer_uses_oauthbearer(oidc_env, mocker):
+    native = pytest.importorskip("confluent_kafka")
+    factory = mocker.patch.object(native, "Producer")
+
+    build_output({"bootstrap_servers": "broker:9092", "topic": "results", **OAUTHBEARER}, {})
+
+    config = factory.call_args.args[0]
+    assert config["sasl.oauthbearer.method"] == "oidc"
+    assert config["sasl.oauthbearer.token.endpoint.url"] == "https://idp.example.com/token"
+
+
+def test_native_clients_accept_oauthbearer_settings(oidc_env, tmp_path):
+    """librdkafka rejects unknown properties when a client is built, before any connection."""
+    native = pytest.importorskip("confluent_kafka")
+    ca_bundle = tmp_path / "ca.pem"
+    ca_bundle.write_text("")
+    security = security_config({**OAUTHBEARER, "https_ca_location": str(ca_bundle)}, "eca.kafka")
+    unreachable = {"bootstrap.servers": "127.0.0.1:1"}
+
+    native.Consumer({**unreachable, "group.id": "attribution", **security}).close()
+    native.Producer({**unreachable, **security}).flush(0)

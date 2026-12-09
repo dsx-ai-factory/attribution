@@ -5,12 +5,14 @@
 
 import os
 from collections.abc import Callable
+from urllib.parse import urlparse
 
 from attribution_blueprint.exceptions import MCAError
 
 SECURITY_PROTOCOLS = ("PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL")
 AWS_MSK_IAM = "AWS_MSK_IAM"
-SASL_MECHANISMS = ("PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", AWS_MSK_IAM)
+OAUTHBEARER = "OAUTHBEARER"
+SASL_MECHANISMS = ("PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", AWS_MSK_IAM, OAUTHBEARER)
 
 
 def security_config(spec: dict, path: str) -> dict:
@@ -19,7 +21,8 @@ def security_config(spec: dict, path: str) -> dict:
     Credentials are read from the environment variables named by
     `sasl_username_env` / `sasl_password_env`, never from the TOML itself.
     `AWS_MSK_IAM` instead signs Amazon MSK IAM tokens with credentials from the
-    standard AWS credential chain.
+    standard AWS credential chain. `OAUTHBEARER` fetches and refreshes
+    client-credentials tokens from an OIDC token endpoint.
 
     Args:
         spec: Connector configuration section.
@@ -39,17 +42,102 @@ def security_config(spec: dict, path: str) -> dict:
     if mechanism == AWS_MSK_IAM:
         config.update(_msk_iam_config(spec, path, security_protocol))
         return config
+    if mechanism == OAUTHBEARER:
+        config.update(_oauthbearer_config(spec, path, security_protocol))
+        return config
     if security_protocol.startswith("SASL_"):
         if mechanism not in SASL_MECHANISMS:
             raise MCAError(f"{path}.sasl_mechanism must be one of {list(SASL_MECHANISMS)}")
         config["sasl.mechanism"] = mechanism
         for key, setting in (("sasl_username_env", "sasl.username"), ("sasl_password_env", "sasl.password")):
-            env_name = spec.get(key)
-            if not env_name:
-                raise MCAError(f"{path} security_protocol={security_protocol} requires {key}")
-            if env_name not in os.environ:
-                raise MCAError(f"{path}.{key} references unset environment variable: {env_name}")
-            config[setting] = os.environ[env_name]
+            config[setting] = _credential(spec, path, key, f"security_protocol={security_protocol} requires {key}")
+    return config
+
+
+def _credential(spec: dict, path: str, key: str, missing: str) -> str:
+    """Read the credential from the environment variable named by `spec[key]`."""
+    env_name = spec.get(key)
+    if not env_name:
+        raise MCAError(f"{path} {missing}")
+    if env_name not in os.environ:
+        raise MCAError(f"{path}.{key} references unset environment variable: {env_name}")
+    return os.environ[env_name]
+
+
+def _token_endpoint(spec: dict, path: str) -> str:
+    """Return the validated OIDC token endpoint URL.
+
+    Args:
+        spec: Connector configuration section.
+        path: Configuration path used in error messages.
+
+    Returns:
+        The endpoint, unchanged.
+    """
+    key = "sasl_oauthbearer_token_endpoint_url"
+    endpoint = spec.get(key)
+    invalid = MCAError(f"{path}.{key} must be an https URL")
+    if not isinstance(endpoint, str) or any(char.isspace() for char in endpoint):
+        raise invalid
+    try:
+        parsed = urlparse(endpoint)
+        # urlparse checks the port only when it is read.
+        port = parsed.port
+    except ValueError:
+        # Do not chain the parser error: its message can quote the URL.
+        raise invalid from None
+    if parsed.scheme != "https" or not parsed.hostname or port == 0:
+        raise invalid
+    if parsed.username is not None or parsed.password is not None:
+        # Credentials come from the *_env settings; a URL would expose them in config and logs.
+        raise MCAError(f"{path}.{key} must not contain credentials")
+    return endpoint
+
+
+def _oauthbearer_config(spec: dict, path: str, security_protocol: str) -> dict:
+    """Return OIDC client-credentials settings for brokers that accept OAUTHBEARER tokens.
+
+    librdkafka requests the token from the endpoint, caches it, and refreshes it
+    before expiry, so no callback is needed.
+
+    Args:
+        spec: Connector configuration section.
+        path: Configuration path used in error messages.
+        security_protocol: The validated security protocol.
+
+    Returns:
+        `sasl.mechanism`, `sasl.oauthbearer.*` settings and optional `https.ca.location`.
+    """
+    if security_protocol != "SASL_SSL":
+        raise MCAError(f"{path}.sasl_mechanism={OAUTHBEARER} requires security_protocol=SASL_SSL")
+    endpoint = _token_endpoint(spec, path)
+    config = {
+        "sasl.mechanism": OAUTHBEARER,
+        "sasl.oauthbearer.method": "oidc",
+        "sasl.oauthbearer.token.endpoint.url": endpoint,
+        "sasl.oauthbearer.client.id": _credential(
+            spec,
+            path,
+            "sasl_oauthbearer_client_id_env",
+            f"sasl_mechanism={OAUTHBEARER} requires sasl_oauthbearer_client_id_env",
+        ),
+        "sasl.oauthbearer.client.secret": _credential(
+            spec,
+            path,
+            "sasl_oauthbearer_client_secret_env",
+            f"sasl_mechanism={OAUTHBEARER} requires sasl_oauthbearer_client_secret_env",
+        ),
+    }
+    for key, setting in (
+        ("sasl_oauthbearer_scope", "sasl.oauthbearer.scope"),
+        ("https_ca_location", "https.ca.location"),
+    ):
+        value = spec.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise MCAError(f"{path}.{key} must be a non-empty string")
+        config[setting] = value
     return config
 
 
@@ -106,6 +194,11 @@ SECURITY_SCHEMA_KEYS = (
     "sasl_mechanism",
     "sasl_username_env",
     "sasl_password_env",
+    "sasl_oauthbearer_client_id_env",
+    "sasl_oauthbearer_client_secret_env",
+    "sasl_oauthbearer_token_endpoint_url",
+    "sasl_oauthbearer_scope",
+    "https_ca_location",
     "ssl_ca_location",
     "aws_region",
 )
