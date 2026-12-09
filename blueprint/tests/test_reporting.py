@@ -11,13 +11,15 @@ import re
 import shutil
 import signal
 import subprocess
+import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from functools import partial
 from io import FileIO
 from pathlib import Path
-from unittest.mock import DEFAULT, MagicMock
+from unittest.mock import DEFAULT, MagicMock, call
 
 import pytest
 from loguru import logger
@@ -27,7 +29,7 @@ from attribution_blueprint.connectors.attribution import AttributorConflictError
 from attribution_blueprint.connectors.execution_contexts.slurm import SlurmExecutionContextAdapter
 from attribution_blueprint.mca import build_config
 from attribution_blueprint.operational_metrics import RetainedGauge
-from attribution_blueprint.operations import OperationalRecord
+from attribution_blueprint.operations import OperationalRecord, Stage
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.reporting import PassReporter, RecordLog, RecordLogs, ReportingSettings
 from attribution_blueprint.types import Source
@@ -80,6 +82,7 @@ NO_INSTALLATION_ID = "reporting.installation_id is required when any reporting s
 BAD_INSTALLATION_ID = f"reporting.installation_id must be {LABEL_RULE}"
 BAD_PATH = f"reporting.path must be {LABEL_RULE}"
 BAD_LOG_FILE = "reporting.log_file must be a non-empty file path; leave it out to report to stderr"
+BAD_HEARTBEAT = "reporting.heartbeat_seconds must be an integer from 10 to 3600"
 WINDOW = '[eca.slurm]\nstart_time = "2026-05-01T00:00:00Z"\nend_time = "2026-05-01T01:00:00Z"\n'
 IDS = '[eca.slurm]\nids = "1,2,3,4"\n'
 REPORTING = '[reporting]\ninstallation_id = "site-a"'
@@ -89,6 +92,7 @@ KAFKA = (
     f'[eca]\ncomponent = "kafka"\n[eca.kafka]\nbootstrap_servers = "localhost:9092"\ntopic = "{TOPIC}"\n'
     f'group_id = "attribution"\nevent_types = ["{EVENT_TYPE}"]\npoll_timeout_seconds = 0.01\n'
 )
+STATS = {"attempted": 1, "started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0}
 END_FIELDS = ("status", "stage", "reason", "counts", "skipped_events")
 # logger.add, but no LOGURU_* variable in the shell changes what a sink keeps once the caller gives level and filter
 _add_sink = partial(
@@ -465,7 +469,8 @@ def test_the_mca_help_lists_reporting_and_its_settings(cli_env, capsys):
     assert cli.main(["--connector", "reporting", "help"]) == 0
 
     assert capsys.readouterr().out == (
-        "MCA help: reporting\n\nKeys (--connector reporting <key> <value>):\n  - installation_id\n  - path\n  - log_file\n"
+        "MCA help: reporting\n\nKeys (--connector reporting <key> <value>):\n"
+        "  - installation_id\n  - path\n  - log_file\n  - heartbeat_seconds\n"
     )
 
 
@@ -482,6 +487,21 @@ def test_the_mca_help_lists_reporting_and_its_settings(cli_env, capsys):
         pytest.param(f'installation_id = "a"\npath = "{TOKEN}"', BAD_PATH, id="credential-like-path"),
         pytest.param('installation_id = "a"\nlog_file = ""', BAD_LOG_FILE, id="empty-log-file"),
         pytest.param('installation_id = "a"\nlog_file = 1', BAD_LOG_FILE, id="number-log-file"),
+        pytest.param('installation_id = "a"\nheartbeat_seconds = 0', BAD_HEARTBEAT, id="zero-heartbeat"),
+        pytest.param('installation_id = "a"\nheartbeat_seconds = 9', BAD_HEARTBEAT, id="heartbeat-under-10-seconds"),
+        pytest.param('installation_id = "a"\nheartbeat_seconds = 3601', BAD_HEARTBEAT, id="heartbeat-over-an-hour"),
+        pytest.param('installation_id = "a"\nheartbeat_seconds = -1', BAD_HEARTBEAT, id="negative-heartbeat"),
+        pytest.param('installation_id = "a"\nheartbeat_seconds = 1.5', BAD_HEARTBEAT, id="fraction-heartbeat"),
+        pytest.param('installation_id = "a"\nheartbeat_seconds = true', BAD_HEARTBEAT, id="bool-heartbeat"),
+        pytest.param('installation_id = "a"\nheartbeat_seconds = ""', BAD_HEARTBEAT, id="empty-text-heartbeat"),
+        pytest.param('installation_id = "a"\nheartbeat_seconds = "1e3"', BAD_HEARTBEAT, id="exponent-text-heartbeat"),
+        pytest.param('installation_id = "a"\nheartbeat_seconds = " 30"', BAD_HEARTBEAT, id="padded-text-heartbeat"),
+        pytest.param(
+            'installation_id = "a"\nheartbeat_seconds = "３０"', BAD_HEARTBEAT, id="fullwidth-digit-heartbeat"
+        ),
+        pytest.param(
+            f'installation_id = "a"\nheartbeat_seconds = "{"9" * 5000}"', BAD_HEARTBEAT, id="5000-digit-text-heartbeat"
+        ),
     ],
 )
 def test_an_invalid_setting_stops_the_cli_with_exit_2_unquoted_after_closing_the_logs(
@@ -489,7 +509,7 @@ def test_an_invalid_setting_stops_the_cli_with_exit_2_unquoted_after_closing_the
 ):
     configs = tmp_path / "configs"
     configs.mkdir()
-    (configs / "a.toml").write_text(_reporting_section(tmp_path / "missing-dir" / "records.jsonl"))  # drops 2 records
+    (configs / "a.toml").write_text(_reporting_section(tmp_path / "missing-dir" / "records.jsonl"))  # drops 3 records
     (configs / "b.toml").write_text(f"[reporting]\n{section}\n")
 
     with pytest.raises(SystemExit) as raised:
@@ -499,8 +519,20 @@ def test_an_invalid_setting_stops_the_cli_with_exit_2_unquoted_after_closing_the
     assert raised.value.code == 2
     assert f"error: {problem}\n" in error
     assert TOKEN not in error
-    assert cli_env.warnings[-1] == "operational reporting dropped records: 2 (config: a)"
+    assert cli_env.warnings[-1] == "operational reporting dropped records: 3 (config: a)"
     assert not cli_env.mention(TOKEN)
+
+
+@pytest.mark.parametrize(
+    ("section", "seconds"),
+    [
+        pytest.param({}, 60, id="default"),
+        pytest.param({"heartbeat_seconds": 10}, 10, id="lowest"),
+        pytest.param({"heartbeat_seconds": 3600}, 3600, id="highest"),
+    ],
+)
+def test_heartbeat_seconds_is_60_by_default_and_takes_an_integer_from_10_to_3600(section, seconds):
+    assert ReportingSettings.from_section({"installation_id": "site-a", **section}).heartbeat_seconds == seconds
 
 
 @pytest.mark.parametrize(
@@ -575,7 +607,7 @@ def test_each_pass_reports_its_start_with_its_own_identity_before_it_discovers_w
     assert cli.main(["--config", "daily.toml", "--config", "hourly.toml"]) == 0
 
     daily, hourly = _of_kind(log_file, "pass_started")
-    assert lines_at_discovery == [1, 3]
+    assert lines_at_discovery == [1, 4]
     assert (daily["kind"], daily["installation_id"], daily["component"]) == ("pass_started", "site-a", "blueprint")
     assert (daily["path"], daily["seq"], daily["config"]) == ("test", 0, "daily")
     assert (hourly["seq"], hourly["config"], "path" in hourly) == (0, "hourly", False)
@@ -611,7 +643,7 @@ def test_a_pass_without_a_label_for_its_configuration_reports_no_config_and_warn
 
     lines = [line for line in capsys.readouterr().err.splitlines() if line.startswith('{"schema_version":')]
     records = [(record["kind"], "config" in record) for record in map(json.loads, lines)]
-    assert records == [("pass_started", False), ("pass_finished", False)]
+    assert records == [("pass_started", False), ("heartbeat", False), ("pass_finished", False)]
     assert TOKEN not in "".join(lines)
     assert cli_env.warnings == warnings
     assert not cli_env.mention(TOKEN)
@@ -642,7 +674,7 @@ def test_a_record_that_fails_to_build_is_warned_once_by_its_class_and_counted_wh
 
     assert cli_env.warnings == [
         FIRST_DROP + "RuntimeError (config: none)",
-        "operational reporting dropped records: 2 (config: none)",
+        "operational reporting dropped records: 3 (config: none)",
     ]
     assert not cli_env.mention("reporting bug")
 
@@ -664,8 +696,8 @@ def test_the_drop_warnings_of_each_log_name_the_configs_of_its_passes_so_far_onc
         FIRST_DROP + "FileNotFoundError (No such file or directory) (config: a)",
         FIRST_DROP + "FileNotFoundError (No such file or directory) (config: b)",
         NO_CONFIG_WARNING,
-        "operational reporting dropped records: 5 (config: a, c)",
-        "operational reporting dropped records: 4 (config: b, none)",
+        "operational reporting dropped records: 8 (config: a, c)",
+        "operational reporting dropped records: 6 (config: b, none)",
     ]
     assert not cli_env.mention(TOKEN)
 
@@ -724,12 +756,23 @@ class _StubbedRun:
         """Return every call to a connector, in order, and the run statistics and summaries of each pass."""
         return self.stubs.mock_calls, [(p.last_run_stats, p.last_run_summaries) for p in self.passes]
 
+    def beat(self, *_args: object) -> object:
+        """Report a heartbeat of the pass that runs now: a stub's side effect that keeps the stub's return value."""
+        self.passes[-1].observer.beat()
+        return DEFAULT
+
 
 def _reporter(log_file: Path, installation_id: str = "site-a") -> PassReporter:
-    """Return the reporter of a pass that writes to ``log_file``, with the ``pass_id`` that pass_started sets."""
+    """Return the reporter of a pass that writes to ``log_file``, with its heartbeat thread not started."""
     reporter = PassReporter(ReportingSettings(installation_id=installation_id), RecordLog(str(log_file)), None, [])
-    reporter._pass_id = uuid.uuid4().hex
+    reporter._pass_id = uuid.uuid4().hex  # as pass_started sets it, which also starts the heartbeat thread
     return reporter
+
+
+def _tick(mocker) -> None:
+    """Make each reading of the reporter's clock one second later than the last, from 2026-11-10T08:00:00Z."""
+    moments = [datetime(2026, 11, 10, 8, 0, second, tzinfo=UTC) for second in range(10)]
+    mocker.patch.object(reporting, "datetime", **{"now.side_effect": moments})
 
 
 class _Clock:
@@ -757,6 +800,17 @@ def _break_metrics(mocker) -> None:
     mocker.patch.object(RetainedGauge, "set", side_effect=RuntimeError("metrics bug"))
     mocker.patch.object(operational_metrics, "_passes", **{"add.side_effect": RuntimeError("metrics bug")})
     mocker.patch.object(operational_metrics, "_stage_duration", **{"record.side_effect": RuntimeError("metrics bug")})
+
+
+def _beat_after_each_record(mocker) -> None:
+    """Make each pass write a heartbeat after each of its other records, as its heartbeat thread can at any moment."""
+    emit = PassReporter._emit
+
+    def emit_and_beat(self: PassReporter, *args: object, **fields: object) -> None:
+        emit(self, *args, **fields)
+        self.beat()
+
+    mocker.patch.object(PassReporter, "_emit", emit_and_beat)
 
 
 def _slurm_pass(tmp_path, sacct: str | None, *, ids: str | None = "4242", section: str, mode: int = 0o755) -> int:
@@ -820,21 +874,25 @@ def test_the_end_record_of_a_pass_has_the_identity_of_its_start_and_the_next_seq
 
     assert cli.main(["--config", "hourly.toml"]) == 0
 
-    started, finished = _records(tmp_path / "records.jsonl")
+    started, _, finished = _records(tmp_path / "records.jsonl")  # the heartbeat when discovery returns is seq 1
     identity = ("pass_id", "installation_id", "component", "path", "config")
     assert (started["kind"], started["seq"]) == ("pass_started", 0)
-    assert (finished["kind"], finished["seq"]) == ("pass_finished", 1)
+    assert (finished["kind"], finished["seq"]) == ("pass_finished", 2)
     assert {key: finished[key] for key in identity} == {key: started[key] for key in identity}
 
 
 def test_a_dropped_start_record_still_takes_seq_0_so_the_end_record_shows_the_gap(cli_env, tmp_path, mocker):
-    mocker.patch.object(reporting, "new_record", wraps=reporting.new_record, side_effect=[RuntimeError(), DEFAULT])
+    built = [RuntimeError(), DEFAULT, DEFAULT]  # the start record, the heartbeat when discovery returns, the end record
+    mocker.patch.object(reporting, "new_record", wraps=reporting.new_record, side_effect=built)
     (tmp_path / "hourly.toml").write_text(_reporting_section(tmp_path / "records.jsonl"))
 
     assert cli.main(["--config", "hourly.toml"]) == 0
 
-    [finished] = _records(tmp_path / "records.jsonl")
-    assert (finished["kind"], finished["seq"]) == ("pass_finished", 1)
+    heartbeat, finished = _records(tmp_path / "records.jsonl")
+    assert [(heartbeat["kind"], heartbeat["seq"]), (finished["kind"], finished["seq"])] == [
+        ("heartbeat", 1),
+        ("pass_finished", 2),
+    ]
     assert cli_env.warnings[-1] == "operational reporting dropped records: 1 (config: hourly)"
 
 
@@ -1034,7 +1092,7 @@ def test_a_pass_that_raises_after_incomplete_discovery_ends_failed_with_its_erro
     }
 
 
-# The second run of an on/off comparison: how reporting is set or broken, and the output that shows reporting ran.
+# The second run of an on/off comparison: how reporting is set, broken or driven, and the output that shows it ran.
 REPORTING_COLUMNS = pytest.mark.parametrize(
     ("section", "break_reporting", "proof"),
     [
@@ -1042,6 +1100,8 @@ REPORTING_COLUMNS = pytest.mark.parametrize(
         pytest.param(UNWRITABLE, lambda mocker: None, FIRST_DROP + "FileNotFoundError", id="log-unwritable"),
         pytest.param(RECORDS, _break_reporting, FIRST_DROP + "RuntimeError", id="reporting-raises"),
         pytest.param(RECORDS, _break_metrics, METRICS_FAILED, id="metrics-raise"),
+        # a heartbeat before discovery returns: stage discover without progress_at
+        pytest.param(REPORTING, _beat_after_each_record, '"stage":"discover","counts"', id="heartbeats"),
     ],
 )
 
@@ -1383,6 +1443,201 @@ def test_a_kafka_pass_whose_discovery_fails_or_does_not_complete_gives_discovere
     assert (finished["counts"]["discovered"], finished["skipped_events"]) == (None, dict.fromkeys(NO_SKIPS))
 
 
+# Heartbeats
+
+
+def test_the_heartbeat_thread_beats_every_interval_on_a_daemon_thread_until_it_is_stopped():
+    beats = threading.Semaphore(0)
+    heartbeat = reporting._Heartbeat(beats.release, 0.01)
+
+    heartbeat.start()
+    beaten = [beats.acquire(timeout=5), beats.acquire(timeout=5)]
+    heartbeat.stop()
+    heartbeat._thread.join(5)
+
+    assert (beaten, heartbeat._thread.daemon, heartbeat._thread.is_alive()) == ([True, True], True, False)
+
+
+def test_a_pass_runs_its_heartbeat_at_the_configured_interval_from_its_start_until_it_finishes(
+    cli_env, tmp_path, mocker, monkeypatch
+):
+    heartbeat = mocker.patch.object(reporting, "_Heartbeat")
+    discover = mocker.patch.object(SlurmExecutionContextAdapter, "discover", return_value=[])
+    discover.side_effect = lambda: heartbeat.call_args.args[0]() or DEFAULT  # a beat of the heartbeat thread
+    monkeypatch.setenv("NVAB_REPORTING_HEARTBEAT_SECONDS", "15")
+    (tmp_path / "hourly.toml").write_text(_reporting_section(tmp_path / "records.jsonl"))
+
+    assert cli.main(["--config", "hourly.toml"]) == 0
+
+    assert (heartbeat.call_args.args[1], heartbeat.return_value.mock_calls) == (15, [call.start(), call.stop()])
+    assert [record["kind"] for record in _records(tmp_path / "records.jsonl")] == [
+        "pass_started",
+        "heartbeat",
+        "heartbeat",  # written when discovery returns
+        "pass_finished",
+    ]
+
+
+def test_each_heartbeat_reports_the_stage_of_the_pass_and_when_it_last_progressed(cli_env, tmp_path, mocker):
+    _tick(mocker)
+    run = _StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, _reporting_section(tmp_path / "records.jsonl"), {})
+    run.stubs.configure_mock(
+        **{
+            "eca.discover_by_time_range.side_effect": run.beat,
+            "collector.collect.side_effect": run.beat,
+            "attribution.get_attribution.side_effect": run.beat,
+            "output.write.side_effect": run.beat,
+            "output.close.side_effect": run.beat,
+        }
+    )
+
+    assert cli.main(run.argv) == 0
+
+    heartbeats = _of_kind(tmp_path / "records.jsonl", "heartbeat")
+    assert [(heartbeat["stage"], heartbeat.get("progress_at")) for heartbeat in heartbeats] == [
+        ("discover", None),
+        ("discover", "2026-11-10T08:00:00.000Z"),  # written when discovery returns
+        ("collect", "2026-11-10T08:00:01.000Z"),
+        ("attribute", "2026-11-10T08:00:02.000Z"),
+        ("output", "2026-11-10T08:00:03.000Z"),
+        ("output", "2026-11-10T08:00:04.000Z"),  # the execution finished
+    ]
+
+
+def test_heartbeats_that_continue_without_progress_keep_the_same_progress_at(tmp_path, mocker):
+    _tick(mocker)
+    reporter = _reporter(tmp_path / "records.jsonl")
+
+    reporter.discovered(STATS)
+    reporter.beat()
+    reporter.beat()
+
+    assert [heartbeat["progress_at"] for heartbeat in _of_kind(tmp_path / "records.jsonl", "heartbeat")] == [
+        "2026-11-10T08:00:00.000Z",
+        "2026-11-10T08:00:00.000Z",
+        "2026-11-10T08:00:00.000Z",
+    ]
+
+
+def test_a_heartbeat_reports_the_counts_of_the_pass_as_of_its_last_progress(tmp_path):
+    stats = {"attempted": 2, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0}
+    reporter = _reporter(tmp_path / "records.jsonl")
+
+    reporter.beat()
+    reporter.discovered(stats)
+    stats["started"] = 1  # the orchestrator counts each change before it tells the reporter
+    reporter.context_started(_make_ctx("1"))
+    stats.update(attributed=1, succeeded=1)
+    reporter.context_finished("attributed")
+    stats["started"] = 2
+    reporter.beat()
+
+    heartbeats = _of_kind(tmp_path / "records.jsonl", "heartbeat")
+    assert [(heartbeat.get("counts"), heartbeat.get("unavailable")) for heartbeat in heartbeats] == [
+        ({"started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0}, ["discovered"]),
+        ({"discovered": 2, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0}, None),
+        ({"discovered": 2, "started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0}, None),
+    ]
+
+
+def test_no_heartbeat_is_written_after_the_pass_finishes_even_if_its_end_record_is_dropped(tmp_path, mocker):
+    heartbeat = mocker.patch.object(reporting, "_Heartbeat")
+    mocker.patch.object(
+        reporting, "new_record", wraps=reporting.new_record, side_effect=[RuntimeError("reporting bug"), DEFAULT]
+    )
+    reporter = _reporter(tmp_path / "records.jsonl")
+
+    reporter.pass_finished(STATS)
+    reporter.beat()
+
+    assert (heartbeat.return_value.mock_calls, (tmp_path / "records.jsonl").exists()) == ([call.stop()], False)
+
+
+def _lock_seen_during(mocker, owner: object, name: str, lock: threading.RLock) -> list[bool]:
+    """Wrap ``owner.name`` to note, at each call, whether another thread can take ``lock``; return the notes.
+
+    The other thread tries without waiting, and gives back the lock if it gets it, so a missing lock fails the test
+    instead of blocking it.
+    """
+    free: list[bool] = []
+
+    def try_from_another_thread() -> None:
+        got = lock.acquire(blocking=False)
+        if got:
+            lock.release()
+        free.append(got)
+
+    def note(*_args: object, **_kwargs: object) -> object:
+        other = threading.Thread(target=try_from_another_thread)
+        other.start()
+        other.join()
+        return DEFAULT
+
+    mocker.patch.object(owner, name, wraps=getattr(owner, name), side_effect=note)
+    return free
+
+
+def test_a_heartbeat_holds_the_pass_lock_while_it_writes_so_no_seq_is_used_twice(tmp_path, mocker):
+    reporter = _reporter(tmp_path / "records.jsonl")
+    free = _lock_seen_during(mocker, reporter._log, "write", reporter._lock)
+
+    reporter.beat()
+    reporter.beat()
+
+    seqs = [record["seq"] for record in _records(tmp_path / "records.jsonl")]
+    assert (free, seqs) == ([False, False], [0, 1])
+
+
+def test_a_stage_change_holds_the_pass_lock_so_no_heartbeat_pairs_the_new_stage_with_the_progress_before_it(
+    tmp_path, mocker
+):
+    reporter = _reporter(tmp_path / "records.jsonl")
+    reporter.discovered(STATS)
+    free = _lock_seen_during(mocker, reporter._clock, "enter", reporter._lock)
+
+    reporter._enter(Stage.ATTRIBUTE)
+
+    assert (free, reporter._clock.stage) == ([False], Stage.ATTRIBUTE)
+
+
+def test_the_heartbeat_thread_keeps_beating_after_a_heartbeat_fails(tmp_path, mocker):
+    tried = threading.Semaphore(0)
+
+    def fail(*_args: object, **_fields: object) -> None:
+        tried.release()
+        raise RuntimeError("reporting bug")
+
+    mocker.patch.object(reporting, "new_record", side_effect=fail)
+    reporter = _reporter(tmp_path / "records.jsonl")
+    heartbeat = reporting._Heartbeat(reporter.beat, 0.01)
+
+    heartbeat.start()
+    beaten = [tried.acquire(timeout=5), tried.acquire(timeout=5)]
+    heartbeat.stop()
+    heartbeat._thread.join(5)
+
+    assert beaten == [True, True]
+
+
+@pytest.mark.parametrize(
+    ("use", "inside"),
+    [
+        pytest.param(lambda log: log.write(RECORD), "_append", id="write"),
+        pytest.param(lambda log: log.drop(OSError()), "_config_names", id="drop"),
+        pytest.param(lambda log: log.close(), "_close_file", id="close"),
+    ],
+)
+def test_a_record_log_holds_its_lock_while_it_writes_drops_or_closes_so_no_other_thread_can_use_it_then(
+    tmp_path, mocker, use, inside
+):
+    log = RecordLog(str(tmp_path / "records.jsonl"))
+    free = _lock_seen_during(mocker, log, inside, log._lock)
+
+    use(log)
+
+    assert free == [False]
+
+
 @pytest.mark.parametrize(
     ("instrument", "update", "other", "other_update"),
     [
@@ -1404,8 +1659,8 @@ def test_only_the_first_failure_of_the_drop_metrics_of_each_log_is_warned_by_its
         "operational metrics failed, the drop metrics may be incomplete: RuntimeError",
         FIRST_DROP + "FileNotFoundError (No such file or directory) (config: b)",
         "operational metrics failed, the drop metrics may be incomplete: RuntimeError",
-        "operational reporting dropped records: 4 (config: a)",
-        "operational reporting dropped records: 4 (config: b)",
+        "operational reporting dropped records: 5 (config: a)",
+        "operational reporting dropped records: 5 (config: b)",
     ]
     assert kept.call_count == getattr(failing, update).call_count  # each drop still updates the other metric
     assert not cli_env.mention("drop metrics bug")
@@ -1440,7 +1695,10 @@ def test_a_context_id_that_records_cannot_hold_drops_both_execution_records_and_
     assert _stubbed_pass(mocker, tmp_path, bad_id) == 0
 
     kinds = [record["kind"] for record in _records(tmp_path / "records.jsonl")]
-    assert (kinds, _pass_end(tmp_path / "records.jsonl")["status"]) == (["pass_started", "pass_finished"], "succeeded")
+    assert (kinds, _pass_end(tmp_path / "records.jsonl")["status"]) == (
+        ["pass_started", "heartbeat", "pass_finished"],
+        "succeeded",
+    )
     assert cli_env.warnings == [
         FIRST_DROP + "InvalidRecordError (config: p)",
         "operational reporting dropped records: 2 (config: p)",
@@ -1502,7 +1760,7 @@ def test_an_execution_whose_start_is_dropped_gets_no_end_record_with_the_identit
 def test_each_execution_reports_its_outcome_and_the_stage_it_reached(cli_env, tmp_path, mocker, settings, ended):
     _stubbed_pass(mocker, tmp_path, settings)
 
-    _, started, finished, _ = _records(tmp_path / "records.jsonl")
+    _, _, started, finished, _ = _records(tmp_path / "records.jsonl")
     assert (started["kind"], finished["kind"]) == ("context_started", "context_finished")
     assert (finished["status"], finished["stage"], finished.get("reason"), list(finished["stage_ms"])) == ended
 
@@ -1513,6 +1771,7 @@ def test_an_interrupted_execution_keeps_its_start_record_without_an_end_record(c
 
     assert [record["kind"] for record in _records(tmp_path / "records.jsonl")] == [
         "pass_started",
+        "heartbeat",
         "context_started",
         "pass_finished",
     ]
@@ -1573,6 +1832,16 @@ def test_a_pass_without_executions_counts_closing_its_outputs_only_when_discover
     ("break_reporting", "dropped"),
     [
         pytest.param(
+            lambda mocker: mocker.patch.object(reporting._Heartbeat, "start", side_effect=RuntimeError("no thread")),
+            1,
+            id="heartbeat-thread-cannot-start",
+        ),
+        pytest.param(
+            lambda mocker: mocker.patch.object(reporting, "datetime", **{"now.side_effect": RuntimeError("no clock")}),
+            5,
+            id="progress-clock-raises",
+        ),
+        pytest.param(
             lambda mocker: mocker.patch.object(reporting._StageClock, "enter", side_effect=RuntimeError("no clock")),
             5,
             id="stage-clock-raises",
@@ -1592,4 +1861,18 @@ def test_a_reporting_failure_while_the_pass_runs_is_dropped_and_counted_and_chan
     assert cli_env.warnings == [
         FIRST_DROP + "RuntimeError (config: p)",
         f"operational reporting dropped records: {dropped} (config: p)",
+    ]
+
+
+def test_a_heartbeat_while_the_outputs_close_after_an_interrupt_reports_the_output_stage(cli_env, tmp_path, mocker):
+    interrupted = {"collector.collect.side_effect": KeyboardInterrupt()}
+    run = _StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, RECORDS, interrupted)
+    run.stubs.output.close.side_effect = run.beat
+
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(run.argv)
+
+    assert [heartbeat["stage"] for heartbeat in _of_kind(tmp_path / "records.jsonl", "heartbeat")] == [
+        "discover",
+        "output",
     ]

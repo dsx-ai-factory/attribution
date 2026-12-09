@@ -8,7 +8,7 @@ from unittest.mock import DEFAULT, MagicMock
 
 import pytest
 
-from attribution_blueprint import cli, operational_metrics
+from attribution_blueprint import cli, operational_metrics, reporting
 from attribution_blueprint.operational_metrics import PassMetrics, RetainedGauge
 from attribution_blueprint.operations import is_label
 
@@ -17,6 +17,7 @@ from .test_reporting import (
     IDS,
     METRICS_FAILED,
     NO_CONFIG_WARNING,
+    STATS,
     WINDOW,
     _break_metrics,
     _break_reporting,
@@ -26,12 +27,14 @@ from .test_reporting import (
     _reporter,
     _slurm_pass,
     _StubbedRun,
+    _tick,
     cli_env as cli_env,  # the fixture, imported under its own name so pytest finds it here
 )
 
 PASSES = "attribution.passes"
 LAST_STARTED = "attribution.pass.last_started.timestamp"
 LAST_FINISHED = "attribution.pass.last_finished.timestamp"
+LAST_PROGRESS = "attribution.pass.last_progress.timestamp"
 DISCOVERED = "attribution.contexts.discovered"
 STARTED = "attribution.contexts.started"
 FINISHED = "attribution.contexts.finished"
@@ -142,6 +145,14 @@ def test_a_pass_sets_when_it_last_started_and_when_it_last_ended_under_its_statu
     assert started.value + SACCT_SECONDS <= finished.value <= after  # the start is set before discovery, the end after
 
 
+def test_a_pass_whose_heartbeat_thread_cannot_start_still_sets_its_start_time(cli_env, metric_points, tmp_path, mocker):
+    mocker.patch.object(reporting._Heartbeat, "start", side_effect=RuntimeError("no thread"))
+
+    _slurm_pass(tmp_path, "exit 0", section='[reporting]\ninstallation_id = "no-thread"')
+
+    assert len(metric_points(LAST_STARTED, installation="no-thread")) == 1
+
+
 def test_pass_metrics_carry_only_bounded_labels_and_no_identifier_or_unlabelled_configuration_name(
     cli_env, reader, tmp_path, mocker
 ):
@@ -154,6 +165,7 @@ def test_pass_metrics_carry_only_bounded_labels_and_no_identifier_or_unlabelled_
         PASSES,
         LAST_STARTED,
         LAST_FINISHED,
+        LAST_PROGRESS,
         DISCOVERED,
         STARTED,
         FINISHED,
@@ -290,11 +302,11 @@ def test_the_oldest_remaining_age_is_the_time_since_discovery_returned_while_wor
     pass_metrics = PassMetrics(installation="oldest-age", config="p")
     pass_metrics.started()
     clock.return_value = 100.0
-    pass_metrics.progressed({**NONE_STARTED, "discovered": 3})
+    pass_metrics.progressed({**NONE_STARTED, "discovered": 3}, 1000.0)
     clock.return_value = 130.0
     [discovery_returned] = metric_points(OLDEST, installation="oldest-age")
     clock.return_value = 150.0
-    pass_metrics.progressed({**NONE_STARTED, "discovered": 3, "started": 1, "attributed": 1, "succeeded": 1})
+    pass_metrics.progressed({**NONE_STARTED, "discovered": 3, "started": 1, "attributed": 1, "succeeded": 1}, 1010.0)
     clock.return_value = 160.0
     [one_finished] = metric_points(OLDEST, installation="oldest-age")
 
@@ -308,9 +320,9 @@ def test_the_oldest_remaining_age_is_the_time_since_discovery_returned_while_wor
 def test_the_oldest_remaining_age_has_no_value_once_nothing_remains(metric_points):
     pass_metrics = PassMetrics(installation="all-finished", config="p")
     pass_metrics.started()
-    pass_metrics.progressed({**NONE_STARTED, "discovered": 2})
+    pass_metrics.progressed({**NONE_STARTED, "discovered": 2}, 1000.0)
     all_finished = {**NONE_STARTED, "discovered": 2, "started": 2, "attributed": 1, "succeeded": 1, "conflicted": 1}
-    pass_metrics.progressed(all_finished)
+    pass_metrics.progressed(all_finished, 1001.0)
 
     [remaining] = metric_points(REMAINING, installation="all-finished")
     assert (remaining.value, metric_points(OLDEST, installation="all-finished")) == (0, [])
@@ -328,23 +340,60 @@ def test_a_pass_that_ends_with_work_left_shows_it_as_remaining_with_no_oldest_re
     assert (remaining.value, metric_points(OLDEST, installation="work-left")) == (2, [])
 
 
-def test_while_an_execution_is_collected_the_age_counts_from_when_discovery_returned(
+def test_progress_time_is_the_instant_of_the_last_progress_by_the_clock_of_the_records(metric_points, tmp_path, mocker):
+    _tick(mocker)
+    reporter = _reporter(tmp_path / "records.jsonl", "progress-time")
+
+    reporter.discovered(STATS)
+    [discovery_returned] = metric_points(LAST_PROGRESS, installation="progress-time")
+    reporter.context_started(_make_ctx("1"))
+    [execution_started] = metric_points(LAST_PROGRESS, installation="progress-time")
+    reporter.context_finished("attributed")
+    [execution_finished] = metric_points(LAST_PROGRESS, installation="progress-time")
+
+    assert [discovery_returned.value, execution_started.value, execution_finished.value] == [
+        1794297600.0,  # 2026-11-10T08:00:00Z, the progress_at of the heartbeat written when discovery returns
+        1794297601.0,
+        1794297602.0,
+    ]
+
+
+def test_progress_time_stays_put_across_heartbeats_metric_collections_and_the_end_of_the_pass(
+    metric_points, tmp_path, mocker
+):
+    _tick(mocker)
+    reporter = _reporter(tmp_path / "records.jsonl", "no-progress")
+
+    reporter.discovered(STATS)
+    first = metric_points(LAST_PROGRESS, installation="no-progress")
+    reporter.beat()
+    reporter.beat()
+    second = metric_points(LAST_PROGRESS, installation="no-progress")
+    third = metric_points(LAST_PROGRESS, installation="no-progress")
+    reporter.pass_finished(STATS)
+    ended = metric_points(LAST_PROGRESS, installation="no-progress")
+
+    assert [point.value for point in first + second + third + ended] == [1794297600.0] * 4
+
+
+def test_while_an_execution_is_collected_last_progress_is_its_start_and_the_age_counts_from_when_discovery_returned(
     cli_env, metric_points, tmp_path, mocker
 ):
+    _tick(mocker)
     clock = mocker.patch.object(operational_metrics, "monotonic", return_value=100.0)  # when discovery returns
     shown = []
 
     def collect(_ctx: dict) -> object:
         clock.return_value = 130.0
-        shown.extend(metric_points(OLDEST, installation="collecting"))
+        shown.extend(metric_points(name, installation="collecting") for name in (LAST_PROGRESS, OLDEST))
         return DEFAULT
 
     section = '[reporting]\ninstallation_id = "collecting"'
     settings = {"collector.collect.side_effect": collect}
     cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, settings).argv)
 
-    [age] = shown
-    assert age.value == 30.0
+    [[progress], [age]] = shown
+    assert (progress.value, age.value) == (1794297601.0, 30.0)  # 2026-11-10T08:00:01Z, when the execution started
 
 
 def test_a_pass_shows_counts_of_0_and_none_of_an_earlier_passes_values_under_the_same_labels_while_it_discovers(
@@ -376,7 +425,7 @@ def test_a_pass_shows_counts_of_0_and_none_of_an_earlier_passes_values_under_the
 def test_a_pass_shows_no_oldest_remaining_age_of_an_earlier_pass_whose_end_was_not_reported(metric_points):
     earlier = PassMetrics(installation="unreported-end", config="p")
     earlier.started()
-    earlier.progressed({**NONE_STARTED, "discovered": 1})  # its pass_finished record is never built
+    earlier.progressed({**NONE_STARTED, "discovered": 1}, 1000.0)  # its pass_finished record is never built
     PassMetrics(installation="unreported-end", config="p").started()
 
     assert metric_points(OLDEST, installation="unreported-end") == []

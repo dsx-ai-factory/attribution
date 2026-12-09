@@ -720,9 +720,11 @@ For `nodes = ["node-a", "node-b"]`, the service v2 payload contains
 Optional. With `installation_id` set, Blueprint writes
 [operational status records](./operational_status.md), each as one JSON line,
 for a log collector to read: a `pass_started` record at the start of each
-pass, a `context_started` record when processing of an execution begins and a
+pass, a `heartbeat` record every `heartbeat_seconds` while the pass runs, a
+`context_started` record when processing of an execution begins and a
 `context_finished` record when it ends, and a `pass_finished` record when the
 pass ends, as
+[Liveness and progress](./operational_status.md#liveness-and-progress),
 [What execution records cover](./operational_status.md#what-execution-records-cover)
 and
 [How Blueprint ends a pass](./operational_status.md#how-blueprint-ends-a-pass)
@@ -738,6 +740,7 @@ reporting.
 | `installation_id` | Yes, to turn reporting on | None | Stable ID of this deployment, such as `example-slurm`. |
 | `path` | No | None | Processing-path label, such as `production` or `test`. Without it, records have no path label, which does not mean `production`. |
 | `log_file` | No | Standard error | File that records are appended to. Without it, records go to standard error, among Blueprint's own log lines. |
+| `heartbeat_seconds` | No | `60` | Seconds between heartbeat records while a pass runs: an integer from 10 to 3600. |
 
 ```toml
 [reporting]
@@ -746,9 +749,9 @@ path = "production"
 log_file = "/var/log/attribution/records.jsonl"
 ```
 
-As for every setting, `NVAB_REPORTING_INSTALLATION_ID`, `NVAB_REPORTING_PATH`
-and `NVAB_REPORTING_LOG_FILE` override the TOML file, and
-`--connector reporting <key> <value>` overrides both:
+As for every setting, `NVAB_REPORTING_INSTALLATION_ID`, `NVAB_REPORTING_PATH`,
+`NVAB_REPORTING_LOG_FILE` and `NVAB_REPORTING_HEARTBEAT_SECONDS` override the
+TOML file, and `--connector reporting <key> <value>` overrides both:
 `CLI > environment > TOML > built-in defaults`.
 
 Values that Blueprint accepts:
@@ -763,7 +766,11 @@ Values that Blueprint accepts:
   file invalid TOML: a later run of it stops Blueprint with exit code 2. To
   recover, remove the appended record lines from that file, or restore it, and
   set `log_file` to a file that Blueprint does not read.
-- `path` or `log_file` without `installation_id` is invalid.
+- `heartbeat_seconds` is an integer from 10 to 3600. Text of ASCII digits,
+  such as `"30"` from the environment or `--connector`, is read as a number.
+  `0` is invalid: heartbeats cannot be turned off while reporting is on.
+- `path`, `log_file` or `heartbeat_seconds` without `installation_id` is
+  invalid.
 
 An invalid value stops Blueprint with exit code 2 before the pass of that
 configuration starts. The message names the setting and does not repeat the
@@ -794,7 +801,10 @@ record. With `copytruncate`, a record written between the copy and the
 truncation is lost.
 
 A record that is invalid or cannot be built or written is dropped, and the pass continues.
-A failure to update a metric is not a dropped record.
+Any other failure while Blueprint reports a pass also counts as one dropped
+record, such as a heartbeat thread that cannot start, after which the pass
+runs without its periodic heartbeats. A failure to update a metric is not a
+dropped record.
 Blueprint logs a warning that names the error class at the first drop for
 each log file or standard error, and, when the command ends, unless a signal
 such as SIGTERM stops it, how many records each one dropped. Each of these
@@ -916,12 +926,14 @@ every pass.
 | `attribution.contexts.remaining` | Gauge | `{context}` | `installation`, `config` | `discovered` minus the executions that finished: those waiting and any in processing. Once the pass ends, the executions that it left unfinished, such as one that an interrupt stopped, which counts in `started` and never in `finished` |
 | `attribution.contexts.oldest_remaining_age` | Gauge | `s` | `installation`, `config` | Seconds since discovery returned the executions that remain, measured at each collection |
 | `attribution.discovery.skipped_events` | Gauge | `{event}` | `installation`, `config`, `reason` | Events that the discovery of the pass read and did not return on purpose, by reason, as its `pass_finished` record gives them |
+| `attribution.pass.last_progress.timestamp` | Gauge | `s` | `installation`, `config` | Unix time the pass last progressed |
 
 On the built-in scrape endpoint they are `attribution_contexts_discovered`,
 `attribution_contexts_started`, `attribution_contexts_finished`,
 `attribution_contexts_succeeded`, `attribution_contexts_remaining`,
-`attribution_contexts_oldest_remaining_age_seconds` and
-`attribution_discovery_skipped_events`.
+`attribution_contexts_oldest_remaining_age_seconds`,
+`attribution_discovery_skipped_events` and
+`attribution_pass_last_progress_timestamp_seconds`.
 
 `installation` and `config` are as for the [pass metrics](#pass-metrics).
 [Counts](./operational_status.md#counts) defines `discovered`, `started`,
@@ -934,10 +946,13 @@ defines them. They are not the values of the `reason` label of
 Blueprint takes the values from the counts of the records. Right after its
 `pass_started` record, a pass shows `started`, `finished` and `succeeded` at 0
 and none of an earlier pass's values. When the pass progresses, the gauges
-show its counts then. Right after its `pass_finished` record, they show the
-`counts` and `skipped_events` of that record. The pass progresses when discovery
-returns, when an execution enters a stage (`collect`, `attribute` or
-`output`), and when an execution finishes.
+show its counts then, as its next heartbeats carry them. Right after its
+`pass_finished` record, they show the `counts` and `skipped_events` of that
+record. The pass progresses when discovery returns, when an execution enters a
+stage (`collect`, `attribute` or `output`), and when an execution finishes.
+`last_progress` is the `progress_at` of its heartbeats: writing a heartbeat or
+exporting metrics does not move it, so a pass that keeps running without
+advancing keeps the same `last_progress`.
 
 A value that Blueprint cannot measure has no series on the scrape endpoint
 and no point in a push; it is not shown as 0:
@@ -954,6 +969,7 @@ and no point in a push; it is not shown as 0:
   no `skipped_events` for an execution context adapter that counts no skipped
   events, and gives a reason as `null` when it is not measured, as
   [Unmeasured counts](./operational_status.md#unmeasured-counts) says.
+- `last_progress` has no value until the pass first progresses.
 
 For example, discovery returns ten executions. Four are attributed, one of
 them a training job that failed, one gets no valid result, and the sixth is
@@ -966,9 +982,9 @@ To read them with the pass metrics:
 | What you see | The pass |
 | --- | --- |
 | `passes{status="no_work"}` counted and `discovered` 0 | Found nothing to process |
-| `last_started` later than every `last_finished`, and no `discovered` | Running, and discovery has not returned |
-| `remaining` falling | Processing and advancing |
-| `last_started` later than every `last_finished`, gauges still arriving, `started` and `finished` unchanged | Running, and no execution started or finished between the samples, in the stage that [`attribution.pass.running`](#stage-metrics) shows |
+| `last_started` later than every `last_finished`, no `discovered` and no `last_progress` | Running, and discovery has not returned |
+| `last_progress` recent and `remaining` falling | Processing and advancing |
+| `last_started` later than every `last_finished`, gauges still arriving, `last_progress` old | Running and not advancing, in the stage that [`attribution.pass.running`](#stage-metrics) shows |
 | `passes{status="failed", stage="discover"}` counted and no `discovered` | Discovery failed or did not complete: the amount of work is unknown |
 | `finished{outcome="failed"}` above 0 after the pass ended | Ended with executions that got no valid result |
 | `remaining` above 0 after the pass ended | Ended before it processed every execution, such as after an interrupt |
@@ -994,10 +1010,11 @@ On the built-in scrape endpoint they are `attribution_pass_running` and
 Each configuration has 4 `running` series. The duration bucket bounds are
 0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800 and 3600 seconds.
 
-`attribution.pass.running` shows the stage that the `stage_ms` of the pass
-counts it in, as [Stage durations](./operational_status.md#stage-durations)
+`attribution.pass.running` shows the stage that the heartbeats of the pass
+report, as [Liveness and progress](./operational_status.md#liveness-and-progress)
 gives it, from right after its `pass_started` record. Right after its
-`pass_finished` record, every stage is 0. It shows where a pass that stopped
+`pass_finished` record, every stage is 0. With
+`attribution.pass.last_progress.timestamp`, it shows where a pass that stopped
 advancing waits.
 
 `attribution.stage.duration` records the
