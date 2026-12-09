@@ -635,11 +635,16 @@ sasl_password_env = "KAFKA_PASSWORD"
 | `poll_timeout_seconds`       | No                | `5`         | Timeout for an individual poll; end offsets determine whether the batch is drained.      |
 | `discovery_timeout_seconds` | No | `60` | Maximum time for the complete discovery read, including assignment and fetching. |
 | `security_protocol`          | No                | `PLAINTEXT` | `PLAINTEXT`, `SSL`, `SASL_PLAINTEXT`, or `SASL_SSL`.                                     |
-| `sasl_mechanism`             | With `SASL_*`     | none        | `PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512`, or `AWS_MSK_IAM`.                             |
+| `sasl_mechanism`             | With `SASL_*`     | none        | `PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512`, `AWS_MSK_IAM`, or `OAUTHBEARER`.              |
 | `sasl_username_env`          | With `PLAIN` / `SCRAM-*` | none | Environment variable holding the SASL username.                                          |
 | `sasl_password_env`          | With `PLAIN` / `SCRAM-*` | none | Environment variable holding the SASL password.                                          |
 | `ssl_ca_location`            | No                | system CAs  | CA bundle for `SSL` / `SASL_SSL`.                                                        |
 | `aws_region`                 | With `AWS_MSK_IAM` | none       | AWS region of the MSK cluster.                                                           |
+| `sasl_oauthbearer_token_endpoint_url` | With `OAUTHBEARER` | none | HTTPS URL of the OIDC token endpoint. |
+| `sasl_oauthbearer_client_id_env` | With `OAUTHBEARER` | none | Environment variable holding the non-empty OAuth client ID. |
+| `sasl_oauthbearer_client_secret_env` | With `OAUTHBEARER` | none | Environment variable holding the non-empty OAuth client secret. |
+| `sasl_oauthbearer_scope`     | No                | none        | OAuth scope to request. |
+| `https_ca_location`          | No                | system CAs  | CA bundle for the token endpoint (separate from `ssl_ca_location`, which covers the brokers). |
 
 `AWS_MSK_IAM` requires `security_protocol = "SASL_SSL"`, `aws_region`, and the
 `kafka-aws` extra (`nvidia-attribution-blueprint[kafka-aws]`). Use the cluster's
@@ -658,6 +663,27 @@ group_id = "attribution"
 security_protocol = "SASL_SSL"
 sasl_mechanism = "AWS_MSK_IAM"
 aws_region = "us-east-2"
+```
+
+`OAUTHBEARER` requires `security_protocol = "SASL_SSL"` and an `https` token endpoint.
+The client library requests a client-credentials token, caches it, and refreshes it
+before it expires. The client ID and secret come from the named environment variables,
+never from the TOML file. Some token endpoints require a `sasl_oauthbearer_scope`. On Linux hosts the
+client's bundled HTTPS library may not find the system CA store; then set `https_ca_location`
+(token endpoint) and `ssl_ca_location` (brokers) to the bundle path, for example
+`/etc/ssl/certs/ca-certificates.crt`.
+
+```toml
+[eca.kafka]
+bootstrap_servers = "broker-1.example.com:9092,broker-2.example.com:9092"
+topic = "job-completions"
+group_id = "attribution"
+security_protocol = "SASL_SSL"
+sasl_mechanism = "OAUTHBEARER"
+sasl_oauthbearer_token_endpoint_url = "https://idp.example.com/token"
+sasl_oauthbearer_client_id_env = "KAFKA_CLIENT_ID"
+sasl_oauthbearer_client_secret_env = "KAFKA_CLIENT_SECRET"
+sasl_oauthbearer_scope = "kafka"
 ```
 
 ### `[workload]`
@@ -832,8 +858,8 @@ topic = "attribution.run-results"
 | `delivery_timeout_seconds` | `30` | Delivery wait and client retry budget; must be finite and in (0, 2147483.647] seconds. |
 
 Use the same [security settings as Kafka input](#ecakafka), including environment
-variable references for SASL credentials, `ssl_ca_location` for a CA file, and
-`AWS_MSK_IAM` for Amazon MSK. Record overhead and broker/topic size limits
+variable references for SASL credentials, `ssl_ca_location` for a CA file,
+`AWS_MSK_IAM` for Amazon MSK, and `OAUTHBEARER` for an OIDC token endpoint. Record overhead and broker/topic size limits
 also apply.
 
 For payload fields and delivery guarantees, see
