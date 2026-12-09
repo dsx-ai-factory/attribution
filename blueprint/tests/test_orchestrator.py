@@ -741,7 +741,7 @@ def test_every_ingest_failing_persists_verdict_flagged_no_evidence():
     assert report["status"] == "error"
     assert report["reason"] == "x" * 500
     assert result["evidence_status"] == "none"
-    assert pipeline.last_run_stats == {"attempted": 1, "succeeded": 1, "conflicted": 0}
+    assert pipeline.last_run_stats == dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0)
 
 
 @pytest.mark.parametrize("ids", [["1"], ["1", "2"]])
@@ -802,7 +802,7 @@ def test_output_write_failure_does_not_abort_batch():
     assert flaky_output.write.call_count == 3
     # All three verdicts still returned (output failure logged, not propagated).
     assert len(results) == 3
-    assert pipeline.last_run_stats == {"attempted": 3, "succeeded": 2, "conflicted": 0}
+    assert pipeline.last_run_stats == dict(attempted=3, started=3, attributed=3, succeeded=2, failed=0, conflicted=0)
 
 
 def test_all_output_write_failures_do_not_count_as_success():
@@ -820,7 +820,7 @@ def test_all_output_write_failures_do_not_count_as_success():
 
     assert len(results) == 2
     assert failing_output.write.call_count == 2
-    assert pipeline.last_run_stats == {"attempted": 2, "succeeded": 0, "conflicted": 0}
+    assert pipeline.last_run_stats == dict(attempted=2, started=2, attributed=2, succeeded=0, failed=0, conflicted=0)
     assert [summary["status"] for summary in pipeline.last_run_summaries] == ["attributed", "attributed"]
 
 
@@ -844,19 +844,19 @@ def test_one_failing_sink_does_not_skip_other_sinks_for_same_ctx():
     assert raising.write.call_count == 1
     assert ok_c.write.call_count == 1
     assert len(results) == 1
-    assert pipeline.last_run_stats == {"attempted": 1, "succeeded": 1, "conflicted": 0}
+    assert pipeline.last_run_stats == dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0)
 
 
 @pytest.mark.parametrize(
-    ("error", "conflicted", "summary_ids"),
+    ("error", "failed", "conflicted", "summary_ids"),
     [
-        (RuntimeError("boom"), 0, ["1", "3"]),
-        (ApiException(status=409, reason="Conflict"), 0, ["1", "3"]),
-        (AttributorConflictError("active-attr-2"), 1, ["1", "2", "3"]),
+        (RuntimeError("boom"), 1, 0, ["1", "3"]),
+        (ApiException(status=409, reason="Conflict"), 1, 0, ["1", "3"]),
+        (AttributorConflictError("active-attr-2"), 0, 1, ["1", "2", "3"]),
     ],
     ids=["unexpected-error", "unrecognized-conflict", "duplicate-session"],
 )
-def test_analyze_continues_when_create_attributor_raises(error, conflicted, summary_ids):
+def test_analyze_continues_when_create_attributor_raises(error, failed, conflicted, summary_ids):
     """A create failure for one ctx must not abort the batch."""
     contexts = [_make_ctx("1"), _make_ctx("2"), _make_ctx("3")]
     contexts[1].update(job_id="job-2", attempt_id=0)
@@ -880,7 +880,9 @@ def test_analyze_continues_when_create_attributor_raises(error, conflicted, summ
     # Two successful contexts; the failed one yields no result entry.
     assert len(results) == 2
     assert [ctx["id"] for ctx, _ in output.entries] == ["1", "3"]
-    assert pipeline.last_run_stats == {"attempted": 3, "succeeded": 2, "conflicted": conflicted}
+    assert pipeline.last_run_stats == dict(
+        attempted=3, started=3, attributed=2, succeeded=2, failed=failed, conflicted=conflicted
+    )
     assert [summary["context_id"] for summary in pipeline.last_run_summaries] == summary_ids
     assert [summary["status"] for summary in pipeline.last_run_summaries] == (
         ["attributed", "conflicted", "attributed"] if conflicted else ["attributed", "attributed"]
@@ -905,11 +907,11 @@ def test_conflict_stats_and_summaries_reset_between_runs():
     attr.create_attributor.side_effect = [AttributorConflictError("active-1"), AttributorConflictError("active-2")]
     output = MagicMock()
     pipeline = _make_pipeline(eca, [], attribution=attr, output=output)
-    assert pipeline.last_run_stats == {"attempted": 0, "succeeded": 0, "conflicted": 0}
+    assert pipeline.last_run_stats == dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
 
     assert pipeline.analyze() == []
 
-    assert pipeline.last_run_stats == {"attempted": 2, "succeeded": 0, "conflicted": 2}
+    assert pipeline.last_run_stats == dict(attempted=2, started=2, attributed=0, succeeded=0, failed=0, conflicted=2)
     assert [summary["attributor_id"] for summary in pipeline.last_run_summaries] == ["active-1", "active-2"]
     attr.ingest_observation.assert_not_called()
     attr.get_attribution.assert_not_called()
@@ -922,14 +924,23 @@ def test_conflict_stats_and_summaries_reset_between_runs():
     attr.create_attributor.side_effect = None
     attr.create_attributor.return_value = "owned-1"
     assert len(pipeline.analyze()) == 1
-    assert pipeline.last_run_stats == {"attempted": 1, "succeeded": 1, "conflicted": 0}
+    assert pipeline.last_run_stats == dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0)
     assert len(pipeline.last_run_summaries) == 1
     assert "attributor_id" not in pipeline.last_run_summaries[0]
     attr.delete_attributor.assert_called_once_with("owned-1")
 
+    # A pass whose discovery raises keeps none of the previous run's counts, nor reports them to its observer.
+    observer = pipeline.observer = MagicMock()
+    eca.discover.side_effect = RuntimeError("discovery failed")
+    with pytest.raises(RuntimeError, match="discovery failed"):
+        pipeline.analyze()
+    zero = dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
+    assert (observer.pass_finished.call_args.args, pipeline.last_run_summaries) == ((zero,), [])
+
+    eca.discover.side_effect = None
     eca.discover.return_value = []
     assert pipeline.analyze() == []
-    assert pipeline.last_run_stats == {"attempted": 0, "succeeded": 0, "conflicted": 0}
+    assert pipeline.last_run_stats == dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
     assert pipeline.last_run_summaries == []
 
 
