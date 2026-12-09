@@ -5,29 +5,34 @@
 
 Blueprint records them only when reporting is on (``[reporting] installation_id``); they reach a backend only when a
 metrics export is on. The instruments are process-global, as every OpenTelemetry instrument is. Their labels are
-limited to installation, config, status, reason and stage, whose values are labels or documented codes, with config
-empty for a pass whose records carry no config, so identifiers stay in the records.
+limited to installation, config, status, reason, outcome and stage, whose values are labels or documented codes, with
+config empty for a pass whose records carry no config, so identifiers stay in the records.
 """
 
 import functools
 import threading
 import time
 from collections.abc import Callable, Mapping
+from time import monotonic
 
 from loguru import logger
 from opentelemetry import metrics
 from opentelemetry.metrics import CallbackOptions, Observation
 
-from attribution_blueprint.operations import OperationalRecord
+from attribution_blueprint.operations import SKIP_REASONS, STATUSES_BY_KIND, Count, Kind, OperationalRecord
 
 # The label value for a field that the pass_finished record leaves out.
 NO_VALUE = "none"
+# The outcomes of an execution whose processing ended, as its counts name them.
+_OUTCOMES = tuple(sorted(STATUSES_BY_KIND[Kind.CONTEXT_FINISHED]))
+# The counts of a pass before its first execution starts; discovered is unavailable until discovery returns.
+_NOTHING_STARTED = {Count.STARTED: 0, Count.SUCCEEDED: 0, **dict.fromkeys(_OUTCOMES, 0)}
 
 _meter = metrics.get_meter("attribution_blueprint")
 
 
 class RetainedGauge:
-    """A gauge that shows the last value set for each label set at every collection, until it is set again.
+    """A gauge that shows the last value set for each label set at every collection, until it is set again or cleared.
 
     A label set never set has no point, so a value that was never measured shows no series rather than zero. An
     observable gauge, because a synchronous gauge of an SDK before 1.45 (the ``metrics`` extra allows 1.30) reports a
@@ -44,10 +49,28 @@ class RetainedGauge:
         with self._lock:
             self._values[frozenset(labels.items())] = value
 
+    def clear(self, labels: Mapping[str, str]) -> None:
+        """Show no value for ``labels`` until it is set again."""
+        with self._lock:
+            self._values.pop(frozenset(labels.items()), None)
+
     def _observe(self, _options: CallbackOptions) -> list[Observation]:
         """Return the value kept for each label set, and nothing before the first one is set."""
         with self._lock:
             return [Observation(value, dict(labels)) for labels, value in self._values.items()]
+
+
+class _AgeGauge(RetainedGauge):
+    """A retained gauge of monotonic times that shows, at each collection, the seconds since each one.
+
+    Monotonic, so a step of the wall clock cannot change an age.
+    """
+
+    def _observe(self, _options: CallbackOptions) -> list[Observation]:
+        """Return the seconds since the time kept for each label set."""
+        with self._lock:  # read the clock inside, so that no time set after it gives a negative age
+            now = monotonic()
+            return [Observation(now - start, dict(labels)) for labels, start in self._values.items()]
 
 
 _passes = _meter.create_counter(
@@ -64,6 +87,41 @@ _last_finished = RetainedGauge(
     "attribution.pass.last_finished.timestamp",
     unit="s",
     description="Unix time a pass of the configuration last ended with this status.",
+)
+_discovered = RetainedGauge(
+    "attribution.contexts.discovered",
+    unit="{context}",
+    description="Executions that the discovery of the running or last pass of the configuration returned.",
+)
+_started = RetainedGauge(
+    "attribution.contexts.started",
+    unit="{context}",
+    description="Executions whose processing began in the running or last pass of the configuration.",
+)
+_finished = RetainedGauge(
+    "attribution.contexts.finished",
+    unit="{context}",
+    description="Executions whose processing ended in the running or last pass of the configuration, by outcome.",
+)
+_succeeded = RetainedGauge(
+    "attribution.contexts.succeeded",
+    unit="{context}",
+    description="Executions of the running or last pass of the configuration whose result an output accepted.",
+)
+_remaining = RetainedGauge(
+    "attribution.contexts.remaining",
+    unit="{context}",
+    description="Discovered executions of the running or last pass of the configuration that have not finished.",
+)
+_oldest = _AgeGauge(
+    "attribution.contexts.oldest_remaining_age",
+    unit="s",
+    description="Seconds since the running pass of the configuration discovered the executions that remain.",
+)
+_skipped = RetainedGauge(
+    "attribution.discovery.skipped",
+    unit="{event}",
+    description="Events that the discovery of the last pass of the configuration skipped on purpose, by reason.",
 )
 
 
@@ -92,7 +150,7 @@ def _contained(method: Callable[..., None]) -> Callable[..., None]:
 
 
 class PassMetrics:
-    """Export one pass's start and end, with the values of its records.
+    """Export one pass's start, progress and end, with the values of its records.
 
     A pass whose configuration never ran is counted by ``skipped`` instead.
     """
@@ -101,23 +159,66 @@ class PassMetrics:
         """Label the metrics of the pass with ``installation`` and with ``config``, empty when it is None."""
         self._labels = {"installation": installation, "config": "" if config is None else config}
         self._failed = False
+        self._discovered_at: float | None = None  # the monotonic time that discovery returned the pass's executions
 
     @_contained
     def started(self) -> None:
-        """Set the time that the pass started."""
+        """Set the time that the pass started, and show none of an earlier pass's values under the same labels."""
         _last_started.set(time.time(), self._labels)
+        for gauge in (_discovered, _remaining, _oldest):
+            gauge.clear(self._labels)
+        self._show_skipped(None)
+        self._show_counts(_NOTHING_STARTED)
+
+    @_contained
+    def progressed(self, counts: Mapping[str, int]) -> None:
+        """Show the counts of the pass when it progressed, as its records count them."""
+        self._show_counts(counts)
 
     @_contained
     def finished(self, record: OperationalRecord) -> None:
-        """Count the pass by how its pass_finished ``record`` says it ended, and set the time it ended under its status."""
+        """Count the pass by how its pass_finished ``record`` says it ended, and show that record's counts and skips.
+
+        It also sets the time that the pass ended under its status. The work that the pass left no longer ages.
+        """
         status = record["status"]
         reason = record.get("reason")
         reason_label = NO_VALUE if reason is None else reason["code"]
         stage_label = record.get("stage", NO_VALUE)
         _passes.add(1, {**self._labels, "status": status, "reason": reason_label, "stage": stage_label})
         _last_finished.set(time.time(), {**self._labels, "status": status})
+        self._show_counts(record["counts"])
+        _oldest.clear(self._labels)
+        self._show_skipped(record.get("skipped"))
 
     @_contained
     def skipped(self) -> None:
         """Count the pass of a configuration that never ran. It sets no time, since the pass never started."""
         _passes.add(1, {**self._labels, "status": "skipped", "reason": NO_VALUE, "stage": NO_VALUE})
+
+    def _show_counts(self, counts: Mapping[str, int]) -> None:
+        """Show the pass's counts, and its remaining work and the age of that work when ``counts`` has discovered."""
+        _started.set(counts[Count.STARTED], self._labels)
+        _succeeded.set(counts[Count.SUCCEEDED], self._labels)
+        for outcome in _OUTCOMES:
+            _finished.set(counts[outcome], {**self._labels, "outcome": outcome})
+        if Count.DISCOVERED not in counts:  # unavailable: discovery has not returned, raised or did not complete
+            return
+        if self._discovered_at is None:  # the first counts with discovered are those of the moment discovery returned
+            self._discovered_at = monotonic()
+        remaining = counts[Count.DISCOVERED] - sum(counts[outcome] for outcome in _OUTCOMES)
+        _discovered.set(counts[Count.DISCOVERED], self._labels)
+        _remaining.set(remaining, self._labels)
+        if remaining > 0:
+            _oldest.set(self._discovered_at, self._labels)
+        else:
+            _oldest.clear(self._labels)
+
+    def _show_skipped(self, skipped: Mapping[str, int] | None) -> None:
+        """Show the events that discovery skipped by reason, or none when ``skipped`` is None."""
+        for reason in SKIP_REASONS:
+            labels = {**self._labels, "reason": reason}
+            if skipped is None:
+                _skipped.clear(labels)
+            else:
+                _skipped.set(skipped[reason], labels)
