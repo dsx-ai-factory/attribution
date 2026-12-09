@@ -452,4 +452,5 @@ discovery did not complete cleanly and to `False` otherwise. Without it, the
 command raises `AttributeError` after the pass, once the outputs have the
 verdicts. When the command runs more than one configuration, the
 configurations after that one do not run. Before, the command treated an
-adapter without it as complete.
+adapter without it as complete. The command now counts any true value as
+incomplete; before, only `True` counted.
