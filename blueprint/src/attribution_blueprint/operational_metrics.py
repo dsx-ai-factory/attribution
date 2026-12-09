@@ -218,10 +218,10 @@ class PassMetrics:
             _passes.add(1, {**self._labels, "status": status, "reason": reason_label, "stage": stage_label})
             _last_finished.set(time.time(), {**self._labels, "status": status})
             self._show_counts(record["counts"])
-            _oldest.clear(self._labels)
             self._show_skipped_events(record.get("skipped_events"))
             self._time_stage(Stage.DISCOVER, record["stage_ms"][Stage.DISCOVER])
         finally:
+            _oldest.clear(self._labels)
             self._show_stage(None)
 
     @_contained
