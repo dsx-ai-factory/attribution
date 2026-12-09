@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from attribution_blueprint import cli
 from attribution_blueprint.connectors.execution_contexts.kueue import (
     KueueExecutionContextAdapter,
 )
@@ -2527,3 +2528,42 @@ def test_unknown_workload_without_retained_history_is_skipped(mocker):
 
     assert adapter.discover_by_ids(["team-alpha/no-such-workload"]) == []
     assert adapter.discovery_incomplete is False
+
+
+def test_a_workload_lookup_path_the_server_does_not_serve_skips_only_that_workload_marks_discovery_incomplete_and_warns(
+    mocker,
+):
+    unserved = KubernetesClientError("Kubernetes API query failed with status 404: Not Found", status=404)
+    reader = _FailingKindReader(
+        _FakeKubernetesClient(),
+        unserved,
+        lambda kind, args: kind == "workload" and args["name"] == "job-train-mnist-abc12",
+    )
+    mocker.patch(
+        "attribution_blueprint.connectors.execution_contexts.kueue.connector.KubernetesClient",
+        return_value=reader,
+    )
+    warning = mocker.patch("attribution_blueprint.connectors.execution_contexts.kueue.connector.logger.warning")
+    adapter = KueueExecutionContextAdapter()
+
+    contexts = adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12", "team-alpha/job-llama-7b-pretrain-xyz77"])
+
+    assert [ctx["name"] for ctx in contexts] == ["job-llama-7b-pretrain-xyz77"]
+    assert adapter.discovery_incomplete is True
+    warning.assert_called_once_with(
+        "live Workload lookup failed for team-alpha/job-train-mnist-abc12: "
+        "Kubernetes API query failed with status 404: Not Found; skipping it"
+    )
+
+
+def test_a_workload_lookup_path_the_server_does_not_serve_fails_the_run_as_incomplete_discovery(
+    mocker, monkeypatch, tmp_path
+):
+    mocker.patch.dict("os.environ", clear=True)
+    monkeypatch.chdir(tmp_path)
+    error = mocker.patch("attribution_blueprint.cli.logger.error")
+    unserved = KubernetesClientError("Kubernetes API query failed with status 404: Not Found", status=404)
+    _wire_failing_kind(mocker, failing_kinds={"workload"}, error=unserved)
+
+    assert cli.main(["--connector", "eca", "kueue", "ids", "team-alpha/job-train-mnist-abc12"]) == 1
+    error.assert_called_once_with("attribution run incomplete: execution-context discovery did not complete cleanly")

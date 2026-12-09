@@ -4,8 +4,8 @@ An operational status record is one timestamped fact about how attribution
 runs: a pass started, an evidence connector failed, an output acknowledged a
 write, or monitoring checked a component. Records are plain JSON objects. A
 record states a fact: it holds no health assessment and no attribution
-verdict. It does not say which pass, workload attempt, connector or output the
-fact is about.
+verdict. Only a `pass_started` record identifies its pass, and no record says
+which workload attempt, connector or output the fact is about.
 
 This page defines the record format. Its values and code are in
 `attribution_blueprint.operations`:
@@ -16,21 +16,29 @@ This page defines the record format. Its values and code are in
 - `OperationalRecord` is the type of a record.
 - `new_record` builds a record and validates it, and raises
   `InvalidRecordError` with the record's problems when it breaks the format.
-  It generates `schema_version` and `record_id`, and uses the current time
-  for `observed_at` and `report` for `source` unless it is given them.
-  `path` has no default.
+  It takes the fields of the record's kind as keyword arguments: `pass_id`,
+  `seq` and `config` for `pass_started`. It generates `schema_version` and
+  `record_id`, and raises `InvalidRecordError` when it is given either. It
+  uses the current time for `observed_at` and `report` for `source` unless it
+  is given them. `path` has no default.
 - `validate_record` returns the problems of a record, and an empty list for a
   valid one. A value that is not an object, or a record of an undocumented
   kind, gets that one problem only. Problems never quote a value, and quote a
   field name only when it has at most 64 printable ASCII characters and no
   credential-like text.
+- `is_label` returns whether records accept a value as a label, and
+  `LABEL_RULE` states that rule in words, for messages that reject a value.
 - `utc_timestamp` formats a moment as a record timestamp.
+
+Blueprint writes a `pass_started` record at the start of each pass when
+`[reporting] installation_id` is set, as
+[`[reporting]`](./CONFIGURATION.md#reporting) describes. It writes no other
+kind of record.
 
 ## Record fields
 
-Every record has `schema_version`, `record_id`, `kind`, `installation_id`,
-`component`, `source`, `status` and `observed_at`. Any record can also have
-`path`.
+The fields that a record requires and allows depend on its kind. Refer to
+[Fields by kind](#fields-by-kind).
 
 | Field | Meaning |
 | --- | --- |
@@ -43,13 +51,18 @@ Every record has `schema_version`, `record_id`, `kind`, `installation_id`,
 | `source` | How the observation was made: `report` (the producer reported it), `probe` (monitoring checked something itself, such as with an HTTP availability check) or `scrape` (monitoring read the component's metrics). Every kind allows only `report`, except two: a `delivery` record is `report` or `probe`, and a `probe` record is `probe` or `scrape`. |
 | `status` | The observed outcome. Allowed values depend on `kind`. |
 | `observed_at` | When the fact happened, by the producer's clock. |
+| `pass_id` | ID of the pass that the record describes. Refer to [How a record identifies what it describes](#how-a-record-identifies-what-it-describes). |
+| `seq` | Position of the record among the records of its pass, from `0`. |
+| `config` | Name of the configuration that the pass runs: its TOML file name without `.toml`. |
 
 Value formats:
 
-- Labels (`installation_id`, `path`) use ASCII letters, digits, `.`, `_` and
-  `-`, start with a letter or digit, and have at most 64 characters.
-- `record_id` is printable ASCII without spaces, at most 512 characters.
-- Labels and `record_id` must not contain credential-like text, and
+- Labels (`installation_id`, `path`, `config`) use ASCII letters, digits,
+  `.`, `_` and `-`, start with a letter or digit, and have at most 64
+  characters.
+- Identifiers (`record_id`, `pass_id`) are printable ASCII without spaces, at
+  most 512 characters.
+- Labels and identifiers must not contain credential-like text, and
   `validate_record` rejects one that does with a problem that names the field,
   not the value. Credential-like text is:
   - A URL with an `@` after its scheme, such as one with user information,
@@ -74,12 +87,61 @@ Value formats:
   a digit, or is `sk-` or `sk-or-v1-` followed by exactly 32 or 64 lowercase
   hexadecimal digits, so a lowercase name such as `sk-research-east` is not
   taken for one.
+- `seq` is an integer from 0 to 9007199254740991 (2^53 - 1), the top of the
+  integer range that RFC 8259 calls interoperable: a reader that reads
+  numbers as doubles holds every integer up to it exactly. `true` and
+  `false` are not integers.
 - Timestamps (`observed_at`) are UTC with exactly millisecond precision, in
   the form `YYYY-MM-DDTHH:MM:SS.mmmZ`, such as `2026-11-10T08:00:00.000Z`, so
   they sort correctly as text.
   `utc_timestamp` formats a moment this way, cutting any finer fraction of a
   second. It raises `InvalidTimestampError` for a moment without a UTC offset,
   or one outside the years 1 to 9999 in UTC.
+
+## Fields by kind
+
+A record has the fields of every kind and the fields of its own kind.
+`validate_record` rejects a field that the kind does not allow, and reports
+each required field that is missing.
+
+| Kind | Required fields | Optional fields |
+| --- | --- | --- |
+| Every kind | `schema_version`, `record_id`, `kind`, `installation_id`, `component`, `source`, `status`, `observed_at` | `path` |
+| `pass_started` | `pass_id`, `seq` | `config` |
+| `heartbeat` | None | None |
+| `context_started` | None | None |
+| `context_finished` | None | None |
+| `evidence` | None | None |
+| `delivery` | None | None |
+| `pass_finished` | None | None |
+| `probe` | None | None |
+
+## How a record identifies what it describes
+
+- `record_id` identifies the record, which is one event. It does not
+  identify the pass or anything else that the event is about.
+- `installation_id`, `component` and `path` say which deployment, component
+  and processing path the record describes.
+- A `pass_started` record also identifies its pass. A pass is one
+  configuration processed once by one invocation of Blueprint, so an
+  invocation with several configurations runs several passes.
+  - `pass_id` is new for each pass. Blueprint makes it from a random UUID, as
+    32 lowercase hexadecimal digits.
+  - `seq` is the position of the record among the records of its pass, from
+    `0`. It orders the records of one pass only, never the records of
+    different passes. A gap in `seq` means that a record of the pass is
+    missing. Blueprint writes one record for each pass, its `pass_started`
+    record, with `seq` `0`.
+  - `config` is the configuration's TOML file name without `.toml`, such as
+    `hourly` for `hourly.toml`. It is absent when the pass runs without a
+    configuration file, or when the name is not a label or contains
+    credential-like text.
+- Records of the other kinds have only the fields of every kind, so they do
+  not say which pass, workload attempt, connector or output they are about.
+
+A record whose `record_id` a consumer already has is a duplicate of it; keep
+one. Records can arrive out of order: order the records of a pass by `seq`,
+not by `observed_at`.
 
 ## Record kinds
 
@@ -142,7 +204,26 @@ The statuses mean:
   - `failed`: the component answered and reported itself unhealthy.
   - `unreachable`: monitoring could not reach the component.
 
-## Example
+## Examples
+
+A pass of the configuration `hourly.toml` starts:
+
+```json
+{
+  "schema_version": "1",
+  "record_id": "5d2a8f0c7e1b4c3a9f6e2d1b8a7c4e05",
+  "kind": "pass_started",
+  "installation_id": "example-slurm",
+  "component": "blueprint",
+  "path": "production",
+  "source": "report",
+  "status": "started",
+  "observed_at": "2026-11-10T08:00:00.000Z",
+  "pass_id": "9c41e7b2d05f4a8e8b3f6a2c1d7e0f93",
+  "seq": 0,
+  "config": "hourly"
+}
+```
 
 An evidence connector cannot reach its backend:
 

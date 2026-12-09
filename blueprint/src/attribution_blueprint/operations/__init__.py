@@ -4,6 +4,7 @@
 """Operational status records: their format and validation."""
 
 from attribution_blueprint.operations.records import (
+    LABEL_RULE,
     SCHEMA_VERSION,
     STATUSES_BY_KIND,
     Component,
@@ -12,12 +13,14 @@ from attribution_blueprint.operations.records import (
     Kind,
     OperationalRecord,
     SignalSource,
+    is_label,
     new_record,
     utc_timestamp,
     validate_record,
 )
 
 __all__ = [
+    "LABEL_RULE",
     "SCHEMA_VERSION",
     "STATUSES_BY_KIND",
     "Component",
@@ -26,6 +29,7 @@ __all__ = [
     "Kind",
     "OperationalRecord",
     "SignalSource",
+    "is_label",
     "new_record",
     "utc_timestamp",
     "validate_record",

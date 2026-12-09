@@ -16,8 +16,13 @@ including PodGroups outside the window. When the owner lookup, or the Job list
 for a JobSet owner, returns `403 Forbidden`, the adapter logs a warning and
 skips that PodGroup, or takes it only from retained history, so other readable
 workloads in the same pass are still attributed. It then marks discovery
-incomplete, and the command exits with code 1. Grant the missing access, then
-confirm the PodGroup CRD and access:
+incomplete, and the command exits with code 1. Grant the missing access.
+A PodGroup lookup by ID, or an owner lookup, that the server answers with a
+404 that does not name the object, such as for an API version removed while
+the Kubernetes client's cached API discovery still lists it, is handled the
+same way. The client keeps that cache in an `osrcp-<hash>.json` file in the
+temporary directory; remove that file after a KAI or owner CRD upgrade removes
+a version. Then confirm the PodGroup CRD and access:
 
 ```bash
 kubectl get crd podgroups.scheduling.run.ai \

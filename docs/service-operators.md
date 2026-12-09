@@ -147,6 +147,17 @@ the service-only image. The DuckDB event storage variables are described in
 | `OTEL_EXPORTER_OTLP_TOKEN` | unset | Optional bearer token sent with exported logs. |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | unset | Ignored with a warning. The service exports over gRPC only. |
 
+With `OTEL_EXPORTER_OTLP_ENDPOINT` set, the service exports log records in
+batches from an in-memory queue. The OpenTelemetry SDK sizes the queue from
+`OTEL_BLRP_MAX_QUEUE_SIZE`, 2048 records when unset. A value below the export
+batch size (`OTEL_BLRP_MAX_EXPORT_BATCH_SIZE`, 512 when unset) stops the
+service at startup with a `ValueError`. When the queue is full, each new record
+drops the oldest queued record, and the service exports no count of dropped
+records. At shutdown, the service waits at most 5 seconds for the export to
+finish. If it has not finished, for example because the collector does not
+answer or answers too slowly, the service logs a warning and exits, and the
+records not yet exported are lost.
+
 With `ATTRIBUTOR_ALLOW_DISK_SPILL` at `false`, an attributor that exceeds
 `ATTRIBUTOR_DUCKDB_MEMORY_LIMIT` fails with an event-storage overflow error
 scoped to that one request, not a generic 500. Enable disk spill only where the
@@ -248,6 +259,54 @@ Metrics:
 
 The gauges are read at each scrape and belong to the process. A deployed
 Service runs one application per process.
+
+A scrape and the Service's readiness are separate signals:
+
+| What you see | What it means |
+| --- | --- |
+| `up` of the Service's scrape target is `1` | The scraper read the Service's `/metrics`, so the Service answers HTTP. It does not show that the Service is ready. |
+| `nvidia_attribution_service_ready` is `0` | The Service answered, and a readiness check failed at that scrape. `nvidia_attribution_service_readiness_check` shows which one. |
+| `up` of the Service's scrape target is `0` | The scraper could not read the Service's metrics, for example because the Service is stopped or unreachable from the scraper. This alone does not show that a readiness check failed. |
+| No sample, or only an old one | Unknown: neither ready nor failed. For `nvidia_attribution_service_version_info`, the running version is unknown. |
+
+Stored samples, including old `version` labels, can stay queryable after
+collection stops, so check the age of the latest sample. The
+[reference metrics setup](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/deploy/monitoring/README.md)
+includes a query for that age. In that setup, read `up` for the Service's
+scrape job, `up{job="attribution-service"}` unless you renamed that job. The
+setup's local stack also has `up{job="attribution-collector"}`, which shows
+only that Prometheus reads the Collector: it can stay `1` while the Service is
+unreachable.
+
+Several Blueprint installations can call the same Service. It is still one
+Service, not one per installation: scrape each Service process once, and do
+not add a label per installation. Its metrics describe the whole process, and
+none of them names the installation that sent a request. To see how each
+installation reaches the Service, use that installation's Blueprint metrics
+with `connector="attribution_service"`. Installations that push to the same
+receiver must each set a different `service.namespace` (or
+`OTEL_SERVICE_NAME`), or their values are summed together, as
+[Push to an OTLP Receiver](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/CONFIGURATION.md#push-to-an-otlp-receiver)
+describes.
+
+The bundled image runs the Service and the web UI as two processes in one
+container. Scrape that Service on `ATTRIBUTION_SERVICE_PORT`, as you would
+scrape the service-only image on port `8000`. With either image, Blueprint runs
+as a separate process and calls the Service over HTTP at its configured
+`service_url`.
+
+The web UI has no health, readiness or metrics endpoint. A `200` from `GET /`
+does not show that the web UI can read the database: `GET /` returns the page
+without reading it, and the web UI answers paths such as `/healthz`, `/readyz`
+and `/metrics` with the same page and `200`.
+
+The `nvidia-attribution-blueprint` command exits when its run ends, and its
+scrape endpoint, when `ATTRIBUTION_METRICS_ADDR` sets one, closes with it. To
+keep a run's metrics after it exits, push them over OTLP, as
+[Push to an OTLP Receiver](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/CONFIGURATION.md#push-to-an-otlp-receiver)
+describes. Between runs, a missing endpoint for the command and no new pushed
+samples are expected. They do not show that Blueprint failed, and they do not
+show that it is healthy.
 
 ## Run Attribution Against The Service
 

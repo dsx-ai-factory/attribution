@@ -137,6 +137,20 @@ object, the pass uses it and stays complete. A 404 that does not name the
 object, such as for an API removed after discovery, still marks discovery
 incomplete.
 
+A 404 that does not name the object now also marks discovery incomplete for a
+Workload or PodGroup looked up by ID without retained history, and for a KAI
+owner lookup with or without retained history. As before, that Workload or
+PodGroup is skipped, or taken only from retained history; the adapter now logs
+a warning that names the lookup, and the command exits with code 1. When the
+command runs more than one configuration, the configurations after the one
+that hit such a 404 do not run, as after any configuration that exits 1. Such
+a 404 can come from an API version that the server no longer serves while the
+Kubernetes client's cached API discovery still lists it. The client keeps that
+cache in a file named `osrcp-<hash>.json` in the temporary directory of the
+process (usually `$TMPDIR` or `/tmp`) and reuses it in later runs. For Kueue,
+set `eca.kueue.workload_api_version` to a version the server serves; for KAI,
+remove the cache file, so the next run reads the API discovery again.
+
 When `sacct` exits with a non-zero code, the Slurm adapter now sets
 `discovery_incomplete` too. It still logs a warning with the exit code and the
 `sacct` error output and returns no execution contexts. The command then logs

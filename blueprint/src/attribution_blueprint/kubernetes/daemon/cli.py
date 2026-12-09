@@ -10,6 +10,7 @@ import signal
 from loguru import logger
 
 from attribution_blueprint import telemetry
+from attribution_blueprint.build_info import installed_version
 from attribution_blueprint.kubernetes.daemon.metrics import DaemonMetrics
 from attribution_blueprint.kubernetes.daemon.resolvers import KubernetesOwnershipResolver
 from attribution_blueprint.kubernetes.daemon.runtime import KubernetesDaemon
@@ -73,6 +74,7 @@ def main() -> None:
     parser = _parser()
     args = parser.parse_args()
     _validate_watch_configuration(parser, args)
+    logger.info(f"starting KubernetesDaemon version {installed_version()}")
     try:
         telemetry.enable_prometheus_endpoint_from_env(os.environ)
     except (ValueError, RuntimeError) as error:

@@ -39,6 +39,7 @@ EVIDENCE = {
     "status": "ok",
     "observed_at": "2026-11-10T08:00:00.000Z",
 }
+PASS_STARTED = EVIDENCE | {"kind": "pass_started", "status": "started", "pass_id": "p1", "seq": 0, "config": "hourly"}
 UNKNOWN_KIND_PROBLEM = (
     "kind must be one of ['context_finished', 'context_started', 'delivery', 'evidence', 'heartbeat', 'pass_finished', "
     "'pass_started', 'probe']"
@@ -58,6 +59,8 @@ EVIDENCE_PROBLEMS = {
     "record_id": "record_id must match [!-~]{1,512}",
     "observed_at": "observed_at must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp",
 }
+PASS_ID_PROBLEM = "pass_id must match [!-~]{1,512}"
+SEQ_PROBLEM = "seq must be an integer from 0 to 9007199254740991"
 TOKEN = TOKENS["github-token"]
 PASSWORD_PAIR = "password=" + PASSWORD
 
@@ -77,23 +80,26 @@ def _documented_values(heading: str, field: str | None) -> list[str]:
 # The reference page
 
 
-def test_the_reference_page_example_is_a_record_of_the_documented_format():
-    record = json.loads(re.search(r"```json\n(.*?)```", REFERENCE.read_text(), flags=re.S).group(1))
+def test_the_reference_page_examples_are_records_of_the_documented_format():
+    examples = re.findall(r"```json\n(.*?)```", REFERENCE.read_text(), flags=re.S)
 
-    assert validate_record(record) == []
+    assert [validate_record(json.loads(example)) for example in examples] == [[], []]
 
 
 def test_reference_page_record_fields_match_the_record_type():
     assert set(_documented_values("## Record fields", None)) == set(OperationalRecord.__annotations__)
 
 
-def test_reference_page_names_the_required_and_optional_fields_of_the_record_type():
-    text = " ".join(_section("## Record fields").split())  # the sentences wrap across lines
+def test_reference_page_fields_by_kind_match_the_fields_that_each_kind_requires_and_allows():
+    rows = re.findall(r"^\| (Every kind|`\w+`) \| (.*?) \| (.*?) \|$", _section("## Fields by kind"), flags=re.M)
 
-    required, optional = re.search(r"Every record has (.*?)\. Any record can also have (.*?)\.", text).groups()
+    documented = {
+        kind.strip("`"): (tuple(re.findall(r"`(\w+)`", required)), tuple(re.findall(r"`(\w+)`", optional)))
+        for kind, required, optional in rows
+    }
 
-    assert set(re.findall(r"`(\w+)`", required)) == OperationalRecord.__required_keys__
-    assert set(re.findall(r"`(\w+)`", optional)) == OperationalRecord.__optional_keys__
+    expected = {"Every kind": (records_module._REQUIRED, records_module._OPTIONAL)} | records_module._FIELDS_BY_KIND
+    assert documented == expected
 
 
 def test_reference_page_record_kinds_match_the_statuses_of_each_kind():
@@ -135,6 +141,10 @@ def test_each_table_of_kinds_names_exactly_the_kinds_of_the_kind_type(table):
 
 def test_the_kinds_allow_exactly_the_signal_sources_of_the_signal_source_type():
     assert set().union(*records_module.SOURCES_BY_KIND.values()) == set(SignalSource)
+
+
+def test_the_kinds_allow_exactly_the_fields_of_the_record_type():
+    assert set().union(*records_module._ALLOWED_BY_KIND.values()) == set(OperationalRecord.__annotations__)
 
 
 def test_reference_page_sources_match_the_sources_of_each_kind():
@@ -187,6 +197,15 @@ def test_new_record_raises_the_problems_of_the_fields_it_is_given():
     )
 
 
+def test_new_record_never_takes_a_generated_field_from_its_caller():
+    generated = {"schema_version": "1", "record_id": "r1"}
+
+    with pytest.raises(InvalidRecordError) as raised:
+        new_record("heartbeat", installation_id="example-slurm", component="blueprint", status="running", **generated)
+
+    assert str(raised.value) == "field 'schema_version' is set by new_record; field 'record_id' is set by new_record"
+
+
 # Valid and rejected records
 
 
@@ -199,6 +218,7 @@ def test_new_record_raises_the_problems_of_the_fields_it_is_given():
         pytest.param(EVIDENCE | {"path": "test_2.b-c"}, id="label-punctuation"),
         pytest.param(EVIDENCE | {"observed_at": "0001-01-01T00:00:00.000Z"}, id="first-moment"),
         pytest.param(EVIDENCE | {"observed_at": "9999-12-31T23:59:59.999Z"}, id="last-moment"),
+        pytest.param(PASS_STARTED | {"seq": 2**53 - 1}, id="largest-seq"),
     ],
 )
 def test_a_record_at_the_edges_of_the_format_is_valid(record):
@@ -243,6 +263,27 @@ def test_a_record_at_the_edges_of_the_format_is_valid(record):
             ["installation_id contains credential-like text", "record_id contains credential-like text"],
             id="token-label-and-password-record-id",
         ),
+        pytest.param(
+            {k: v for k, v in PASS_STARTED.items() if k not in ("pass_id", "seq")},
+            [
+                "field 'pass_id' is required for pass_started records",
+                "field 'seq' is required for pass_started records",
+            ],
+            id="pass-started-without-pass-id-and-seq",
+        ),
+        pytest.param(EVIDENCE | {"seq": 0}, ["field 'seq' is not allowed for evidence records"], id="seq-on-evidence"),
+        pytest.param(PASS_STARTED | {"config": "nightly run"}, [f"config {LABEL_FORMAT}"], id="config-with-space"),
+        pytest.param(
+            PASS_STARTED | {"config": TOKEN, "pass_id": PASSWORD_PAIR},
+            ["config contains credential-like text", "pass_id contains credential-like text"],
+            id="token-config-and-password-pass-id",
+        ),
+        pytest.param(PASS_STARTED | {"pass_id": "p" * 513}, [PASS_ID_PROBLEM], id="513-character-pass-id"),
+        pytest.param(PASS_STARTED | {"seq": -1}, [SEQ_PROBLEM], id="negative-seq"),
+        pytest.param(PASS_STARTED | {"seq": 2**53}, [SEQ_PROBLEM], id="seq-past-the-largest-exact-json-integer"),
+        pytest.param(PASS_STARTED | {"seq": True}, [SEQ_PROBLEM], id="bool-seq"),
+        pytest.param(PASS_STARTED | {"seq": 0.0}, [SEQ_PROBLEM], id="float-seq"),
+        pytest.param(PASS_STARTED | {"seq": None}, [SEQ_PROBLEM], id="null-seq"),
     ],
 )
 def test_a_record_that_breaks_the_format_is_rejected_with_its_problems(record, problems):

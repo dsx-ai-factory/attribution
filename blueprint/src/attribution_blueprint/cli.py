@@ -22,6 +22,7 @@ from attribution_blueprint.mca import (
     settings_from_cli,
 )
 from attribution_blueprint.orchestrator import AttributionOrchestrator
+from attribution_blueprint.reporting import RecordLogs, start_pass
 
 # The four keys that mark an ECA component as one of the "runtime-selectable"
 # kind (Slurm, Kueue, ...): a component is runtime-selectable if its schema
@@ -217,6 +218,7 @@ def _run_config(
     cli_dict: dict,
     dump_observations: str | None,
     parser: argparse.ArgumentParser,
+    logs: RecordLogs,
     aggregate_runs: list[tuple[dict[str, int], list[dict[str, str]]]] | None = None,
 ) -> int:
     """Run attribution once for a resolved config path.
@@ -230,6 +232,7 @@ def _run_config(
         cli_dict: Settings parsed from CLI connector overrides.
         dump_observations: Optional directory for observation debug dumps.
         parser: Parser used to report configuration errors.
+        logs: The reporting logs of the invocation, which its operational records go to when `[reporting]` is set.
         aggregate_runs: Optional collector of per-config stats and summaries.
 
     Returns:
@@ -268,6 +271,7 @@ def _run_config(
         until: datetime | None = None
         nodelist: list[str] | None = None
 
+    start_pass(config.reporting, logs, None if toml_path is None else toml_path.name.removesuffix(".toml"))
     pipeline = AttributionOrchestrator(
         config.execution_context_adapters,
         config.log_connectors,
@@ -386,15 +390,17 @@ def main(argv: list[str] | None = None) -> int:
         push = telemetry.enable_metrics_from_env(os.environ)
     except (ValueError, RuntimeError) as e:
         parser.error(str(e))
+    logs = RecordLogs()
     try:
-        return _run(args, parser)
+        return _run(args, parser, logs)
     finally:
+        logs.close()  # before the final push, which then carries a drop that closing counts
         if push is not None:
             push.shutdown()
 
 
-def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """Run the parsed command."""
+def _run(args: argparse.Namespace, parser: argparse.ArgumentParser, logs: RecordLogs) -> int:
+    """Run the parsed command, with `logs` for the operational records of its passes."""
     for tokens in args.connector or []:
         if is_help_request(tokens):
             try:
@@ -418,6 +424,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             cli_dict=cli_dict,
             dump_observations=args.dump_observations,
             parser=parser,
+            logs=logs,
             aggregate_runs=run_results,
         )
         if rc != 0:
