@@ -79,6 +79,7 @@ class ReasonCode(StrEnum):
     CONTEXTS_FAILED = "contexts_failed"
     NO_OUTPUT_ACCEPTED = "no_output_accepted"
     SESSION_CONFLICT = "session_conflict"
+    VERDICT_FAILED = "verdict_failed"
 
 
 class SkippedEventReason(StrEnum):
@@ -129,12 +130,23 @@ class Reason(TypedDict):
     details: NotRequired[ReasonDetails]
 
 
+class ExecutionIdentity(TypedDict):
+    """The identity of the execution that a record describes, as its execution context gives it."""
+
+    context_id: str
+    scheduler: NotRequired[str]
+    job_id: NotRequired[str]
+    attempt_id: NotRequired[str]
+    cluster: NotRequired[str]
+
+
 class OperationalRecord(TypedDict):
     """One timestamped fact about operation: the fields of a record.
 
     ``kind``, ``component``, ``source`` and ``stage`` hold values of ``Kind``,
-    ``Component``, ``SignalSource`` and ``Stage``, and ``counts`` is keyed by
-    values of ``Count``; a member is a ``str``, so it can stand for its value.
+    ``Component``, ``SignalSource`` and ``Stage``, and ``counts`` and
+    ``stage_ms`` are keyed by values of ``Count`` and ``Stage``; a member is a
+    ``str``, so it can stand for its value.
     """
 
     schema_version: str
@@ -149,7 +161,9 @@ class OperationalRecord(TypedDict):
     pass_id: NotRequired[str]
     seq: NotRequired[int]
     config: NotRequired[str]
+    execution: NotRequired[ExecutionIdentity]
     stage: NotRequired[str]
+    stage_ms: NotRequired[dict[str, int]]
     counts: NotRequired[dict[str, int | None]]
     skipped_events: NotRequired[dict[str, int | None]]
     duration_ms: NotRequired[int]
@@ -191,12 +205,18 @@ class _KindFields(NamedTuple):
 # In the order that OperationalRecord declares them, which is the order of the problems about missing fields.
 _REQUIRED = tuple(key for key in OperationalRecord.__annotations__ if key in OperationalRecord.__required_keys__)
 _OPTIONAL = ("path",)  # the fields that every record can also have
-# pass_started and pass_finished records identify their pass.
+# pass_started, context_started, context_finished and pass_finished records identify their pass, and context_started
+# and context_finished records also their execution.
 _FIELDS_BY_KIND: dict[str, _KindFields] = {
     **{kind.value: _KindFields() for kind in Kind},
     Kind.PASS_STARTED.value: _KindFields(required=("pass_id", "seq"), optional=("config",)),
+    Kind.CONTEXT_STARTED.value: _KindFields(required=("pass_id", "seq", "execution"), optional=("config",)),
+    Kind.CONTEXT_FINISHED.value: _KindFields(
+        required=("pass_id", "seq", "execution", "stage", "stage_ms", "duration_ms"), optional=("config", "reason")
+    ),
     Kind.PASS_FINISHED.value: _KindFields(
-        required=("pass_id", "seq"), optional=("config", "stage", "counts", "skipped_events", "duration_ms", "reason")
+        required=("pass_id", "seq"),
+        optional=("config", "stage", "stage_ms", "counts", "skipped_events", "duration_ms", "reason"),
     ),
 }
 _REQUIRED_BY_KIND = {kind: _REQUIRED + fields.required for kind, fields in _FIELDS_BY_KIND.items()}
@@ -210,6 +230,8 @@ _COUNTS = tuple(count.value for count in Count)
 _SKIPPED_EVENT_REASONS = tuple(reason.value for reason in SkippedEventReason)
 _REASON_FIELDS = frozenset(Reason.__annotations__)
 _DETAILS_FIELDS = frozenset(ReasonDetails.__annotations__)
+# In the order that ExecutionIdentity declares them, which is the order of the problems about their values.
+_EXECUTION_FIELDS = tuple(ExecutionIdentity.__annotations__)
 # An ASCII Python class name.
 _ERROR_TYPE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 # Operator-chosen labels, such as installation and path names.
@@ -246,7 +268,9 @@ def new_record(
     pass_id: str | None = None,
     seq: int | None = None,
     config: str | None = None,
+    execution: ExecutionIdentity | None = None,
     stage: Stage | None = None,
+    stage_ms: dict[str, int] | None = None,
     counts: dict[str, int | None] | None = None,
     skipped_events: dict[str, int | None] | None = None,
     duration_ms: int | None = None,
@@ -276,7 +300,9 @@ def new_record(
         "pass_id": pass_id,
         "seq": seq,
         "config": config,
+        "execution": execution,
         "stage": stage,
+        "stage_ms": stage_ms,
         "counts": counts,
         "skipped_events": skipped_events,
         "duration_ms": duration_ms,
@@ -309,6 +335,11 @@ def is_count(value: object) -> TypeGuard[int]:
 def is_label(value: object) -> TypeGuard[str]:
     """Return True if records accept ``value`` as a label: the label format, and no credential-like text."""
     return isinstance(value, str) and _LABEL.fullmatch(value) is not None and not contains_credential(value)
+
+
+def is_identifier(value: object) -> bool:
+    """Return True if records accept ``value`` as an identifier: the identifier format, and no credential-like text."""
+    return isinstance(value, str) and _IDENTIFIER.fullmatch(value) is not None and not contains_credential(value)
 
 
 def validate_record(record: object) -> list[str]:
@@ -349,6 +380,8 @@ def _format_problems(record: dict[str, object]) -> list[str]:
     for key, pattern in _FORMATS:
         if key in record:
             problems += _text_problems(key, record[key], pattern)
+    if "execution" in record:
+        problems += _execution_problems(record["execution"])
     for key in ("seq", "duration_ms"):
         if key in record and not is_count(record[key]):
             problems.append(f"{key} must be an integer from 0 to {_MAX_COUNT}")
@@ -366,13 +399,32 @@ def _text_problems(key: str, value: object, pattern: re.Pattern[str]) -> list[st
     return []
 
 
+def _execution_problems(execution: object) -> list[str]:
+    """Return the problems of ``execution``, the identity of the execution that a record describes."""
+    if not isinstance(execution, dict):
+        return ["execution must be an object"]
+    problems = [
+        f"execution has an undocumented name {_shown(key)}"
+        for key in execution
+        if _as_choice(key, _EXECUTION_FIELDS) is None
+    ]
+    if "context_id" not in execution:
+        problems.append("execution.context_id is required")
+    for key in _EXECUTION_FIELDS:
+        if key in execution:
+            problems += _text_problems(f"execution.{key}", execution[key], _IDENTIFIER)
+    return problems
+
+
 def _pass_end_problems(record: dict[str, object]) -> list[str]:
-    """Return the problems of the ``counts``, ``skipped_events`` and ``reason`` of ``record``."""
+    """Return the problems of the ``counts``, ``skipped_events``, ``stage_ms`` and ``reason`` of a record."""
     problems: list[str] = []
     if "counts" in record:
         problems += _measured_counts_problems("counts", record["counts"], _COUNTS)
     if "skipped_events" in record:
         problems += _measured_counts_problems("skipped_events", record["skipped_events"], _SKIPPED_EVENT_REASONS)
+    if "stage_ms" in record:
+        problems += _named_counts_problems("stage_ms", record["stage_ms"], _STAGES)
     if "reason" in record:
         problems += _reason_problems(record["reason"])
     return problems
