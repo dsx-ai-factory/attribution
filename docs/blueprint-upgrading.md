@@ -439,3 +439,17 @@ The Blueprint orchestrator records these collections as `partial` or `error` in
 `partial`. When it is `error`, `evidence_status` is the same as before. For the
 causes the reason names, refer to
 [Kubectl Pod Logs](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/CONFIGURATION.md#kubectl-pod-logs).
+
+## Execution context adapters declare discovery_incomplete
+
+`ExecutionContextAdapter` in `attribution_blueprint.connectors.execution_contexts`
+now declares `discovery_incomplete`, which the command reads from the
+configuration's adapter after the pass. Every adapter in Blueprint sets it; the
+static adapter's is always `False`.
+
+An adapter registered outside Blueprint must set it, to `True` when its last
+discovery did not complete cleanly and to `False` otherwise. Without it, the
+command raises `AttributeError` after the pass, once the outputs have the
+verdicts. When the command runs more than one configuration, the
+configurations after that one do not run. Before, the command treated an
+adapter without it as complete.
