@@ -14,11 +14,15 @@ import pytest
 from attribution_blueprint.operations import (
     STATUSES_BY_KIND,
     Component,
+    Count,
     InvalidRecordError,
     InvalidTimestampError,
     Kind,
     OperationalRecord,
+    ReasonCode,
     SignalSource,
+    Stage,
+    error_reason,
     new_record,
     records as records_module,
     utc_timestamp,
@@ -40,6 +44,18 @@ EVIDENCE = {
     "observed_at": "2026-11-10T08:00:00.000Z",
 }
 PASS_STARTED = EVIDENCE | {"kind": "pass_started", "status": "started", "pass_id": "p1", "seq": 0, "config": "hourly"}
+COUNTS = {"started": 1, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0}
+# Discovery did not complete, and then an error stopped the first execution in its attribute stage.
+PASS_FINISHED = PASS_STARTED | {
+    "kind": "pass_finished",
+    "status": "failed",
+    "seq": 1,
+    "stage": "attribute",
+    "duration_ms": 1500,
+    "counts": COUNTS,
+    "unavailable": ["discovered"],
+    "reason": {"code": "exception", "details": {"error_type": "OSError"}},
+}
 UNKNOWN_KIND_PROBLEM = (
     "kind must be one of ['context_finished', 'context_started', 'delivery', 'evidence', 'heartbeat', 'pass_finished', "
     "'pass_started', 'probe']"
@@ -61,6 +77,19 @@ EVIDENCE_PROBLEMS = {
 }
 PASS_ID_PROBLEM = "pass_id must match [!-~]{1,512}"
 SEQ_PROBLEM = "seq must be an integer from 0 to 9007199254740991"
+DURATION_PROBLEM = "duration_ms must be an integer from 0 to 9007199254740991"
+STARTED_PROBLEM = "counts.started must be an integer from 0 to 9007199254740991"
+UNAVAILABLE_PROBLEM = (
+    "unavailable must be a list of distinct names from "
+    "['discovered', 'started', 'attributed', 'succeeded', 'failed', 'conflicted']"
+)
+REASON_PROBLEM = "reason must be an object with code and, optionally, details"
+REASON_CODE_PROBLEM = (
+    "reason.code must be one of ['contexts_failed', 'discovery_incomplete', 'exception', 'missing_file', "
+    "'no_output_accepted', 'permission_denied', 'session_conflict', 'timeout']"
+)
+DETAILS_PROBLEM = "reason.details must be an object with error_type only"
+ERROR_TYPE_PROBLEM = "reason.details.error_type must match [A-Za-z_][A-Za-z0-9_]{0,127}"
 TOKEN = TOKENS["github-token"]
 PASSWORD_PAIR = "password=" + PASSWORD
 
@@ -83,7 +112,7 @@ def _documented_values(heading: str, field: str | None) -> list[str]:
 def test_the_reference_page_examples_are_records_of_the_documented_format():
     examples = re.findall(r"```json\n(.*?)```", REFERENCE.read_text(), flags=re.S)
 
-    assert [validate_record(json.loads(example)) for example in examples] == [[], []]
+    assert [validate_record(json.loads(example)) for example in examples] == [[], [], []]
 
 
 def test_reference_page_record_fields_match_the_record_type():
@@ -123,8 +152,11 @@ def test_reference_page_status_meanings_match_the_statuses_of_each_kind():
     ("enum", "heading", "field"),
     [
         pytest.param(Component, "## Record fields", "component", id="components"),
+        pytest.param(Count, "## Counts", None, id="counts"),
         pytest.param(Kind, "## Record kinds", None, id="kinds"),
+        pytest.param(ReasonCode, "## Reason codes", None, id="reason-codes"),
         pytest.param(SignalSource, "## Record fields", "source", id="signal-sources"),
+        pytest.param(Stage, "## Stages", None, id="stages"),
     ],
 )
 def test_reference_page_documents_exactly_the_values_of_each_enum_in_order(enum, heading, field):
@@ -178,10 +210,21 @@ def test_new_record_generates_the_envelope_and_adds_no_path():
 
 
 def test_new_record_keeps_the_optional_fields_it_is_given():
-    started = {"installation_id": "example-slurm", "component": Component.BLUEPRINT, "status": "started"}
-    given = {"path": "test", "observed_at": "2026-01-02T03:04:05.006Z", "pass_id": "p1", "seq": 0, "config": "hourly"}
+    failed = {"installation_id": "example-slurm", "component": Component.BLUEPRINT, "status": "failed"}
+    given = {
+        "path": "test",
+        "observed_at": "2026-01-02T03:04:05.006Z",
+        "pass_id": "p1",
+        "seq": 0,
+        "config": "hourly",
+        "stage": Stage.ATTRIBUTE,
+        "counts": COUNTS,
+        "unavailable": ["discovered"],
+        "duration_ms": 0,
+        "reason": {"code": ReasonCode.EXCEPTION},
+    }
 
-    assert new_record(Kind.PASS_STARTED, **started, **given).items() >= given.items()
+    assert new_record(Kind.PASS_FINISHED, **failed, **given).items() >= given.items()
 
 
 def test_new_record_raises_the_problems_of_the_fields_it_is_given():
@@ -218,6 +261,29 @@ def test_new_record_raises_type_error_for_a_generated_field_or_a_keyword_that_is
         pytest.param(EVIDENCE | {"observed_at": "0001-01-01T00:00:00.000Z"}, id="first-moment"),
         pytest.param(EVIDENCE | {"observed_at": "9999-12-31T23:59:59.999Z"}, id="last-moment"),
         pytest.param(PASS_STARTED | {"seq": 2**53 - 1}, id="largest-seq"),
+        pytest.param(PASS_FINISHED, id="pass-finished-with-every-field"),
+        pytest.param(PASS_FINISHED | {"duration_ms": 2**53 - 1}, id="largest-duration"),
+        pytest.param(
+            {k: v for k, v in PASS_FINISHED.items() if k != "reason"} | {"status": "interrupted"},
+            id="interrupted-pass-without-a-reason",
+        ),
+        pytest.param(
+            PASS_FINISHED
+            | {
+                "counts": {},
+                "unavailable": ["discovered", "started", "attributed", "succeeded", "failed", "conflicted"],
+            },
+            id="every-count-unavailable",
+        ),
+        pytest.param(PASS_STARTED | {"kind": "pass_finished", "status": "skipped"}, id="skipped-pass-without-counts"),
+        pytest.param(
+            PASS_FINISHED | {"stage": "discover", "reason": {"code": "discovery_incomplete"}},
+            id="reason-without-details",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"reason": {"code": "exception", "details": {"error_type": "E" * 128}}},
+            id="128-character-error-type",
+        ),
     ],
 )
 def test_a_record_at_the_edges_of_the_format_is_valid(record):
@@ -283,6 +349,128 @@ def test_a_record_at_the_edges_of_the_format_is_valid(record):
         pytest.param(PASS_STARTED | {"seq": True}, [SEQ_PROBLEM], id="bool-seq"),
         pytest.param(PASS_STARTED | {"seq": 0.0}, [SEQ_PROBLEM], id="float-seq"),
         pytest.param(PASS_STARTED | {"seq": None}, [SEQ_PROBLEM], id="null-seq"),
+        pytest.param(
+            {k: v for k, v in PASS_FINISHED.items() if k not in ("pass_id", "seq")},
+            [
+                "field 'pass_id' is required for pass_finished records",
+                "field 'seq' is required for pass_finished records",
+            ],
+            id="pass-finished-without-pass-id-and-seq",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"stage": "deliver"},
+            ["stage must be one of ['attribute', 'collect', 'discover', 'output']"],
+            id="undocumented-stage",
+        ),
+        pytest.param(
+            EVIDENCE | {"stage": "attribute"},
+            ["field 'stage' is not allowed for evidence records"],
+            id="stage-on-evidence",
+        ),
+        pytest.param(PASS_FINISHED | {"duration_ms": -1}, [DURATION_PROBLEM], id="negative-duration"),
+        pytest.param(PASS_FINISHED | {"duration_ms": True}, [DURATION_PROBLEM], id="bool-duration"),
+        pytest.param(PASS_FINISHED | {"counts": [1]}, ["counts must be an object"], id="counts-not-an-object"),
+        pytest.param(
+            PASS_FINISHED | {"counts": COUNTS | {"attempted": 1}},
+            ["counts has an undocumented name 'attempted'"],
+            id="attempted-is-not-a-count",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"counts": COUNTS | {TOKEN: 1}},
+            ["counts has an undocumented name <redacted name>"],
+            id="count-named-with-credential-like-text",
+        ),
+        pytest.param(PASS_FINISHED | {"counts": COUNTS | {"started": -1}}, [STARTED_PROBLEM], id="negative-count"),
+        pytest.param(PASS_FINISHED | {"counts": COUNTS | {"started": True}}, [STARTED_PROBLEM], id="bool-count"),
+        pytest.param(PASS_FINISHED | {"counts": COUNTS | {"started": None}}, [STARTED_PROBLEM], id="null-count"),
+        pytest.param(
+            PASS_FINISHED | {"unavailable": {"discovered": 1}}, [UNAVAILABLE_PROBLEM], id="unavailable-not-a-list"
+        ),
+        pytest.param(
+            PASS_FINISHED | {"unavailable": ["discovered", "discovered"]}, [UNAVAILABLE_PROBLEM], id="unavailable-twice"
+        ),
+        pytest.param(
+            PASS_FINISHED | {"unavailable": ["discovered", "skipped"]},
+            [UNAVAILABLE_PROBLEM],
+            id="undocumented-unavailable-name",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"unavailable": ["discovered", "started"]},
+            ["counts.started is given and also listed in unavailable"],
+            id="given-and-unavailable",
+        ),
+        pytest.param(
+            {k: v for k, v in PASS_FINISHED.items() if k != "unavailable"},
+            ["counts.discovered is neither given nor listed in unavailable"],
+            id="discovered-neither-given-nor-unavailable",
+        ),
+        pytest.param(
+            {k: v for k, v in PASS_FINISHED.items() if k != "counts"},
+            [
+                "counts.started is neither given nor listed in unavailable",
+                "counts.attributed is neither given nor listed in unavailable",
+                "counts.succeeded is neither given nor listed in unavailable",
+                "counts.failed is neither given nor listed in unavailable",
+                "counts.conflicted is neither given nor listed in unavailable",
+            ],
+            id="unavailable-without-counts",
+        ),
+        pytest.param(PASS_FINISHED | {"reason": "exception"}, [REASON_PROBLEM], id="reason-not-an-object"),
+        pytest.param(
+            PASS_FINISHED | {"reason": {"code": "exception", "message": "boom"}},
+            [REASON_PROBLEM],
+            id="reason-with-a-message",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"reason": {"details": {"error_type": "OSError"}}},
+            [REASON_CODE_PROBLEM],
+            id="reason-without-a-code",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"reason": {"code": "not_configured"}},
+            [REASON_CODE_PROBLEM],
+            id="not-configured-is-not-a-reason-code",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"reason": {"code": "exception", "details": "OSError"}},
+            [DETAILS_PROBLEM],
+            id="details-not-an-object",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"reason": {"code": "exception", "details": {}}},
+            [DETAILS_PROBLEM],
+            id="details-without-error-type",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"reason": {"code": "exception", "details": {"error_type": "OSError", "message": "boom"}}},
+            [DETAILS_PROBLEM],
+            id="details-with-a-message",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"reason": {"code": "exception", "details": {"error_type": "Key Error"}}},
+            [ERROR_TYPE_PROBLEM],
+            id="error-type-with-a-space",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"reason": {"code": "exception", "details": {"error_type": "1Error"}}},
+            [ERROR_TYPE_PROBLEM],
+            id="error-type-starting-with-a-digit",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"reason": {"code": "exception", "details": {"error_type": "Érror"}}},
+            [ERROR_TYPE_PROBLEM],
+            id="non-ascii-error-type",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"reason": {"code": "exception", "details": {"error_type": "E" * 129}}},
+            [ERROR_TYPE_PROBLEM],
+            id="129-character-error-type",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"reason": {"code": "exception", "details": {"error_type": TOKEN}}},
+            ["reason.details.error_type contains credential-like text"],
+            id="credential-like-error-type",
+        ),
     ],
 )
 def test_a_record_that_breaks_the_format_is_rejected_with_its_problems(record, problems):
@@ -333,9 +521,28 @@ class MixedKind(str, Enum):
     EVIDENCE = "evidence"
 
 
-def test_a_str_subclass_is_checked_by_the_value_that_json_writes():
-    assert validate_record({key: UnhashableStr(value) for key, value in EVIDENCE.items()}) == []
-    assert validate_record(EVIDENCE | {"kind": MixedKind.EVIDENCE}) == []
+@pytest.mark.parametrize(
+    "record",
+    [
+        pytest.param({key: UnhashableStr(value) for key, value in EVIDENCE.items()}, id="unhashable-envelope"),
+        pytest.param(EVIDENCE | {"kind": MixedKind.EVIDENCE}, id="mixed-enum-kind"),
+        pytest.param(PASS_FINISHED | {"unavailable": [UnhashableStr("discovered")]}, id="unhashable-unavailable-entry"),
+        pytest.param(PASS_FINISHED | {"reason": {"code": UnhashableStr("exception")}}, id="unhashable-reason-code"),
+    ],
+)
+def test_a_str_subclass_is_checked_by_the_value_that_json_writes(record):
+    assert validate_record(record) == []
+
+
+def test_error_reason_keeps_the_class_name_of_the_error_and_never_its_message():
+    assert error_reason(ReasonCode.EXCEPTION, ValueError("secret")) == {
+        "code": "exception",
+        "details": {"error_type": "ValueError"},
+    }
+
+
+def test_error_reason_leaves_out_a_class_name_that_records_do_not_accept():
+    assert error_reason(ReasonCode.EXCEPTION, type("Ärger", (Exception,), {})()) == {"code": "exception"}
 
 
 # Timestamps
