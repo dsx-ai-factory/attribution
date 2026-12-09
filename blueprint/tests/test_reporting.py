@@ -29,7 +29,7 @@ from attribution_blueprint.mca import build_config
 from attribution_blueprint.operational_metrics import RetainedGauge
 from attribution_blueprint.operations import OperationalRecord
 from attribution_blueprint.orchestrator import AttributionOrchestrator
-from attribution_blueprint.reporting import RecordLog, RecordLogs
+from attribution_blueprint.reporting import PassReporter, RecordLog, RecordLogs, ReportingSettings
 from attribution_blueprint.types import Source
 
 from .connectors.execution_contexts.kafka.test_connector import (
@@ -723,6 +723,13 @@ class _StubbedRun:
     def seen(self) -> tuple[list, list]:
         """Return every call to a connector, in order, and the run statistics and summaries of each pass."""
         return self.stubs.mock_calls, [(p.last_run_stats, p.last_run_summaries) for p in self.passes]
+
+
+def _reporter(log_file: Path, installation_id: str = "site-a") -> PassReporter:
+    """Return the reporter of a pass that writes to ``log_file``, with the ``pass_id`` that pass_started sets."""
+    reporter = PassReporter(ReportingSettings(installation_id=installation_id), RecordLog(str(log_file)), None, [])
+    reporter._pass_id = uuid.uuid4().hex
+    return reporter
 
 
 class _Clock:
