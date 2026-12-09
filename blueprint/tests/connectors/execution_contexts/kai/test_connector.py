@@ -887,6 +887,80 @@ def test_an_owner_version_removed_while_cached_api_discovery_lists_it_is_read_at
     assert adapter.discovery_incomplete is False
 
 
+@pytest.mark.parametrize(
+    ("kind", "cached", "expected_requests"),
+    [
+        pytest.param(
+            "PodGroup",
+            ["scheduling.run.ai/v2alpha2", "scheduling.run.ai/v2"],
+            [
+                "/version",
+                "/apis",
+                "/apis/scheduling.run.ai/v2",
+                "/apis/scheduling.run.ai/v2/namespaces/team-alpha/podgroups/pg-a",
+                "/api/v1",
+                "/apis/batch/v1",
+                "/api/v1/namespaces/team-alpha/pods",
+                "/apis/jobset.x-k8s.io/v1alpha2",
+                "/apis/jobset.x-k8s.io/v1alpha2/namespaces/team-alpha/jobsets/pg-a-job",
+                "/apis/batch/v1/namespaces/team-alpha/jobs",
+            ],
+            id="podgroup",
+        ),
+        pytest.param(
+            "JobSet",
+            ["jobset.x-k8s.io/v1alpha1", "jobset.x-k8s.io/v1alpha2"],
+            [
+                "/apis/scheduling.run.ai/v2",
+                "/apis/scheduling.run.ai/v2/namespaces/team-alpha/podgroups/pg-a",
+                "/api/v1",
+                "/apis/batch/v1",
+                "/api/v1/namespaces/team-alpha/pods",
+                "/version",
+                "/apis",
+                "/apis/jobset.x-k8s.io/v1alpha2",
+                "/apis/jobset.x-k8s.io/v1alpha2/namespaces/team-alpha/jobsets/pg-a-job",
+                "/apis/batch/v1",
+                "/apis/batch/v1/namespaces/team-alpha/jobs",
+            ],
+            id="jobset-owner",
+        ),
+    ],
+)
+def test_a_kind_cached_at_a_removed_version_next_to_the_served_one_is_read_at_the_served_version(
+    monkeypatch, tmp_path, kind, cached, expected_requests
+):
+    """The group lookup matches both cached versions, so the client reloads its API discovery and resolves it again."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    served = {"PodGroup": ["scheduling.run.ai/v2"], "JobSet": ["jobset.x-k8s.io/v1alpha2"], "Job": ["batch/v1"]}
+    # An earlier run caches `kind` at both versions in the client library's discovery cache file.
+    resources = DynamicClient(_stand_in_api_client({**served, kind: cached}, {})).resources
+    resources.get(kind=kind, api_version=cached[0])
+    resources.get(kind=kind, api_version=cached[1])
+    objects = {
+        "/apis/scheduling.run.ai/v2/namespaces/team-alpha/podgroups/pg-a": {
+            **_podgroup(owner_kind="JobSet"),
+            "apiVersion": "scheduling.run.ai/v2",
+        },
+        "/api/v1/namespaces/team-alpha/pods": {"kind": "PodList", "items": []},
+        "/apis/jobset.x-k8s.io/v1alpha2/namespaces/team-alpha/jobsets/pg-a-job": {
+            "kind": "JobSet",
+            "apiVersion": "jobset.x-k8s.io/v1alpha2",
+            **_jobset("pg-a-job", "uid-job-uid-pg-a"),
+        },
+        "/apis/batch/v1/namespaces/team-alpha/jobs": {"kind": "JobList", "items": []},
+    }
+    requests: list[str] = []
+    adapter = KaiExecutionContextAdapter()
+    adapter._kubernetes._api = DynamicClient(_stand_in_api_client(served, objects, requests))
+
+    [ctx] = adapter.discover_by_ids(["team-alpha/pg-a"])
+
+    assert (ctx["job_id"], ctx["owner_kind"]) == ("team-alpha/pg-a", "JobSet")
+    assert adapter.discovery_incomplete is False
+    assert requests == expected_requests
+
+
 def test_a_podgroup_lookup_whose_api_discovery_reload_fails_is_skipped_and_marks_discovery_incomplete(
     mocker, monkeypatch, tmp_path
 ):
@@ -898,10 +972,13 @@ def test_a_podgroup_lookup_whose_api_discovery_reload_fails_is_skipped_and_marks
     served["PodGroup"] = ["scheduling.run.ai/v2"]
     adapter = KaiExecutionContextAdapter()
     adapter._kubernetes._api = DynamicClient(_stand_in_api_client(served, {}))
-    mocker.patch.object(adapter._kubernetes._api.resources, "invalidate_cache", side_effect=RuntimeError("timed out"))
+    reload = mocker.patch.object(
+        adapter._kubernetes._api.resources, "invalidate_cache", side_effect=RuntimeError("timed out")
+    )
 
     assert adapter.discover_by_ids(["team-alpha/pg-a"]) == []
     assert adapter.discovery_incomplete is True
+    reload.assert_called_once_with()
 
 
 def test_malformed_top_owner_annotation_leaves_the_podgroup_unowned(mocker):

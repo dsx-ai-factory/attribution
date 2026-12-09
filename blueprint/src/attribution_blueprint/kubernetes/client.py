@@ -135,7 +135,7 @@ class KubernetesClient:
         """Resolve `kind` and read it with `query`.
 
         Until API discovery has been reloaded once, a failure that a stale
-        discovery cache explains reloads it and retries the read once.
+        discovery cache can explain reloads it and retries the read once.
         """
         try:
             return self._request(self._resource(kind, group=group, api_version=api_version, prefix=prefix), query)

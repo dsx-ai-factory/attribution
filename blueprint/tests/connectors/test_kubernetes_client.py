@@ -199,20 +199,35 @@ def test_a_failure_a_stale_discovery_cache_cannot_explain_does_not_reload_it(fai
     assert _ops(calls) == ops
 
 
-def test_after_one_reload_a_later_404_that_does_not_name_the_object_is_not_retried():
-    """A reload refreshes every API version this client cached, so retrying a later such 404 would only repeat it."""
+@pytest.mark.parametrize(
+    ("failure", "ops"),
+    [
+        pytest.param(
+            {"error": _FakeApiException(404, "Not Found", "404 page not found")},
+            ["discover", "get", "reload", "discover", "get", "discover", "get"],
+            id="unserved-path",
+        ),
+        pytest.param(
+            {"discovery_error": ResourceNotUniqueError("Multiple matches found for {'kind': 'Pod'}")},
+            ["discover", "reload", "discover", "discover"],
+            id="several-cached-versions",
+        ),
+    ],
+)
+def test_after_one_reload_a_later_failure_a_stale_discovery_cache_can_explain_is_not_retried(failure, ops):
+    """A reload refreshes every API version this client cached, so retrying a later such failure would repeat it."""
     client = _client()
-    calls = _stub_call(client, error=_FakeApiException(404, "Not Found", "404 page not found"))
+    calls = _stub_call(client, **failure)
 
     with pytest.raises(KubernetesClientError):
         client.get_one("Pod", "p", namespace="ns")
     with pytest.raises(KubernetesClientError):
         client.get_one("Pod", "p", namespace="ns")
-    assert _ops(calls) == ["discover", "get", "reload", "discover", "get", "discover", "get"]
+    assert _ops(calls) == ops
 
 
 def test_a_kind_still_matched_at_several_versions_after_one_reload_fails_resource_discovery():
-    """The server serves the kind at several versions, so the client reloads once and later reads do not reload."""
+    """The server serves the kind at several versions, so resolving it again after the reload fails the same way."""
     client = _client()
     calls = _stub_call(
         client, discovery_error=ResourceNotUniqueError("Multiple matches found for {'kind': 'PodGroup'}")
@@ -220,14 +235,12 @@ def test_a_kind_still_matched_at_several_versions_after_one_reload_fails_resourc
 
     with pytest.raises(KubernetesClientError) as excinfo:
         client.get_one("PodGroup", "pg", namespace="ns", group="scheduling.run.ai")
-    with pytest.raises(KubernetesClientError):
-        client.get_one("PodGroup", "pg", namespace="ns", group="scheduling.run.ai")
     assert str(excinfo.value) == (
         "Kubernetes resource discovery failed for 'PodGroup': "
         "ResourceNotUniqueError: Multiple matches found for {'kind': 'PodGroup'}"
     )
     assert excinfo.value.status is None
-    assert _ops(calls) == ["discover", "reload", "discover", "discover"]
+    assert _ops(calls) == ["discover", "reload", "discover"]
 
 
 @pytest.fixture

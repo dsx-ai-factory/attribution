@@ -161,8 +161,8 @@ reloaded API discovery lists the KAI kind at no version or at more than one,
 or does not list `eca.kueue.workload_api_version`. A PodGroup or Workload with
 retained history is then taken from it and discovery is marked incomplete, as
 before. A KAI owner lookup, and a PodGroup or Workload lookup by ID without
-retained history, now fail the run; before, with the stale cache, they were
-skipped and discovery was marked incomplete. Set
+retained history, now fail the run; before, such a lookup that got a 404 from
+the stale cache was skipped and discovery was marked incomplete. Set
 `eca.kueue.workload_api_version` to a version the server serves.
 
 When `sacct` exits with a non-zero code, the Slurm adapter now sets
