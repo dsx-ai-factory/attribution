@@ -44,10 +44,10 @@ web = [
 ]
 kubernetes-daemon = []
 kafka = [
-    "confluent-kafka>=2.6",
+    "confluent-kafka>=2.11",  # 2.11 adds https.ca.location for the OIDC token endpoint
 ]
 kafka-aws = [
-    "confluent-kafka>=2.6",
+    "confluent-kafka>=2.11",  # 2.11 adds https.ca.location for the OIDC token endpoint
     "aws-msk-iam-sasl-signer-python>=1.0.1",
 ]
 
