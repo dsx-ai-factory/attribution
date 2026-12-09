@@ -122,7 +122,7 @@ class _UnreadableReason(StrEnum):
 class _UnreadableRowError(BlueprintComponentError):
     """A sacct row the adapter cannot read. It carries the reason and never the row."""
 
-    def __init__(self, reason: _UnreadableReason):
+    def __init__(self, reason: _UnreadableReason) -> None:
         super().__init__(reason)
         self.reason = reason
 
@@ -397,12 +397,10 @@ def _split_rows(stdout: str) -> list[str]:
     row before it, after a newline, when that row has more than _FIELDS_BEFORE_STD_OUT but fewer
     than _FIELD_COUNT fields and the line does not take it past _FIELD_COUNT, or when that row is
     full and the line has no `|`, which makes the line the rest of JobName, the last field. Any
-    other line starts a row, so a row that no line completes keeps fewer than _FIELD_COUNT fields
-    and cannot be read. Any other line-break character, such as a carriage return, stays in its
-    field.
+    other line that is blank, empty or white space only, is skipped. Any other line starts a row,
+    so a row that no line completes keeps fewer than _FIELD_COUNT fields and cannot be read. Any
+    other line-break character, such as a carriage return, stays in its field.
     """
-    if not stdout:
-        return []
     rows: list[str] = []
     for line in stdout.removesuffix("\n").split("\n"):
         field_count = rows[-1].count("|") + 1 if rows else 0
@@ -413,7 +411,7 @@ def _split_rows(stdout: str) -> list[str]:
         continues_job_name = field_count >= _FIELD_COUNT and "|" not in line
         if continues_row or continues_job_name:
             rows[-1] += "\n" + line
-        else:
+        elif line.strip():
             rows.append(line)
     return rows
 

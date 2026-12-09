@@ -111,6 +111,7 @@ def test_unreadable_sacct_rows_mark_discovery_incomplete_and_keep_the_readable_r
         pytest.param("/o\nut", "/e", "train", id="newline-in-std-out-path"),
         pytest.param("/o", "/e", "train\n", id="newline-ending-the-last-field-job-name"),
         pytest.param("/o\nut", "/e\nrr", "train", id="two-newlines-in-std-out-and-std-err"),
+        pytest.param("/o\n \nut", "/e", "train", id="a-blank-line-in-std-out-path"),
         pytest.param("/o\rut", "/e\r\nrr", "tr\rain\r\nv2", id="carriage-returns-in-std-out-std-err-and-job-name"),
     ],
 )
@@ -166,6 +167,33 @@ def test_each_job_name_line_that_cannot_be_read_is_skipped_as_a_row_and_the_spli
     ]
     assert adapter.discovery_incomplete is True
     assert log_messages == [warning]
+
+
+@pytest.mark.parametrize(
+    ("lines_before", "incomplete", "warnings"),
+    [
+        pytest.param("\n \t\r\n", False, [], id="blank-lines-before-the-first-row"),
+        pytest.param(
+            f"9401{'|' * 9}\n\n \n",
+            True,
+            ["sacct: skipped 1 row(s) that could not be read: 1 with fewer than 14 fields"],
+            id="blank-lines-after-a-row-of-10-fields",
+        ),
+    ],
+)
+def test_a_blank_line_that_joins_no_row_is_skipped(mocker, log_messages, lines_before, incomplete, warnings):
+    # The blank lines are skipped. No line is added to a row of 10 fields, so only that row cannot be read.
+    _mock_sacct(
+        mocker,
+        lines_before + "9400|9400|sluid-9400|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|/o|/e|alice|train\n",
+    )
+    adapter = SlurmExecutionContextAdapter()
+
+    contexts = adapter.discover_by_ids(["9400"])
+
+    assert [(c["job_id"], c["name"]) for c in contexts] == [("9400", "train")]
+    assert adapter.discovery_incomplete is incomplete
+    assert log_messages == warnings
 
 
 def test_sluid_present(mocker):

@@ -2096,6 +2096,7 @@ def test_incomplete_discovery_returns_failure_even_after_output_succeeds(
     ("sacct_script", "exit_code", "logged", "reports_incomplete"),
     [
         ("exit 0\n", 0, "Attribution complete: 0 execution contexts discovered.", False),
+        ("echo\n", 0, "Attribution complete: 0 execution contexts discovered.", False),
         (
             "echo 'sacct: error: Problem talking to the database' >&2\nexit 1\n",
             1,
@@ -2126,6 +2127,7 @@ def test_incomplete_discovery_returns_failure_even_after_output_succeeds(
     ],
     ids=[
         "no-matching-jobs-exits-0",
+        "an-empty-line-exits-0",
         "failed-query-exits-1",
         "unreadable-row-exits-1",
         "readable-row-beside-an-unreadable-row-is-attributed-then-exits-1",
