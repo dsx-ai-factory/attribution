@@ -17,9 +17,11 @@ This page defines the record format. Its values and code are in
 - `new_record` builds a record and validates it, and raises
   `InvalidRecordError` with the record's problems when it breaks the format.
   It generates `schema_version` and `record_id`, and takes every other field
-  as a keyword argument. It uses the current time for `observed_at` and
-  `report` for `source` unless it is given them, and leaves out an optional
-  field that is `None`. `path` has no default.
+  as a keyword argument. It raises `TypeError` when it is given
+  `schema_version`, `record_id` or a keyword argument that is not a field. It
+  uses the current time for `observed_at` and `report` for `source` unless it
+  is given them, and leaves out an optional field that is `None`. `path` has
+  no default.
 - `validate_record` returns the problems of a record, and an empty list for a
   valid one. A value that is not an object, or a record of an undocumented
   kind, gets that one problem only. Problems never quote a value, and quote a

@@ -176,7 +176,8 @@ def new_record(
     ``schema_version`` and ``record_id`` are generated, and ``observed_at`` is
     the current time unless it is given. ``path`` has no default, so an
     unlabeled run is never reported as production. An optional field that is
-    None is left out.
+    None is left out. Giving ``schema_version``, ``record_id`` or a keyword
+    that is not a field raises TypeError.
     """
     record: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
