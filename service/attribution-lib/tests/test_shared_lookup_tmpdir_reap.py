@@ -105,7 +105,12 @@ if mode == "fork-child-exit":
     # atexit registration, and must not remove what it did not create.
     pid = os.fork()
     if pid == 0:
-        sys.exit(0)  # Runs the inherited atexit handler.
+        # Run the inherited atexit handlers, then skip native teardown: DuckDB
+        # starts worker threads at import, and its teardown in a forked child
+        # waits on threads that fork did not copy, so sys.exit(0) hangs.
+        import atexit
+        atexit._run_exitfuncs()
+        os._exit(0)
     os.waitpid(pid, 0)
     print("survived" if os.path.isdir(owned) else "deleted", flush=True)
     os._exit(0)  # Leave the directory behind for the test to inspect.
