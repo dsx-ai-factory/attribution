@@ -909,8 +909,8 @@ class KueueExecutionContextAdapter:
             and callable(getattr(placement_reader, "find_histories", None))
             else None
         )
-        # Set when a discovery had to rely on retained history because the live API could not be read, so the
-        # pass reports incomplete discovery instead of looking complete.
+        # Set when the live API could not be read and a discovery had to rely on retained history or skip a
+        # Workload, so the pass reports incomplete discovery instead of looking complete.
         self.discovery_incomplete = False
         self.event_max_age_seconds = event_max_age_seconds
         self.prometheus_placement_resolver = prometheus_placement_resolver
@@ -931,9 +931,9 @@ class KueueExecutionContextAdapter:
         """Look up workloads by `<namespace>/<name>` (or bare `<name>` when the
         adapter is namespace-scoped).
 
-        Returns the same list shape `discover_by_time_range` does. Missing
-        workloads are silently skipped — the Kubernetes API returns 404 for
-        unknown names.
+        Returns the same list shape `discover_by_time_range` does. Without retained
+        history, a Workload that the API reports as NotFound is skipped; a 404 that
+        does not name it also skips it and sets `discovery_incomplete`.
         """
         self.discovery_incomplete = False
         workloads: list[dict] = []
@@ -978,6 +978,11 @@ class KueueExecutionContextAdapter:
                         self.discovery_incomplete = True
                     continue
                 if error.status == 404:
+                    if not error.object_missing:
+                        # A path the server does not serve, such as an API version removed while a cached API
+                        # discovery still lists it: the Workload may exist, so discovery is not complete.
+                        logger.warning(f"live Workload lookup failed for {ns}/{name}: {error}; skipping it")
+                        self.discovery_incomplete = True
                     continue
                 raise
             if obj is not None:

@@ -12,8 +12,15 @@ from uuid import UUID
 
 import pytest
 
-from attribution_blueprint.connectors.outputs.kafka import KafkaOutput, KafkaOutputError, _build
+from attribution_blueprint.connectors.outputs.kafka import (
+    KafkaDeliveryUncertainError,
+    KafkaOutput,
+    KafkaOutputError,
+    _build,
+)
 from attribution_blueprint.exceptions import MCAError
+
+from ....test_telemetry import points
 
 FIXTURE = Path(__file__).parents[3] / "fixtures" / "kafka_attribution_result.json"
 
@@ -214,13 +221,31 @@ def test_new_emit_gets_new_id_and_preserves_string_attempt(context, attribution)
 
 
 @pytest.mark.parametrize(
-    "error,deliver,match",
-    [("authorization failed", True, "authorization failed"), (None, False, "delivery unconfirmed")],
+    "code,deliver,error_type,match",
+    [
+        ("TOPIC_AUTHORIZATION_FAILED", True, "KafkaOutputError", "delivery failed: .*TOPIC_AUTHORIZATION_FAILED"),
+        ("_MSG_TIMED_OUT", True, "KafkaDeliveryUncertainError", "uncertain: .*_MSG_TIMED_OUT"),
+        (None, False, "KafkaDeliveryUncertainError", "delivery unconfirmed"),
+    ],
+    ids=["broker-error", "message-timed-out", "no-report"],
 )
-def test_delivery_must_be_confirmed(error, deliver, match, context, attribution):
+def test_the_delivery_report_decides_whether_a_write_failed_or_is_uncertain(
+    code, deliver, error_type, match, reader, context, attribution
+):
+    error = None
+    if code is not None:
+        native = pytest.importorskip("confluent_kafka")
+        error = native.KafkaError(getattr(native.KafkaError, code))
     output = KafkaOutput(producer=FakeProducer(error, deliver), topic="results")
+    labels = {"connector": "kafka", "operation": "produce", "error.type": error_type}
+
+    def errors():
+        return sum(point.value for point in points(reader, "kafka", "errors") if point.attributes == labels)
+
+    before = errors()
     with pytest.raises(KafkaOutputError, match=match):
         output.write(context, attribution)
+    assert errors() == before + 1
 
 
 def test_late_report_cannot_acknowledge_next_record(context, attribution):
@@ -286,14 +311,14 @@ def test_default_size_guardrail_can_be_overridden(via_registry, mocker, context)
     assert json.loads(producer.messages[0][1]["value"])["data"]["result"] == attribution
 
 
-@pytest.mark.parametrize("pending", [False, True])
+@pytest.mark.parametrize("pending", [False, True], ids=["delivered", "pending"])
 def test_close_is_idempotent_and_prevents_reuse(pending, context, attribution):
     producer = FakeProducer(deliver=not pending)
     output = KafkaOutput(producer=producer, topic="results")
     if pending:
         with pytest.raises(KafkaOutputError):
             output.write(context, attribution)
-        with pytest.raises(KafkaOutputError, match="pending"):
+        with pytest.raises(KafkaDeliveryUncertainError, match="pending"):
             output.close()
     else:
         output.close()

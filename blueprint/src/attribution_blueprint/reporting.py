@@ -1,27 +1,43 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Write operational records to a reporting log, one JSON line each, for a log collector to read."""
+"""The [reporting] settings, and writing operational records to a reporting log.
+
+Each record is one JSON line, for a log collector to read.
+"""
 
 import errno
 import json
 import os
 import sys
 import time
+import uuid
+from collections.abc import Mapping
 from contextlib import suppress
+from dataclasses import dataclass
 from io import FileIO
 
 from loguru import logger
 from opentelemetry import metrics
 from opentelemetry.metrics import CallbackOptions, Observation
 
-from attribution_blueprint.operations import InvalidRecordError, OperationalRecord, validate_record
+from attribution_blueprint.exceptions import MCAError
+from attribution_blueprint.operations import (
+    LABEL_RULE,
+    Component,
+    InvalidRecordError,
+    Kind,
+    OperationalRecord,
+    is_label,
+    new_record,
+    validate_record,
+)
 
 _meter = metrics.get_meter("attribution_blueprint")
 _dropped = _meter.create_counter(
     "attribution.reporting.dropped",
     unit="{record}",
-    description="Operational records that were invalid or could not be written.",
+    description="Operational records that were invalid or could not be built or written.",
 )
 
 
@@ -48,6 +64,36 @@ _meter.create_observable_gauge(
     unit="s",
     description="Unix time an operational record was last dropped.",
 )
+_NO_CONFIG = "none"  # names a pass without a config label in the drop warnings of its log
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReportingSettings:
+    """The ``[reporting]`` settings, which turn reporting on. Raises MCAError, never quoting the value, if invalid."""
+
+    installation_id: str
+    path: str | None = None
+    log_file: str | None = None
+
+    def __post_init__(self) -> None:
+        """Reject an invalid value without quoting it, since it can be a credential set by mistake."""
+        if not is_label(self.installation_id):
+            raise MCAError(f"reporting.installation_id must be {LABEL_RULE}")
+        if self.path is not None and not is_label(self.path):
+            raise MCAError(f"reporting.path must be {LABEL_RULE}")
+        if self.log_file is not None and (not isinstance(self.log_file, str) or self.log_file == ""):
+            raise MCAError("reporting.log_file must be a non-empty file path; leave it out to report to stderr")
+
+    @classmethod
+    def from_section(cls, section: Mapping[str, object] | None) -> "ReportingSettings | None":
+        """Parse a ``[reporting]`` section; None, which turns reporting off, for an absent or empty one."""
+        if not section:
+            return None
+        if "installation_id" not in section:
+            raise MCAError("reporting.installation_id is required when any reporting setting is set")
+        return cls(
+            installation_id=section["installation_id"], path=section.get("path"), log_file=section.get("log_file")
+        )
 
 
 class RecordLog:
@@ -55,13 +101,16 @@ class RecordLog:
 
     Each record is one compact JSON line. A line goes to the file unbuffered,
     and stderr is line-buffered, so it is in the log once ``write`` returns. A
-    record that ``validate_record`` rejects, or that cannot be written, is
-    dropped and counted in ``dropped``; the first drop is logged as a warning,
-    and ``close`` logs how many there were, if any. Each drop also adds to the
-    process-wide ``attribution.reporting.dropped`` counter and sets the
-    last-drop gauge. On stderr, a line whose write fails can stay in stderr's
-    buffer and go out with later output, so a record counted as dropped there
-    can still reach the log.
+    record that ``validate_record`` rejects, that cannot be written, or whose
+    error a caller passes to ``drop``, is dropped and counted in ``dropped``;
+    the first drop is logged as a warning, and ``close`` logs how many there
+    were, if any. Each warning ends with the configs that ``add_config`` has
+    added, such as ``(config: hourly, nightly)``, or ``(config: none)`` before
+    the first. Each drop also adds to the process-wide
+    ``attribution.reporting.dropped`` counter and sets the last-drop gauge. On
+    stderr, a line whose write fails can stay in stderr's buffer and go out
+    with later output, so a record counted as dropped there can still reach
+    the log.
 
     The next record opens the path again after log rotation renames or
     removes the file, and after a failed write. When it opens a file that ends
@@ -79,17 +128,26 @@ class RecordLog:
         self._log_file = log_file
         self._file: FileIO | None = None
         self._opened: os.stat_result | None = None
+        self._configs: dict[str, None] = {}  # an ordered set of the names that add_config added
         self.dropped = 0
+
+    def add_config(self, config_name: str | None) -> None:
+        """Name a pass that reports to this log in its warnings: by ``config_name`` if it is a label, else ``none``.
+
+        Each name is listed once, in the order first added. A name that is not a label is never quoted, since it can
+        hold credential-like text.
+        """
+        self._configs[config_name if is_label(config_name) else _NO_CONFIG] = None
 
     def write(self, record: OperationalRecord) -> None:
         """Append ``record`` as one line, or drop and count it if it is invalid or cannot be written."""
         if validate_record(record):
-            self._drop(InvalidRecordError())
+            self.drop(InvalidRecordError())
             return
         try:
             line = json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n"
         except (TypeError, ValueError) as error:
-            self._drop(error)
+            self.drop(error)
             return
         try:
             if self._log_file is None:
@@ -97,7 +155,7 @@ class RecordLog:
             else:
                 self._append(self._log_file, line.encode())
         except (OSError, ValueError) as error:  # ValueError: such as for a path with a null byte
-            self._drop(error)
+            self.drop(error)
 
     def close(self) -> None:
         """Close the file, and log how many records were dropped, if any.
@@ -109,16 +167,16 @@ class RecordLog:
         try:
             self._close_file()
         except OSError as error:
-            self._drop(error)
+            self.drop(error)
         if self.dropped:
-            logger.warning("operational reporting dropped records: {}", self.dropped)
+            logger.warning("operational reporting dropped records: {} (config: {})", self.dropped, self._config_names())
 
     def _append(self, path: str, line: bytes) -> None:
         if self._file is not None and self._moved(path):
             try:
                 self._close_file()
             except OSError as error:  # counted as in close(); the record still goes to the file now at the path
-                self._drop(error)
+                self.drop(error)
         if self._file is None:
             file = FileIO(path, "a", opener=_open_nonblocking)
             self._opened = os.fstat(file.fileno())
@@ -148,12 +206,20 @@ class RecordLog:
         if file is not None:
             file.close()
 
-    def _drop(self, error: Exception) -> None:
+    def drop(self, error: Exception) -> None:
+        """Count a record that was invalid or could not be built or written as dropped, and warn on the first one."""
         self.dropped += 1
         _dropped.add(1)
         _last_drop.at = time.time()
         if self.dropped == 1:
-            logger.warning("operational reporting failed, records are dropped: {}", _describe(error))
+            logger.warning(
+                "operational reporting failed, records are dropped: {} (config: {})",
+                _describe(error),
+                self._config_names(),
+            )
+
+    def _config_names(self) -> str:
+        return ", ".join(self._configs) or _NO_CONFIG
 
 
 def _ends_mid_line(path: str, opened: os.stat_result) -> bool:
@@ -202,3 +268,31 @@ class RecordLogs:
         """Close every log."""
         for log in self._logs.values():
             log.close()
+
+
+def start_pass(settings: ReportingSettings | None, logs: RecordLogs, config_name: str | None) -> None:
+    """Report that a pass started, if reporting is on, as its first record: ``seq`` 0 and a new ``pass_id``.
+
+    ``config_name`` is None without a configuration file. A name that is not a label is left out with a warning.
+    """
+    if settings is None:
+        return
+    fields: dict[str, object] = {
+        "installation_id": settings.installation_id,
+        "component": Component.BLUEPRINT,
+        "path": settings.path,
+        "seq": 0,
+    }
+    if is_label(config_name):
+        fields["config"] = config_name
+    elif config_name is not None:
+        logger.warning(
+            f"the configuration file name without .toml is not {LABEL_RULE}, "
+            "so the operational records of its pass carry no config"
+        )
+    log = logs.get(settings.log_file)
+    log.add_config(config_name)
+    try:
+        log.write(new_record(Kind.PASS_STARTED, status="started", pass_id=uuid.uuid4().hex, **fields))
+    except Exception as error:  # the boundary between reporting and the pass: reporting never stops attribution
+        log.drop(error)  # logs the error class only, since a traceback can show a rejected value
