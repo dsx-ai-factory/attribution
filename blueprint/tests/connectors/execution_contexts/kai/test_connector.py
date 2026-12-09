@@ -5,11 +5,8 @@ import json
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
-from kubernetes import client as kubernetes_client
-from kubernetes.client.exceptions import ApiException
 from kubernetes.dynamic import DynamicClient
 
 from attribution_blueprint import cli, mca_registry
@@ -22,6 +19,8 @@ from attribution_blueprint.connectors.execution_contexts.kai.connector import _r
 from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.kubernetes.client import KubernetesClientError
 from attribution_blueprint.kubernetes.daemon.models import PlacementRecord
+
+from ...test_kubernetes_client import _stand_in_api_client
 
 FIXTURES = Path(__file__).parent.parent.parent.parent / "fixtures"
 PODGROUPS = json.loads((FIXTURES / "kai_podgroups.json").read_text())
@@ -860,47 +859,13 @@ def test_unserved_owner_version_falls_back_to_group_lookup(mocker):
     ]
 
 
-def _api_client(served: dict[str, str], objects: dict[str, dict]) -> kubernetes_client.ApiClient:
-    """An API client answered by a stand-in server.
-
-    `served` maps the PodGroup and RayJob API groups to the one version each serves, and `objects` maps paths to
-    bodies; any other path gets a 404 that does not name the object.
-    """
-    resources = {"scheduling.run.ai": ("podgroups", "PodGroup"), "ray.io": ("rayjobs", "RayJob")}
-
-    def call_api(path, *args, **kwargs):
-        bodies = {
-            "/version": {"major": "1", "minor": "30"},
-            "/apis": {"kind": "APIGroupList", "groups": []},
-            "/api/v1": {"kind": "APIResourceList", "resources": [{"name": "pods", "kind": "Pod", "namespaced": True}]},
-            **objects,
-        }
-        for group, version in served.items():
-            group_version = {"groupVersion": f"{group}/{version}", "version": version}
-            bodies["/apis"]["groups"].append(
-                {"name": group, "versions": [group_version], "preferredVersion": group_version}
-            )
-            name, kind = resources[group]
-            resource = {"name": name, "kind": kind, "namespaced": True}
-            bodies[f"/apis/{group}/{version}"] = {"kind": "APIResourceList", "resources": [resource]}
-        if path not in bodies:
-            error = ApiException(status=404, reason="Not Found")
-            error.body = "404 page not found"
-            raise error
-        return SimpleNamespace(data=json.dumps(bodies[path]).encode())
-
-    api_client = kubernetes_client.ApiClient(kubernetes_client.Configuration())
-    api_client.call_api = call_api
-    return api_client
-
-
 def test_an_owner_version_removed_while_cached_api_discovery_lists_it_is_read_at_the_served_version(
     monkeypatch, tmp_path
 ):
     """The client reloads its stale API discovery on the 404, and the owner is then read through its API group."""
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     pg = _podgroup(owner_kind="RayJob", owner_version="v1alpha1")
-    served = {"scheduling.run.ai": "v2alpha2", "ray.io": "v1alpha1"}
+    served = {"PodGroup": ["scheduling.run.ai/v2alpha2"], "RayJob": ["ray.io/v1alpha1"]}
     objects = {
         "/apis/scheduling.run.ai/v2alpha2/namespaces/team-alpha/podgroups/pg-a": pg,
         "/api/v1/namespaces/team-alpha/pods": {"kind": "PodList", "items": []},
@@ -911,10 +876,10 @@ def test_an_owner_version_removed_while_cached_api_discovery_lists_it_is_read_at
         },
     }
     # An earlier run caches RayJob at v1alpha1 in the client library's discovery cache file.
-    DynamicClient(_api_client(served, objects)).resources.get(kind="RayJob", api_version="ray.io/v1alpha1")
-    served["ray.io"] = "v1"
+    DynamicClient(_stand_in_api_client(served, objects)).resources.get(kind="RayJob", api_version="ray.io/v1alpha1")
+    served["RayJob"] = ["ray.io/v1"]
     adapter = KaiExecutionContextAdapter()
-    adapter._kubernetes._api = DynamicClient(_api_client(served, objects))
+    adapter._kubernetes._api = DynamicClient(_stand_in_api_client(served, objects))
 
     [ctx] = adapter.discover_by_ids(["team-alpha/pg-a"])
 
@@ -927,12 +892,12 @@ def test_a_podgroup_lookup_whose_api_discovery_reload_fails_is_skipped_and_marks
 ):
     """The client raises the 404 when the reload fails, so the adapter handles it as without a reload."""
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    served = {"scheduling.run.ai": "v2alpha2", "ray.io": "v1"}
+    served = {"PodGroup": ["scheduling.run.ai/v2alpha2"]}
     # An earlier run caches PodGroup at v2alpha2 in the client library's discovery cache file.
-    DynamicClient(_api_client(served, {})).resources.get(kind="PodGroup", group="scheduling.run.ai")
-    served["scheduling.run.ai"] = "v2"
+    DynamicClient(_stand_in_api_client(served, {})).resources.get(kind="PodGroup", group="scheduling.run.ai")
+    served["PodGroup"] = ["scheduling.run.ai/v2"]
     adapter = KaiExecutionContextAdapter()
-    adapter._kubernetes._api = DynamicClient(_api_client(served, {}))
+    adapter._kubernetes._api = DynamicClient(_stand_in_api_client(served, {}))
     mocker.patch.object(adapter._kubernetes._api.resources, "invalidate_cache", side_effect=RuntimeError("timed out"))
 
     assert adapter.discover_by_ids(["team-alpha/pg-a"]) == []

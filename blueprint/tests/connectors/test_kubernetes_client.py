@@ -9,7 +9,7 @@ import pytest
 from kubernetes import client as kubernetes_client
 from kubernetes.client.exceptions import ApiException
 from kubernetes.dynamic import DynamicClient
-from kubernetes.dynamic.exceptions import ResourceNotFoundError
+from kubernetes.dynamic.exceptions import ResourceNotFoundError, ResourceNotUniqueError
 from loguru import logger
 
 from attribution_blueprint.kubernetes.client import (
@@ -190,7 +190,7 @@ def test_a_404_that_does_not_name_the_object_is_not_a_missing_object(body):
         pytest.param({"discovery_error": ResourceNotFoundError("No matches found")}, ["discover"], id="discovery"),
     ],
 )
-def test_a_failure_other_than_a_404_that_does_not_name_the_object_does_not_reload_discovery(failure, ops):
+def test_a_failure_a_stale_discovery_cache_cannot_explain_does_not_reload_it(failure, ops):
     client = _client()
     calls = _stub_call(client, **failure)
 
@@ -209,6 +209,25 @@ def test_after_one_reload_a_later_404_that_does_not_name_the_object_is_not_retri
     with pytest.raises(KubernetesClientError):
         client.get_one("Pod", "p", namespace="ns")
     assert _ops(calls) == ["discover", "get", "reload", "discover", "get", "discover", "get"]
+
+
+def test_a_kind_still_matched_at_several_versions_after_one_reload_fails_resource_discovery():
+    """The server serves the kind at several versions, so the client reloads once and later reads do not reload."""
+    client = _client()
+    calls = _stub_call(
+        client, discovery_error=ResourceNotUniqueError("Multiple matches found for {'kind': 'PodGroup'}")
+    )
+
+    with pytest.raises(KubernetesClientError) as excinfo:
+        client.get_one("PodGroup", "pg", namespace="ns", group="scheduling.run.ai")
+    with pytest.raises(KubernetesClientError):
+        client.get_one("PodGroup", "pg", namespace="ns", group="scheduling.run.ai")
+    assert str(excinfo.value) == (
+        "Kubernetes resource discovery failed for 'PodGroup': "
+        "ResourceNotUniqueError: Multiple matches found for {'kind': 'PodGroup'}"
+    )
+    assert excinfo.value.status is None
+    assert _ops(calls) == ["discover", "reload", "discover", "discover"]
 
 
 @pytest.fixture
@@ -230,19 +249,37 @@ def logged():
     logger.remove(sink)
 
 
-def test_a_failed_reload_raises_the_404_and_logs_the_reload_failure(mocker, logged):
-    """The 404 stays a skippable failure for the caller, as it is without a reload."""
+@pytest.mark.parametrize(
+    ("failure", "status", "message"),
+    [
+        pytest.param(
+            {"error": _FakeApiException(404, "Not Found", "404 page not found")},
+            404,
+            "Kubernetes API query failed with status 404: Not Found",
+            id="unserved-path",
+        ),
+        pytest.param(
+            {"discovery_error": ResourceNotUniqueError("Multiple matches found for {'kind': 'Pod'}")},
+            None,
+            "Kubernetes resource discovery failed for 'Pod': "
+            "ResourceNotUniqueError: Multiple matches found for {'kind': 'Pod'}",
+            id="several-cached-versions",
+        ),
+    ],
+)
+def test_a_failed_reload_raises_the_first_error_and_logs_the_reload_failure(mocker, logged, failure, status, message):
+    """The caller gets the failure it gets without a reload."""
     client = _client()
-    _stub_call(client, error=_FakeApiException(404, "Not Found", "404 page not found"))
+    _stub_call(client, **failure)
     mocker.patch.object(client._api, "invalidate_cache", side_effect=RuntimeError("Internal Server Error"))
 
     with pytest.raises(KubernetesClientError) as excinfo:
         client.get_one("Pod", "p", namespace="ns")
-    assert str(excinfo.value) == "Kubernetes API query failed with status 404: Not Found"
-    assert excinfo.value.status == 404
+    assert str(excinfo.value) == message
+    assert excinfo.value.status == status
     assert excinfo.value.object_missing is False
     assert logged == [
-        "INFO: Kubernetes API query failed with status 404: Not Found; reloading API discovery for 'Pod' and retrying once",
+        f"INFO: {message}; reloading API discovery for 'Pod' and retrying once",
         "WARNING: Kubernetes API discovery reload for 'Pod' failed: RuntimeError: Internal Server Error",
     ]
 
@@ -450,28 +487,38 @@ def test_default_timeout_is_applied_to_discovery_api_calls(mocker):
     call_api.assert_called_once_with("/apis", "GET", _request_timeout=7)
 
 
-def _real_discovery_client(served_versions: list[str], requests: list[str]) -> KubernetesClient:
-    """A client on the library's real discovery cache, answered for the `example.io` versions in `served_versions`."""
+def _stand_in_api_client(
+    served: dict[str, list[str]], objects: dict[str, dict], requests: list[str] | None = None
+) -> kubernetes_client.ApiClient:
+    """An API client answered by a stand-in server, for tests that run the client library's real API discovery.
+
+    `served` maps each kind to the `<group>/<version>` API versions that serve it, the last one preferred, under a
+    resource named after the kind in lower case plus "s"; `objects` maps paths to bodies. Any other path gets a 404
+    that does not name the object. Each requested path is appended to `requests`.
+    """
+    groups: dict[str, list[dict]] = {}
+    bodies = {
+        "/version": {"major": "1", "minor": "30"},
+        "/api/v1": {"kind": "APIResourceList", "resources": [{"name": "pods", "kind": "Pod", "namespaced": True}]},
+        **objects,
+    }
+    for kind, api_versions in served.items():
+        for api_version in api_versions:
+            group, version = api_version.split("/")
+            groups.setdefault(group, []).append({"groupVersion": api_version, "version": version})
+            resource_list = bodies.setdefault(f"/apis/{api_version}", {"kind": "APIResourceList", "resources": []})
+            resource_list["resources"].append({"name": f"{kind.lower()}s", "kind": kind, "namespaced": True})
+    bodies["/apis"] = {
+        "kind": "APIGroupList",
+        "groups": [
+            {"name": group, "versions": versions, "preferredVersion": versions[-1]}
+            for group, versions in groups.items()
+        ],
+    }
 
     def call_api(path, *args, **kwargs):
-        requests.append(path)
-        versions = [{"groupVersion": f"example.io/{version}", "version": version} for version in served_versions]
-        bodies = {
-            "/version": {"major": "1", "minor": "30"},
-            "/apis": {
-                "kind": "APIGroupList",
-                "groups": [{"name": "example.io", "versions": versions, "preferredVersion": versions[-1]}],
-            },
-        }
-        for version in served_versions:
-            bodies[f"/apis/example.io/{version}"] = {
-                "kind": "APIResourceList",
-                "resources": [{"name": "widgets", "kind": "Widget", "namespaced": True}],
-            }
-            bodies[f"/apis/example.io/{version}/namespaces/ns/widgets"] = {
-                "kind": "WidgetList",
-                "items": [{"kind": "Widget", "apiVersion": f"example.io/{version}"}],
-            }
+        if requests is not None:
+            requests.append(path)
         if path not in bodies:
             error = ApiException(status=404, reason="Not Found")
             error.body = "404 page not found"
@@ -480,27 +527,50 @@ def _real_discovery_client(served_versions: list[str], requests: list[str]) -> K
 
     api_client = kubernetes_client.ApiClient(kubernetes_client.Configuration())
     api_client.call_api = call_api
-    client = KubernetesClient()
-    # Set directly: _build_client would count these requests in the process metrics that the telemetry tests read.
-    client._api = DynamicClient(api_client)
-    return client
+    return api_client
 
 
-def test_a_later_client_whose_discovery_cache_file_lists_a_removed_version_reloads_it(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("cached", "expected_requests"),
+    [
+        pytest.param(
+            ["example.io/v1alpha1"],
+            [
+                "/apis/example.io/v1alpha1/namespaces/ns/widgets",
+                "/version",
+                "/apis",
+                "/apis/example.io/v1",
+                "/apis/example.io/v1/namespaces/ns/widgets",
+            ],
+            id="only-cached-version-removed",
+        ),
+        pytest.param(
+            ["example.io/v1alpha1", "example.io/v1"],
+            ["/version", "/apis", "/apis/example.io/v1", "/apis/example.io/v1/namespaces/ns/widgets"],
+            id="one-of-two-cached-versions-removed",
+        ),
+    ],
+)
+def test_a_later_client_whose_discovery_cache_file_lists_a_removed_version_reloads_it(
+    monkeypatch, tmp_path, cached, expected_requests
+):
     """Runs the client library's own discovery cache, which a later client reads back from its file."""
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    served = ["v1alpha1"]
-    _real_discovery_client(served, []).list("Widget", namespace="ns", group="example.io")
-    served[:] = ["v1"]
+    # An earlier run caches Widget at each version in `cached` in the client library's discovery cache file.
+    resources = DynamicClient(_stand_in_api_client({"Widget": cached}, {})).resources
+    for api_version in cached:
+        resources.get(kind="Widget", api_version=api_version)
+    widgets = {"kind": "WidgetList", "items": [{"kind": "Widget", "apiVersion": "example.io/v1"}]}
     requests: list[str] = []
+    client = KubernetesClient()
+    # Set directly: _build_client would count these requests in the process metrics that the telemetry tests read.
+    client._api = DynamicClient(
+        _stand_in_api_client(
+            {"Widget": ["example.io/v1"]}, {"/apis/example.io/v1/namespaces/ns/widgets": widgets}, requests
+        )
+    )
 
-    widgets = _real_discovery_client(served, requests).list("Widget", namespace="ns", group="example.io")
-
-    assert widgets == [{"kind": "Widget", "apiVersion": "example.io/v1"}]
-    assert requests == [
-        "/apis/example.io/v1alpha1/namespaces/ns/widgets",
-        "/version",
-        "/apis",
-        "/apis/example.io/v1",
-        "/apis/example.io/v1/namespaces/ns/widgets",
+    assert client.list("Widget", namespace="ns", group="example.io") == [
+        {"kind": "Widget", "apiVersion": "example.io/v1"}
     ]
+    assert requests == expected_requests

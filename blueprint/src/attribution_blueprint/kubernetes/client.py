@@ -52,10 +52,11 @@ class KubernetesClient:
     The client library keeps API discovery in a cache file that later clients
     read, so the cache can still list an API version that the server no
     longer serves. Until API discovery has been reloaded once, a read that
-    gets a 404 that does not name the object reloads it from the server,
-    resolves the kind again and retries once; when the reload fails, the read
-    raises that 404. Do not share one client across threads: the client
-    library's API discovery cache has no lock.
+    gets a 404 that does not name the object, or whose kind matches more than
+    one cached version, reloads it from the server, resolves the kind again
+    and retries once; when the reload fails, the read raises its first error.
+    Do not share one client across threads: the client library's API
+    discovery cache has no lock.
     """
 
     def __init__(
@@ -133,14 +134,14 @@ class KubernetesClient:
     def _read(self, kind: str, *, group: str | None, api_version: str | None, prefix: str | None, **query: object):
         """Resolve `kind` and read it with `query`.
 
-        Until API discovery has been reloaded once, a 404 that does not name
-        the object reloads it and retries the read once.
+        Until API discovery has been reloaded once, a failure that a stale
+        discovery cache explains reloads it and retries the read once.
         """
         try:
             return self._request(self._resource(kind, group=group, api_version=api_version, prefix=prefix), query)
         except KubernetesClientError as error:
-            # A reload refreshes every API version this client cached, so retrying a later such 404 would only repeat it.
-            if self._discovery_reloaded or error.status != HTTPStatus.NOT_FOUND or error.object_missing:
+            # A reload refreshes every API version this client cached, so retrying a later such failure would repeat it.
+            if self._discovery_reloaded or not _discovery_may_be_stale(error):
                 raise
             self._reload_discovery(kind, error)
         return self._request(self._resource(kind, group=group, api_version=api_version, prefix=prefix), query)
@@ -262,3 +263,21 @@ def _names_missing_object(body: object) -> bool:
         return False
     details = payload.get("details")
     return payload.get("reason") == "NotFound" and isinstance(details, dict) and bool(details.get("name"))
+
+
+def _discovery_may_be_stale(error: KubernetesClientError) -> bool:
+    """Whether API discovery cached before a CRD upgrade can explain a failed read.
+
+    Args:
+        error: The failed read.
+
+    Returns:
+        True for a 404 that does not name the object, as for a cached API version that the server no longer serves,
+        and for a kind that matches more than one cached version, which the client library never checks again by
+        itself; False for any other failure.
+    """
+    from kubernetes.dynamic.exceptions import ResourceNotUniqueError
+
+    if error.status == HTTPStatus.NOT_FOUND:
+        return not error.object_missing
+    return isinstance(error.__cause__, ResourceNotUniqueError)

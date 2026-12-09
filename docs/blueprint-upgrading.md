@@ -146,11 +146,14 @@ that hit such a 404 do not run, as after any configuration that exits 1.
 
 The Kubernetes client that the Kueue and KAI adapters use keeps its API
 discovery cache between runs, so the cache can still list an API version that
-a CRD upgrade removed. On the first 404 that does not name the object in a
-configuration, the client now reads the API discovery from the server again
-and retries the lookup once; if that reading fails, the 404 is handled as
-before, and the next such 404 makes the client try again. Before, later runs
-kept using the removed version, and its lookups failed with a 404. After the
+a CRD upgrade removed. The first lookup in a configuration that gets a 404
+that does not name the object, or that matches a KAI PodGroup or JobSet at
+more than one cached version, now makes the client read the API discovery
+from the server again and retry the lookup once. If that reading fails, the
+lookup keeps its first error, as before, and the next such lookup makes the
+client try again. Before, later runs kept using the removed version: its
+lookups failed with a 404, and a PodGroup or JobSet lookup that matched it
+next to the served version failed resource discovery. After the
 reading, a KAI PodGroup, or a KAI owner whose `apiVersion` the server no
 longer serves, is read at the version that its API group serves. A lookup now
 fails with `Kubernetes resource discovery failed for '<Kind>'` when the
