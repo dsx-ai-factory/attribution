@@ -146,7 +146,7 @@ def test_duplicate_blueprint_run_does_not_claim_or_delete_existing_session(mocke
 
     assert pipeline.analyze() == []
 
-    assert pipeline.last_run_stats == {"attempted": 1, "succeeded": 0, "conflicted": 1}
+    assert pipeline.last_run_stats == dict(attempted=1, started=1, attributed=0, succeeded=0, failed=0, conflicted=1)
     assert pipeline.last_run_summaries == [
         {
             "context_id": "ctx-1",
