@@ -411,6 +411,7 @@ class PassReporter:
         self._execution: _Execution | None = None
         self._stage = Stage.DISCOVER
         self._discovered: int | None = None
+        self._stats: Mapping[str, int] | None = None
 
     @_contained
     def pass_started(self) -> None:
@@ -428,9 +429,11 @@ class PassReporter:
 
     @_contained
     def discovered(self, stats: Mapping[str, int]) -> None:
-        """Note how many executions discovery returned, or that it did not complete."""
+        """Note how many executions discovery returned, or that it did not complete, which is progress."""
         incomplete = any(adapter.discovery_incomplete for adapter in self._adapters)
         self._discovered = None if incomplete else stats["attempted"]
+        self._stats = stats
+        self._progressed()
 
     @_contained
     def context_started(self, ctx: ExecutionContext) -> None:
@@ -448,7 +451,8 @@ class PassReporter:
 
     @_contained
     def context_finished(self, outcome: Count, error: Exception | None = None) -> None:
-        """Report that processing of the execution ended with ``outcome``, in the stage that it reached."""
+        """Report that processing of the execution ended with ``outcome``, which is progress, in the stage it reached."""
+        self._progressed()
         execution, self._execution = self._execution, None
         stage_ms, duration_ms = execution.clock.stop()
         fields: dict[str, object] = {}
@@ -495,9 +499,14 @@ class PassReporter:
         self._finish(status, **fields)
 
     def _enter(self, stage: Stage) -> None:
-        """Note that the pass is in ``stage`` now."""
+        """Note that the pass is in ``stage`` now, which is progress."""
         self._stage = stage
+        self._progressed()
         self._clock.enter(stage)
+
+    def _progressed(self) -> None:
+        """Note that the pass progressed now: show its counts in its metrics."""
+        self._metrics.progressed(self._pass_counts(self._stats))
 
     def _pass_counts(self, stats: Mapping[str, int]) -> dict[str, int | None]:
         """Return the pass's ``counts`` from its run statistics, with ``discovered`` None when it was not measured."""

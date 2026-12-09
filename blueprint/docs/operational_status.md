@@ -306,6 +306,11 @@ An execution counts in at most one of `attributed`, `failed` and
 the record is written, such as one that an interrupt stopped, counts in
 `started` only. There is no `attempted` count.
 
+With metrics on, the
+[progress metrics](./CONFIGURATION.md#progress-metrics) show these counts of
+the running pass as of its last progress, and those of its `pass_finished`
+record once it ends.
+
 ## Skipped events
 
 `skipped_events` counts the events that the discovery of a pass read and did
@@ -327,7 +332,9 @@ reason that it does not give as a count that records accept is `null`, as
 [Signals that reporting reuses](./CONFIGURATION.md#signals-that-reporting-reuses)
 compares these counts with the
 [`attribution.kafka.consumer.skipped`](./CONFIGURATION.md#kafka-input-consumer-metrics)
-metric. `redeliveries` and `superseded` have no metric.
+metric. With metrics on,
+[`attribution.discovery.skipped`](./CONFIGURATION.md#progress-metrics) gives
+all four reasons for the last pass.
 
 Items that other execution context adapters leave out of discovery are not
 counted; one that can hide work makes discovery incomplete instead.
