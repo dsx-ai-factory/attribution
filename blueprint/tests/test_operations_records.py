@@ -53,9 +53,22 @@ PASS_FINISHED = PASS_STARTED | {
     "status": "failed",
     "seq": 1,
     "stage": "attribute",
+    "stage_ms": {"discover": 500, "collect": 600, "attribute": 400},
     "duration_ms": 1500,
     "counts": COUNTS,
     "reason": {"code": "exception", "details": {"error_type": "OSError"}},
+}
+EXECUTION = {"context_id": "4242", "scheduler": "slurm", "job_id": "4242", "attempt_id": "a-1", "cluster": "west"}
+# The execution stopped in its attribute stage, without a verdict.
+CONTEXT_FINISHED = PASS_STARTED | {
+    "kind": "context_finished",
+    "status": "failed",
+    "seq": 2,
+    "execution": EXECUTION,
+    "stage": "attribute",
+    "stage_ms": {"collect": 30, "attribute": 20},
+    "duration_ms": 50,
+    "reason": {"code": "verdict_failed"},
 }
 UNKNOWN_KIND_PROBLEM = (
     "kind must be one of ['context_finished', 'context_started', 'delivery', 'evidence', 'heartbeat', 'pass_finished', "
@@ -83,7 +96,7 @@ STARTED_PROBLEM = "counts.started must be an integer from 0 to 9007199254740991"
 REASON_PROBLEM = "reason must be an object with code and, optionally, details"
 REASON_CODE_PROBLEM = (
     "reason.code must be one of ['contexts_failed', 'discovery_incomplete', 'exception', 'missing_file', "
-    "'no_output_accepted', 'permission_denied', 'session_conflict', 'timeout']"
+    "'no_output_accepted', 'permission_denied', 'session_conflict', 'timeout', 'verdict_failed']"
 )
 DETAILS_PROBLEM = "reason.details must be an object with error_type only"
 ERROR_TYPE_PROBLEM = "reason.details.error_type must match [A-Za-z_][A-Za-z0-9_]{0,127}"
@@ -109,7 +122,7 @@ def _documented_values(heading: str, field: str | None) -> list[str]:
 def test_the_reference_page_examples_are_records_of_the_documented_format():
     examples = re.findall(r"```json\n(.*?)```", REFERENCE.read_text(), flags=re.S)
 
-    assert [validate_record(json.loads(example)) for example in examples] == [[], [], [], []]
+    assert [validate_record(json.loads(example)) for example in examples] == [[], [], [], [], []]
 
 
 def test_reference_page_record_fields_match_the_record_type():
@@ -208,22 +221,44 @@ def test_new_record_generates_the_envelope_and_adds_no_path():
     assert before - timedelta(milliseconds=1) <= datetime.fromisoformat(observed_at) <= datetime.now(UTC)
 
 
-def test_new_record_keeps_the_optional_fields_it_is_given():
+@pytest.mark.parametrize(
+    ("kind", "given"),
+    [
+        pytest.param(
+            Kind.PASS_FINISHED,
+            {
+                "path": "test",
+                "observed_at": "2026-01-02T03:04:05.006Z",
+                "pass_id": "p1",
+                "seq": 0,
+                "config": "hourly",
+                "stage": Stage.ATTRIBUTE,
+                "stage_ms": {Stage.DISCOVER: 0},
+                "counts": COUNTS,
+                "skipped_events": SKIPPED,
+                "duration_ms": 0,
+                "reason": {"code": ReasonCode.EXCEPTION},
+            },
+            id="pass-finished",
+        ),
+        pytest.param(
+            Kind.CONTEXT_FINISHED,
+            {
+                "pass_id": "p1",
+                "seq": 2,
+                "execution": EXECUTION,
+                "stage": Stage.COLLECT,
+                "stage_ms": {},
+                "duration_ms": 0,
+            },
+            id="context-finished",
+        ),
+    ],
+)
+def test_new_record_keeps_the_optional_fields_it_is_given(kind, given):
     failed = {"installation_id": "example-slurm", "component": Component.BLUEPRINT, "status": "failed"}
-    given = {
-        "path": "test",
-        "observed_at": "2026-01-02T03:04:05.006Z",
-        "pass_id": "p1",
-        "seq": 0,
-        "config": "hourly",
-        "stage": Stage.ATTRIBUTE,
-        "counts": COUNTS,
-        "skipped_events": SKIPPED,
-        "duration_ms": 0,
-        "reason": {"code": ReasonCode.EXCEPTION},
-    }
 
-    assert new_record(Kind.PASS_FINISHED, **failed, **given).items() >= given.items()
+    assert new_record(kind, **failed, **given).items() >= given.items()
 
 
 def test_new_record_raises_the_problems_of_the_fields_it_is_given():
@@ -278,6 +313,14 @@ def test_new_record_raises_type_error_for_a_generated_field_or_a_keyword_that_is
         pytest.param(
             PASS_FINISHED | {"reason": {"code": "exception", "details": {"error_type": "E" * 128}}},
             id="128-character-error-type",
+        ),
+        pytest.param(
+            CONTEXT_FINISHED | {"stage_ms": {"discover": 0, "collect": 30, "attribute": 20, "output": 0}},
+            id="context-finished-with-full-identity-and-every-stage",
+        ),
+        pytest.param(
+            PASS_STARTED | {"kind": "context_started", "execution": {"context_id": "4242"}},
+            id="context-started-with-only-a-context-id",
         ),
     ],
 )
@@ -452,6 +495,61 @@ def test_a_record_at_the_edges_of_the_format_is_valid(record):
             PASS_FINISHED | {"reason": {"code": "exception", "details": {"error_type": TOKEN}}},
             ["reason.details.error_type contains credential-like text"],
             id="credential-like-error-type",
+        ),
+        pytest.param(
+            PASS_STARTED | {"kind": "context_started"},
+            ["field 'execution' is required for context_started records"],
+            id="context-started-without-execution",
+        ),
+        pytest.param(
+            CONTEXT_FINISHED | {"execution": "4242"}, ["execution must be an object"], id="execution-not-an-object"
+        ),
+        pytest.param(
+            CONTEXT_FINISHED | {"execution": {"job_id": "4242"}},
+            ["execution.context_id is required"],
+            id="execution-without-context-id",
+        ),
+        pytest.param(
+            CONTEXT_FINISHED | {"execution": EXECUTION | {"run_id": "r-1"}},
+            ["execution has an undocumented name 'run_id'"],
+            id="execution-with-an-undocumented-key",
+        ),
+        pytest.param(
+            CONTEXT_FINISHED | {"execution": EXECUTION | {TOKEN: "r-1"}},
+            ["execution has an undocumented name <redacted name>"],
+            id="execution-named-with-credential-like-text",
+        ),
+        pytest.param(
+            CONTEXT_FINISHED | {"execution": EXECUTION | {"job_id": "job 1"}},
+            ["execution.job_id must match [!-~]{1,512}"],
+            id="execution-value-with-a-space",
+        ),
+        pytest.param(
+            CONTEXT_FINISHED | {"execution": EXECUTION | {"cluster": TOKEN}},
+            ["execution.cluster contains credential-like text"],
+            id="execution-value-with-credential-like-text",
+        ),
+        pytest.param(
+            CONTEXT_FINISHED | {"stage_ms": [30]}, ["stage_ms must be an object"], id="stage-ms-not-an-object"
+        ),
+        pytest.param(
+            CONTEXT_FINISHED | {"stage_ms": {"collect": 30, "deliver": 1}},
+            ["stage_ms has an undocumented name 'deliver'"],
+            id="stage-ms-with-a-name-that-is-not-a-stage",
+        ),
+        pytest.param(
+            CONTEXT_FINISHED | {"stage_ms": {"collect": -1}},
+            ["stage_ms.collect must be an integer from 0 to 9007199254740991"],
+            id="stage-ms-negative",
+        ),
+        pytest.param(
+            {k: v for k, v in CONTEXT_FINISHED.items() if k not in ("stage", "stage_ms", "duration_ms")},
+            [
+                "field 'stage' is required for context_finished records",
+                "field 'stage_ms' is required for context_finished records",
+                "field 'duration_ms' is required for context_finished records",
+            ],
+            id="context-finished-without-stage-stage-ms-and-duration",
         ),
     ],
 )
