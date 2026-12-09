@@ -202,6 +202,7 @@ def test_oauthbearer_omits_unset_optional_settings(oidc_env):
         ({"sasl_oauthbearer_client_secret_env": ""}, "requires sasl_oauthbearer_client_secret_env"),
         ({"sasl_oauthbearer_client_secret_env": "EXAMPLE_UNSET"}, "references unset environment variable"),
         ({"sasl_oauthbearer_client_id_env": 123}, "must be an environment variable name"),
+        ({"sasl_oauthbearer_client_id_env": "EXAMPLE_EMPTY"}, "references empty environment variable"),
         ({"sasl_oauthbearer_client_secret_env": "EXAMPLE_EMPTY"}, "references empty environment variable"),
         ({"sasl_oauthbearer_token_endpoint_url": "https://client@idp.example.com/token"}, "must not contain"),
         *[({"sasl_oauthbearer_scope": value}, "sasl_oauthbearer_scope must be") for value in ("", " ", ["kafka"], 5)],

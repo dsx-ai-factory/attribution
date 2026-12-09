@@ -641,8 +641,8 @@ sasl_password_env = "KAFKA_PASSWORD"
 | `ssl_ca_location`            | No                | system CAs  | CA bundle for `SSL` / `SASL_SSL`.                                                        |
 | `aws_region`                 | With `AWS_MSK_IAM` | none       | AWS region of the MSK cluster.                                                           |
 | `sasl_oauthbearer_token_endpoint_url` | With `OAUTHBEARER` | none | HTTPS URL of the OIDC token endpoint. |
-| `sasl_oauthbearer_client_id_env` | With `OAUTHBEARER` | none | Environment variable holding the OAuth client ID. |
-| `sasl_oauthbearer_client_secret_env` | With `OAUTHBEARER` | none | Environment variable holding the OAuth client secret. |
+| `sasl_oauthbearer_client_id_env` | With `OAUTHBEARER` | none | Environment variable holding the non-empty OAuth client ID. |
+| `sasl_oauthbearer_client_secret_env` | With `OAUTHBEARER` | none | Environment variable holding the non-empty OAuth client secret. |
 | `sasl_oauthbearer_scope`     | No                | none        | OAuth scope to request. |
 | `https_ca_location`          | No                | system CAs  | CA bundle for the token endpoint (separate from `ssl_ca_location`, which covers the brokers). |
 
