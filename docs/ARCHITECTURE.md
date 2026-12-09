@@ -117,6 +117,13 @@ exits nonzero when any attributed context's `evidence_status` is not
 [session lifecycle guidance](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/rest-api.md) for retry and
 abandoned-session handling.
 
+`AttributionOrchestrator` takes an optional `observer`, which implements
+`attribution_blueprint.reporting.PassObserver`. The orchestrator tells it when
+the pass starts, before discovery. An observer must not change the run or
+raise. Without `[reporting]`, the CLI passes `NO_REPORTING`, whose methods do
+nothing. With `[reporting]` set, it passes an observer that writes the
+operational status records of each pass.
+
 ## Connector frameworks
 
 The Blueprint's configuration model is patterned on Open MPI's Modular Component Architecture (MCA). Frameworks group components by role. Each framework registers at import time.
