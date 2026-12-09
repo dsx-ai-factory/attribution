@@ -177,11 +177,11 @@ def test_new_record_generates_the_envelope_and_adds_no_path():
     assert before - timedelta(milliseconds=1) <= datetime.fromisoformat(observed_at) <= datetime.now(UTC)
 
 
-def test_new_record_keeps_the_path_and_observed_at_it_is_given():
-    running = {"installation_id": "example-slurm", "component": Component.BLUEPRINT, "status": "running"}
-    given = {"path": "test", "observed_at": "2026-01-02T03:04:05.006Z"}
+def test_new_record_keeps_the_optional_fields_it_is_given():
+    started = {"installation_id": "example-slurm", "component": Component.BLUEPRINT, "status": "started"}
+    given = {"path": "test", "observed_at": "2026-01-02T03:04:05.006Z", "pass_id": "p1", "seq": 0, "config": "hourly"}
 
-    assert new_record(Kind.HEARTBEAT, **running, **given).items() >= given.items()
+    assert new_record(Kind.PASS_STARTED, **started, **given).items() >= given.items()
 
 
 def test_new_record_raises_the_problems_of_the_fields_it_is_given():
@@ -195,15 +195,6 @@ def test_new_record_raises_the_problems_of_the_fields_it_is_given():
         "source must be one of ['report'] for heartbeat records; "
         f"path {LABEL_FORMAT}; observed_at must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp"
     )
-
-
-def test_new_record_never_takes_a_generated_field_from_its_caller():
-    generated = {"schema_version": "1", "record_id": "r1"}
-
-    with pytest.raises(InvalidRecordError) as raised:
-        new_record("heartbeat", installation_id="example-slurm", component="blueprint", status="running", **generated)
-
-    assert str(raised.value) == "field 'schema_version' is set by new_record; field 'record_id' is set by new_record"
 
 
 # Valid and rejected records

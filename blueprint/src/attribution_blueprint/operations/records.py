@@ -92,7 +92,7 @@ class OperationalRecord(TypedDict):
 
 
 class InvalidRecordError(BlueprintComponentError):
-    """Raised by ``new_record`` for a record that breaks the format, or for a generated field that it is given."""
+    """Raised by ``new_record`` for a record that breaks the format."""
 
 
 class InvalidTimestampError(BlueprintComponentError):
@@ -156,8 +156,6 @@ _MAX_QUOTED_NAME = 64
 # The top of the integer range that RFC 8259 calls interoperable: a reader that reads numbers as doubles holds every
 # integer up to it exactly.
 _MAX_COUNT = 2**53 - 1
-# Fields that new_record sets itself, so that a caller can neither reuse a record_id nor claim another format version.
-_GENERATED = ("schema_version", "record_id")
 
 
 def new_record(
@@ -169,18 +167,17 @@ def new_record(
     path: str | None = None,
     source: SignalSource = SignalSource.REPORT,
     observed_at: str | None = None,
-    **fields: object,
+    pass_id: str | None = None,
+    seq: int | None = None,
+    config: str | None = None,
 ) -> OperationalRecord:
-    """Build a record and validate it. Raises InvalidRecordError if it breaks the format or sets a generated field.
+    """Build a record and validate it. Raises InvalidRecordError if it breaks the format.
 
     ``schema_version`` and ``record_id`` are generated, and ``observed_at`` is
     the current time unless it is given. ``path`` has no default, so an
-    unlabeled run is never reported as production. ``fields`` are the fields
-    of the record's kind, and cannot set a generated field.
+    unlabeled run is never reported as production. An optional field that is
+    None is left out.
     """
-    generated = [key for key in _GENERATED if key in fields]
-    if generated:
-        raise InvalidRecordError("; ".join(f"field {key!r} is set by new_record" for key in generated))
     record: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
         "record_id": uuid.uuid4().hex,
@@ -191,9 +188,8 @@ def new_record(
         "status": status,
         "observed_at": utc_timestamp(datetime.now(UTC)) if observed_at is None else observed_at,
     }
-    if path is not None:
-        record["path"] = path
-    record.update(fields)
+    optional = {"path": path, "pass_id": pass_id, "seq": seq, "config": config}
+    record.update({key: value for key, value in optional.items() if value is not None})
     problems = validate_record(record)
     if problems:
         raise InvalidRecordError("; ".join(problems))

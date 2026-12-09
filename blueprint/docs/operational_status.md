@@ -16,11 +16,10 @@ This page defines the record format. Its values and code are in
 - `OperationalRecord` is the type of a record.
 - `new_record` builds a record and validates it, and raises
   `InvalidRecordError` with the record's problems when it breaks the format.
-  It takes the fields of the record's kind as keyword arguments: `pass_id`,
-  `seq` and `config` for `pass_started`. It generates `schema_version` and
-  `record_id`, and raises `InvalidRecordError` when it is given either. It
-  uses the current time for `observed_at` and `report` for `source` unless it
-  is given them. `path` has no default.
+  It generates `schema_version` and `record_id`, and takes every other field
+  as a keyword argument. It uses the current time for `observed_at` and
+  `report` for `source` unless it is given them, and leaves out an optional
+  field that is `None`. `path` has no default.
 - `validate_record` returns the problems of a record, and an empty list for a
   valid one. A value that is not an object, or a record of an undocumented
   kind, gets that one problem only. Problems never quote a value, and quote a

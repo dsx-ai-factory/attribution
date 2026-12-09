@@ -7,15 +7,17 @@ Each record is one JSON line, for a log collector to read.
 """
 
 import errno
+import functools
 import json
 import os
 import sys
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from io import FileIO
+from typing import Protocol
 
 from loguru import logger
 from opentelemetry import metrics
@@ -270,18 +272,15 @@ class RecordLogs:
             log.close()
 
 
-def start_pass(settings: ReportingSettings | None, logs: RecordLogs, config_name: str | None) -> None:
-    """Report that a pass started, if reporting is on, as its first record: ``seq`` 0 and a new ``pass_id``.
+def _common_fields(settings: ReportingSettings, config_name: str | None) -> dict[str, object]:
+    """Return the fields other than ``pass_id`` that every record of a pass carries.
 
     ``config_name`` is None without a configuration file. A name that is not a label is left out with a warning.
     """
-    if settings is None:
-        return
     fields: dict[str, object] = {
         "installation_id": settings.installation_id,
         "component": Component.BLUEPRINT,
         "path": settings.path,
-        "seq": 0,
     }
     if is_label(config_name):
         fields["config"] = config_name
@@ -290,9 +289,57 @@ def start_pass(settings: ReportingSettings | None, logs: RecordLogs, config_name
             f"the configuration file name without .toml is not {LABEL_RULE}, "
             "so the operational records of its pass carry no config"
         )
-    log = logs.get(settings.log_file)
-    log.add_config(config_name)
-    try:
-        log.write(new_record(Kind.PASS_STARTED, status="started", pass_id=uuid.uuid4().hex, **fields))
-    except Exception as error:  # the boundary between reporting and the pass: reporting never stops attribution
-        log.drop(error)  # logs the error class only, since a traceback can show a rejected value
+    return fields
+
+
+def _contained(method: Callable[..., None]) -> Callable[..., None]:
+    """Keep a reporting failure inside the reporter: the record is counted as dropped, never raised."""
+
+    @functools.wraps(method)
+    def contained(self: "PassReporter", *args: object, **kwargs: object) -> None:
+        try:
+            method(self, *args, **kwargs)
+        except Exception as error:  # the boundary between reporting and the pass: reporting never stops attribution
+            self._log.drop(error)  # logs the error class only, since a traceback can show a rejected value
+
+    return contained
+
+
+class PassObserver(Protocol):
+    """Told about a pass while the orchestrator runs it. It must not change the pass, or raise."""
+
+    def pass_started(self) -> None:
+        """The pass started; it discovers its work next."""
+        ...
+
+
+class _NoReporting:
+    """The observer of a pass when reporting is off."""
+
+    def pass_started(self) -> None:
+        """Do nothing."""
+
+
+NO_REPORTING: PassObserver = _NoReporting()
+
+
+class PassReporter:
+    """Report one pass in operational status records, as the orchestrator tells it: its start."""
+
+    def __init__(self, settings: ReportingSettings, log: RecordLog, config_name: str | None) -> None:
+        self._log = log
+        log.add_config(config_name)
+        self._common = _common_fields(settings, config_name)
+
+    @_contained
+    def pass_started(self) -> None:
+        """Report that the pass started, as its first record: ``seq`` 0 and a new ``pass_id``."""
+        self._common["pass_id"] = uuid.uuid4().hex  # inside the boundary, so a failure drops the record and is counted
+        self._log.write(new_record(Kind.PASS_STARTED, status="started", seq=0, **self._common))
+
+
+def pass_observer(settings: ReportingSettings | None, logs: RecordLogs, config_name: str | None) -> PassObserver:
+    """Return the observer that reports a pass of the configuration ``config_name``, or NO_REPORTING if it is off."""
+    if settings is None:
+        return NO_REPORTING
+    return PassReporter(settings, logs.get(settings.log_file), config_name)
