@@ -22,15 +22,15 @@ A 404 that does not name the object, or a PodGroup or owner kind matched at
 more than one cached API version, can come from API discovery that the
 Blueprint cached before a KAI or owner CRD upgrade removed a version. On the
 first such read in a configuration, the Blueprint refreshes that discovery from
-the server and retries the read once, at a version that the kind's API group
-serves. A PodGroup lookup by ID, or an owner lookup, that still gets such a 404
-is handled as for a `403 Forbidden` above. If discovery still lists the kind at
-no version or at several, the read fails with
-`Kubernetes resource discovery failed for '<Kind>'`. Retained history is then
-used where it exists and discovery is marked incomplete; the run fails when the
-read has no retained history to fall back on, and for an owner lookup. In each
-of these cases, the command exits with code 1. Then confirm the PodGroup CRD
-and access:
+the server and, if that succeeds, retries the read once, at a version that the
+kind's API group serves. A PodGroup lookup by ID, or an owner lookup, that still
+gets such a 404 is handled as for a `403 Forbidden` above. If discovery, even
+after a refresh, lists the kind at no version or at several, the read fails
+with `Kubernetes resource discovery failed for '<Kind>'`. Retained history is
+then used where it exists and discovery is marked incomplete; the run fails
+when the read has no retained history to fall back on, and for an owner lookup.
+In each of these cases, the command exits with code 1. Then confirm the
+PodGroup CRD and access:
 
 ```bash
 kubectl get crd podgroups.scheduling.run.ai \

@@ -138,15 +138,15 @@ object, the pass uses it and stays complete.
 A 404 that does not name the object, or a KAI PodGroup or owner kind matched
 at more than one cached version, can come from Kubernetes API discovery that
 the Blueprint cached before a CRD upgrade removed an API version. The Blueprint
-now refreshes that discovery from the server and retries the read once; a
-successful refresh happens at most once per configuration. KAI PodGroups, and
-KAI owners whose `apiVersion` is no longer served, are then read at a version
-that their API group serves. When a lookup by ID of a Workload or PodGroup, or
-a KAI owner lookup, still gets such a 404, that Workload or PodGroup is skipped
-or taken only from retained history, as before; the adapter logs a warning that
-names the lookup and now marks discovery incomplete. If the refreshed discovery
-still lists the kind at no version or at several, or does not list
-`eca.kueue.workload_api_version`, the read fails with
+now refreshes that discovery from the server and, if that succeeds, retries the
+read once; a successful refresh happens at most once per configuration. KAI
+PodGroups, and KAI owners whose `apiVersion` is no longer served, are then read
+at a version that their API group serves. When a lookup by ID of a Workload or
+PodGroup, or a KAI owner lookup, still gets such a 404, that Workload or
+PodGroup is skipped or taken only from retained history, as before; the adapter
+logs a warning that names the lookup and now marks discovery incomplete. If
+discovery, even after a refresh, lists the kind at no version or at several, or
+does not list `eca.kueue.workload_api_version`, the read fails with
 `Kubernetes resource discovery failed for '<Kind>'`. Retained history is then
 used where it exists and discovery is marked incomplete; the run fails when the
 read has no retained history to fall back on, and for a KAI owner lookup. In

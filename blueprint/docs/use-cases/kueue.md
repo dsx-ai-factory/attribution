@@ -333,11 +333,11 @@ reports `0 execution contexts discovered`.
 A 404 that does not name the Workload can come from API discovery that the
 Blueprint cached before a Kueue upgrade removed the Workload API version. On
 the first such 404 in a configuration, the Blueprint refreshes that discovery
-from the server and retries the read once. A Workload lookup that still gets
-such a 404 is skipped or taken from retained history as above, but the adapter
-logs a warning and marks discovery incomplete. If the refreshed discovery does
-not list `eca.kueue.workload_api_version`, the read fails with
-`Kubernetes resource discovery failed for 'Workload'`. History that
+from the server and, if that succeeds, retries the read once. A Workload lookup
+that still gets such a 404 is skipped or taken from retained history as above,
+but the adapter logs a warning and marks discovery incomplete. If discovery
+does not list `eca.kueue.workload_api_version`, even after a refresh, the read
+fails with `Kubernetes resource discovery failed for 'Workload'`. History that
 `kubernetes-daemon` retained is then used where it exists and discovery is
 marked incomplete; the run fails when the read has no retained history to fall
 back on. In each of these cases, the command exits with code 1.
