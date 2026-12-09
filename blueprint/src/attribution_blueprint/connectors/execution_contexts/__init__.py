@@ -21,6 +21,11 @@ class ExecutionContextAdapter(Protocol):
         nodelist: list[str] | None = None,
     ) -> list[ExecutionContext]: ...
 
+    @property
+    def discovery_incomplete(self) -> bool:
+        """True when the last discovery did not complete cleanly, such as after a failed query."""
+        ...
+
 
 class InvalidReceiptError(ValueError):
     """The adapter cannot acknowledge the supplied delivery."""

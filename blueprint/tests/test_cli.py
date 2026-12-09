@@ -558,6 +558,8 @@ def test_cli_recognises_new_runtime_eca_registered_at_runtime(patched_pipeline, 
     from attribution_blueprint.mca_registry import _PARAM
 
     class DummyRuntimeECA:
+        discovery_incomplete = False
+
         def __init__(self, marker: str):
             self.marker = marker
 
@@ -612,6 +614,8 @@ def test_non_slurm_eca_does_not_require_slurm_runtime(patched_pipeline, clean_en
     from attribution_blueprint.mca_registry import _PARAM
 
     class DummyECA:
+        discovery_incomplete = False
+
         def __init__(self, marker: str):
             self.marker = marker
 
