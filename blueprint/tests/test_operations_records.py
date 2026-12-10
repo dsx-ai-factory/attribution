@@ -44,7 +44,7 @@ EVIDENCE = {
     "observed_at": "2026-11-10T08:00:00.000Z",
 }
 PASS_STARTED = EVIDENCE | {"kind": "pass_started", "status": "started", "pass_id": "p1", "seq": 0, "config": "hourly"}
-COUNTS = {"started": 1, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0}
+COUNTS = {"discovered": None, "started": 1, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0}
 # Discovery did not complete, and then an error stopped the first execution in its attribute stage.
 PASS_FINISHED = PASS_STARTED | {
     "kind": "pass_finished",
@@ -53,7 +53,6 @@ PASS_FINISHED = PASS_STARTED | {
     "stage": "attribute",
     "duration_ms": 1500,
     "counts": COUNTS,
-    "unavailable": ["discovered"],
     "reason": {"code": "exception", "details": {"error_type": "OSError"}},
 }
 UNKNOWN_KIND_PROBLEM = (
@@ -79,10 +78,6 @@ PASS_ID_PROBLEM = "pass_id must match [!-~]{1,512}"
 SEQ_PROBLEM = "seq must be an integer from 0 to 9007199254740991"
 DURATION_PROBLEM = "duration_ms must be an integer from 0 to 9007199254740991"
 STARTED_PROBLEM = "counts.started must be an integer from 0 to 9007199254740991"
-UNAVAILABLE_PROBLEM = (
-    "unavailable must be a list of distinct names from "
-    "['discovered', 'started', 'attributed', 'succeeded', 'failed', 'conflicted']"
-)
 REASON_PROBLEM = "reason must be an object with code and, optionally, details"
 REASON_CODE_PROBLEM = (
     "reason.code must be one of ['contexts_failed', 'discovery_incomplete', 'exception', 'missing_file', "
@@ -144,6 +139,7 @@ def test_reference_page_status_meanings_match_the_statuses_of_each_kind():
     kinds = re.findall(r"^- `(\w+)`:.*\n((?:  .*\n)*)", _section("## Record kinds"), flags=re.M)
 
     documented = {kind: set(re.findall(r"^  - `(\w+)`:", meanings, flags=re.M)) for kind, meanings in kinds}
+    documented["pass_finished"] = set(_documented_values("## How a pass ends", None))  # the list links to it
 
     assert documented == {kind: set(statuses) for kind, statuses in STATUSES_BY_KIND.items()}
 
@@ -219,7 +215,6 @@ def test_new_record_keeps_the_optional_fields_it_is_given():
         "config": "hourly",
         "stage": Stage.ATTRIBUTE,
         "counts": COUNTS,
-        "unavailable": ["discovered"],
         "duration_ms": 0,
         "reason": {"code": ReasonCode.EXCEPTION},
     }
@@ -267,14 +262,7 @@ def test_new_record_raises_type_error_for_a_generated_field_or_a_keyword_that_is
             {k: v for k, v in PASS_FINISHED.items() if k != "reason"} | {"status": "interrupted"},
             id="interrupted-pass-without-a-reason",
         ),
-        pytest.param(
-            PASS_FINISHED
-            | {
-                "counts": {},
-                "unavailable": ["discovered", "started", "attributed", "succeeded", "failed", "conflicted"],
-            },
-            id="every-count-unavailable",
-        ),
+        pytest.param(PASS_FINISHED | {"counts": dict.fromkeys(COUNTS)}, id="no-count-measured"),
         pytest.param(PASS_STARTED | {"kind": "pass_finished", "status": "skipped"}, id="skipped-pass-without-counts"),
         pytest.param(
             PASS_FINISHED | {"stage": "discover", "reason": {"code": "discovery_incomplete"}},
@@ -371,7 +359,7 @@ def test_a_record_at_the_edges_of_the_format_is_valid(record):
         pytest.param(PASS_FINISHED | {"duration_ms": True}, [DURATION_PROBLEM], id="bool-duration"),
         pytest.param(PASS_FINISHED | {"counts": [1]}, ["counts must be an object"], id="counts-not-an-object"),
         pytest.param(
-            PASS_FINISHED | {"counts": COUNTS | {"attempted": 1}},
+            PASS_FINISHED | {"counts": COUNTS | {"attempted": None}},
             ["counts has an undocumented name 'attempted'"],
             id="attempted-is-not-a-count",
         ),
@@ -382,38 +370,10 @@ def test_a_record_at_the_edges_of_the_format_is_valid(record):
         ),
         pytest.param(PASS_FINISHED | {"counts": COUNTS | {"started": -1}}, [STARTED_PROBLEM], id="negative-count"),
         pytest.param(PASS_FINISHED | {"counts": COUNTS | {"started": True}}, [STARTED_PROBLEM], id="bool-count"),
-        pytest.param(PASS_FINISHED | {"counts": COUNTS | {"started": None}}, [STARTED_PROBLEM], id="null-count"),
         pytest.param(
-            PASS_FINISHED | {"unavailable": {"discovered": 1}}, [UNAVAILABLE_PROBLEM], id="unavailable-not-a-list"
-        ),
-        pytest.param(
-            PASS_FINISHED | {"unavailable": ["discovered", "discovered"]}, [UNAVAILABLE_PROBLEM], id="unavailable-twice"
-        ),
-        pytest.param(
-            PASS_FINISHED | {"unavailable": ["discovered", "skipped"]},
-            [UNAVAILABLE_PROBLEM],
-            id="undocumented-unavailable-name",
-        ),
-        pytest.param(
-            PASS_FINISHED | {"unavailable": ["discovered", "started"]},
-            ["counts.started is given and also listed in unavailable"],
-            id="given-and-unavailable",
-        ),
-        pytest.param(
-            {k: v for k, v in PASS_FINISHED.items() if k != "unavailable"},
-            ["counts.discovered is neither given nor listed in unavailable"],
-            id="discovered-neither-given-nor-unavailable",
-        ),
-        pytest.param(
-            {k: v for k, v in PASS_FINISHED.items() if k != "counts"},
-            [
-                "counts.started is neither given nor listed in unavailable",
-                "counts.attributed is neither given nor listed in unavailable",
-                "counts.succeeded is neither given nor listed in unavailable",
-                "counts.failed is neither given nor listed in unavailable",
-                "counts.conflicted is neither given nor listed in unavailable",
-            ],
-            id="unavailable-without-counts",
+            PASS_FINISHED | {"counts": {k: v for k, v in COUNTS.items() if k != "discovered"}},
+            ["counts.discovered is required"],
+            id="count-left-out",
         ),
         pytest.param(PASS_FINISHED | {"reason": "exception"}, [REASON_PROBLEM], id="reason-not-an-object"),
         pytest.param(
@@ -526,7 +486,6 @@ class MixedKind(str, Enum):
     [
         pytest.param({key: UnhashableStr(value) for key, value in EVIDENCE.items()}, id="unhashable-envelope"),
         pytest.param(EVIDENCE | {"kind": MixedKind.EVIDENCE}, id="mixed-enum-kind"),
-        pytest.param(PASS_FINISHED | {"unavailable": [UnhashableStr("discovered")]}, id="unhashable-unavailable-entry"),
         pytest.param(PASS_FINISHED | {"reason": {"code": UnhashableStr("exception")}}, id="unhashable-reason-code"),
     ],
 )

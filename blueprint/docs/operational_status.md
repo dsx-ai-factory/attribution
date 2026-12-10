@@ -22,8 +22,8 @@ This page defines the record format. Its values and code are in
   as a keyword argument. It raises `TypeError` when it is given
   `schema_version`, `record_id` or a keyword argument that is not a field. It
   uses the current time for `observed_at` and `report` for `source` unless it
-  is given them, and leaves out an optional field that is `None`. `path` has
-  no default.
+  is given them, and leaves out an optional field that is `None`; a `None`
+  count in `counts` is kept, as `null`. `path` has no default.
 - `validate_record` returns the problems of a record, and an empty list for a
   valid one. A value that is not an object, or a record of an undocumented
   kind, gets that one problem only. Problems never quote a value, and quote a
@@ -60,8 +60,7 @@ The fields that a record requires and allows depend on its kind. Refer to
 | `seq` | Position of the record among the records of its pass, from `0`. |
 | `config` | Name of the configuration that the pass runs: its TOML file name without `.toml`. |
 | `stage` | A stage of a pass. Refer to [Stages](#stages), and to [How a pass ends](#how-a-pass-ends) for the stage of a `pass_finished` record. |
-| `counts` | Counts of the executions of the pass, by name. Refer to [Counts](#counts). |
-| `unavailable` | Names of the counts that the producer could not measure. Refer to [Unavailable values](#unavailable-values). |
+| `counts` | Counts of the executions of the pass, by name, each `null` when the producer could not measure it. Refer to [Counts](#counts). |
 | `duration_ms` | Milliseconds from the start of the pass, which its `pass_started` record marks, to the fact that the record states. Measured with a monotonic clock, so a change of the wall clock does not change it. |
 | `reason` | Why the record has its status: `code`, a [reason code](#reason-codes), and, for an error, `details`, whose `error_type` is the error's class name. A reason has no field for the error's message. |
 
@@ -99,13 +98,13 @@ Value formats:
   a digit, or is `sk-` or `sk-or-v1-` followed by exactly 32 or 64 lowercase
   hexadecimal digits, so a lowercase name such as `sk-research-east` is not
   taken for one.
-- `seq`, `duration_ms` and each count in `counts` are integers from 0 to
-  9007199254740991 (2^53 - 1), the top of the integer range that RFC 8259
-  calls interoperable: a reader that reads numbers as doubles holds every
-  integer up to it exactly. `true` and `false` are not integers.
-- `counts` is an object whose names are [counts](#counts). `unavailable` is a
-  list of distinct count names. `reason` has `code` and, optionally,
-  `details`, and `details` has `error_type` only.
+- `seq`, `duration_ms` and each measured count in `counts` are integers from
+  0 to 9007199254740991 (2^53 - 1), the top of the integer range that
+  RFC 8259 calls interoperable: a reader that reads numbers as doubles holds
+  every integer up to it exactly. `true` and `false` are not integers.
+- `counts` is an object that gives every [count](#counts), as an integer or
+  `null`. `reason` has `code` and, optionally, `details`, and `details` has
+  `error_type` only.
 - Timestamps (`observed_at`) are UTC with exactly millisecond precision, in
   the form `YYYY-MM-DDTHH:MM:SS.mmmZ`, such as `2026-11-10T08:00:00.000Z`, so
   they sort correctly as text.
@@ -128,7 +127,7 @@ each required field that is missing.
 | `context_finished` | None | None |
 | `evidence` | None | None |
 | `delivery` | None | None |
-| `pass_finished` | `pass_id`, `seq` | `config`, `stage`, `counts`, `unavailable`, `duration_ms`, `reason` |
+| `pass_finished` | `pass_id`, `seq` | `config`, `stage`, `counts`, `duration_ms`, `reason` |
 | `probe` | None | None |
 
 ## How a record identifies what it describes
@@ -143,7 +142,8 @@ each required field that is missing.
   is one configuration processed once by one invocation of Blueprint, so an
   invocation with several configurations runs several passes. A run of
   attribution, in the sense of one processing cycle with a start, an end and
-  an outcome, is a pass. No field links the passes of one invocation.
+  an outcome, is a pass, and [How a pass ends](#how-a-pass-ends) gives how it
+  ends. No field links the passes of one invocation.
   - `pass_id` is new for each pass. Blueprint makes it from a random UUID, as
     32 lowercase hexadecimal digits.
   - `seq` is the position of the record among the records of its pass, from
@@ -210,19 +210,8 @@ The statuses mean:
   - `failed`: the output rejected the write, the write failed, or a read-back
     did not find the result stored.
   - `uncertain`: the outcome of the write is unknown, such as after a timeout.
-- `pass_finished`: an interrupted pass is `interrupted`, and a pass that
-  raised an error is `failed`, and so is a pass whose discovery did not
-  complete, whatever its counts. [How a pass ends](#how-a-pass-ends) gives the
-  stage and reason of each status.
-  - `succeeded`: discovery completed, at least one result reached an output,
-    every result reached an output, and no execution failed.
-  - `partial`: at least one result reached an output, and at least one
-    execution failed or at least one result reached no output.
-  - `failed`: the pass raised an error, discovery did not complete, or the
-    pass started executions and no result reached an output.
-  - `interrupted`: an interrupt, such as Ctrl-C, stopped the pass.
-  - `no_work`: discovery completed and returned no executions.
-  - `skipped`: the configuration never ran.
+- `pass_finished`: [How a pass ends](#how-a-pass-ends) gives the meaning,
+  stage and reason code of each status.
 - `probe`:
   - `ok`: the component answered and reported itself healthy.
   - `failed`: the component answered and reported itself unhealthy.
@@ -258,17 +247,15 @@ An execution counts in at most one of `attributed`, `failed` and
 the record is written, such as one that an interrupt stopped, counts in
 `started` only. There is no `attempted` count.
 
-## Unavailable values
+## Unmeasured counts
 
-A count that the producer could not measure is not given as 0: it is left out
-of `counts` and listed in `unavailable`. For example, when discovery failed or
-did not complete, the number of executions is unknown, so `discovered` is in
-`unavailable`.
+A count that the producer could not measure is `null`, never `0`. For example,
+when discovery failed or did not complete, the number of executions is
+unknown, so `discovered` is `null`.
 
-A record with `counts` or `unavailable` names each count in exactly one of
-them, and `validate_record` rejects a count that is in both or in neither. A
-`pass_finished` record without `counts` and `unavailable`, such as that of a
-`skipped` pass, has no counts.
+A record with `counts` gives every count, and `validate_record` rejects one
+that leaves a count out. A `pass_finished` record without `counts`, such as
+that of a `skipped` pass, has no counts.
 
 ## Reason codes
 
@@ -293,27 +280,12 @@ them, and `validate_record` rejects a count that is in both or in neither. A
 | `partial` | None | `no_output_accepted` | At least one result reached an output, no execution failed, and at least one result reached no output. |
 | `failed` | None | `contexts_failed`, `no_output_accepted` or `session_conflict` | The pass started executions and no result reached an output. The code is chosen in the same order as for `partial`, and is `session_conflict` when every execution conflicted. |
 | `failed` | `discover` | `discovery_incomplete` | Discovery did not complete, so the number of executions is unknown, even if the pass processed what discovery returned. |
-| `failed` | The stage reached | `exception`, `missing_file`, `permission_denied` or `timeout` | The pass raised an error. With `discover` and `discovered` in `unavailable`, discovery itself failed, so the number of executions is unknown. |
+| `failed` | The stage reached | `exception`, `missing_file`, `permission_denied` or `timeout` | The pass raised an error. With `discover` and a `null` `discovered`, discovery itself failed, so the number of executions is unknown. |
 | `interrupted` | The stage reached | None | An interrupt, such as Ctrl-C, stopped the pass. Its counts are those of the moment it stopped. |
 | `skipped` | None | None | The configuration never ran. |
 
 When more than one row fits, an interrupted pass or one that raised an error
 comes first, then incomplete discovery, then the counts.
-
-In terms of how a run of attribution ends, the statuses are:
-
-| The run | Status |
-| --- | --- |
-| Completed: discovery completed, at least one result reached an output, every result reached an output, and no execution failed | `succeeded` |
-| Completed with processing errors: discovery completed, at least one result reached an output, and at least one execution failed or at least one result reached no output | `partial` |
-| Failed: the pass raised an error, discovery did not complete, or the pass started executions and no result reached an output | `failed` |
-| Interrupted: an interrupt, such as Ctrl-C, stopped the pass | `interrupted` |
-| Found no work: discovery completed and returned no executions | `no_work` |
-| Never ran, because an earlier configuration of the same invocation failed | `skipped` |
-
-When more than one row fits, the row is chosen as for
-[How a pass ends](#how-a-pass-ends): an interrupt or an error first, then
-incomplete discovery, then the counts.
 
 A `pass_started` record without a `pass_finished` record of the same pass
 says only that the pass started: the pass may still be running, or may have
