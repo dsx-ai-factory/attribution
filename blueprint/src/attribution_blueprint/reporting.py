@@ -19,7 +19,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from io import FileIO
 from time import monotonic_ns
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from loguru import logger
 from opentelemetry import metrics
@@ -35,8 +35,10 @@ from attribution_blueprint.operations import (
     Kind,
     OperationalRecord,
     ReasonCode,
+    SkippedEventReason,
     Stage,
     error_reason,
+    is_count,
     is_label,
     new_record,
     validate_record,
@@ -309,8 +311,23 @@ def _contained(method: Callable[..., None]) -> Callable[..., None]:
     return contained
 
 
+@runtime_checkable
+class SkipCountingAdapter(Protocol):
+    """An execution context adapter that counts the events that its last discovery skipped on purpose.
+
+    Once a discovery returns, ``last_discovery_stats`` counts the events of each
+    ``attribution_blueprint.operations.SkippedEventReason`` that it read and did not return. Operational reporting
+    gives these counts as ``skipped_events`` in the pass's ``pass_finished`` record.
+    """
+
+    last_discovery_stats: Mapping[str, int]
+
+
 class PassReporter:
-    """Report one pass in operational status records and metrics, as the orchestrator tells it: its start and end."""
+    """Report one pass in operational status records and metrics, as the orchestrator tells it: its start and end.
+
+    A pass whose configuration never ran is reported by ``skipped`` instead.
+    """
 
     def __init__(
         self,
@@ -326,6 +343,7 @@ class PassReporter:
         self._pass_id: str | None = None
         self._metrics = PassMetrics(installation=settings.installation_id, config=self._config)
         self._adapters = adapters
+        self._counting = [adapter for adapter in adapters if isinstance(adapter, SkipCountingAdapter)]
         self._seq = 0
         self._started_ns = monotonic_ns()
         self._stage = Stage.DISCOVER
@@ -337,6 +355,13 @@ class PassReporter:
         self._pass_id = uuid.uuid4().hex  # inside the boundary, so a failure drops the record and is counted
         self._emit(Kind.PASS_STARTED, "started")
         self._metrics.started()
+
+    @_contained
+    def skipped(self) -> None:
+        """Report that the configuration of the pass never ran, as the only record of the pass."""
+        self._pass_id = uuid.uuid4().hex
+        self._emit(Kind.PASS_FINISHED, "skipped")
+        self._metrics.skipped()
 
     @_contained
     def discovered(self, stats: Mapping[str, int]) -> None:
@@ -356,6 +381,8 @@ class PassReporter:
     def pass_finished(self, stats: Mapping[str, int], *, error: BaseException | None = None) -> None:
         """Report how the pass ended: interrupted, stopped by ``error``, discovery incomplete, or as ``stats`` say."""
         fields: dict[str, object] = {"counts": self._pass_counts(stats)}
+        if self._counting:
+            fields["skipped_events"] = self._skipped_events()
         if isinstance(error, KeyboardInterrupt):
             self._finish("interrupted", stage=self._stage, **fields)
             return
@@ -373,6 +400,22 @@ class PassReporter:
     def _pass_counts(self, stats: Mapping[str, int]) -> dict[str, int | None]:
         """Return the pass's ``counts`` from its run statistics, with ``discovered`` None when it was not measured."""
         return {name: self._discovered if name is Count.DISCOVERED else stats[name] for name in Count}
+
+    def _skipped_events(self) -> dict[str, int | None]:
+        """Return the counts of the events that discovery skipped, by reason, summed over the adapters.
+
+        Each is None when discovery did not return or did not complete. A reason is None when an adapter gives no
+        mapping, leaves the reason out, or gives it a count that records do not accept.
+        """
+        if self._discovered is None:
+            return dict.fromkeys(SkippedEventReason)
+        given = [adapter.last_discovery_stats for adapter in self._counting]
+        return {
+            reason: sum(stats[reason] for stats in given)
+            if all(isinstance(stats, Mapping) and is_count(stats.get(reason)) for stats in given)
+            else None
+            for reason in SkippedEventReason
+        }
 
     def _finish(self, status: str, **fields: object) -> None:
         duration_ms = (monotonic_ns() - self._started_ns) // _NS_PER_MS
@@ -410,6 +453,15 @@ def pass_observer(
     if settings is None:
         return NO_REPORTING
     return PassReporter(settings, logs.get(settings.log_file), config_name, adapters)
+
+
+def report_skipped(settings: ReportingSettings | None, logs: RecordLogs, config_name: str | None) -> None:
+    """Report that a configuration never ran, if reporting is on, as a pass with one record.
+
+    ``config_name`` is None without a configuration file. A name that is not a label is left out with a warning.
+    """
+    if settings is not None:
+        PassReporter(settings, logs.get(settings.log_file), config_name, ()).skipped()
 
 
 def pass_outcome(stats: Mapping[str, int]) -> tuple[str, ReasonCode | None]:
