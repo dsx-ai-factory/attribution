@@ -802,7 +802,7 @@ that Blueprint already has, and do not count the same thing twice:
 | Existing signal | What it gives | Pass records and metrics |
 | --- | --- | --- |
 | `AttributionOrchestrator.last_run_stats` | The counts of the executions of each pass, which also decide the exit code | Give these counts as `counts`, with its `attempted` as `discovered` when discovery completed |
-| The `discovery_incomplete` flag of the execution context adapters | That discovery did not complete, which also makes the exit code `1` | End the pass `failed` with `discovery_incomplete`, and list `discovered` as unavailable |
+| The `discovery_incomplete` flag of the execution context adapters | That discovery did not complete, which also makes the exit code `1` | End the pass `failed` with `discovery_incomplete`, and give `discovered` as `null` |
 | [Connector metrics](#connector-metrics), such as `attribution.connector.requests` | Requests, successes and errors of each connector | Leave them unchanged, beside the pass metrics |
 | `attribution.reporting.dropped` and `attribution.reporting.last_dropped.timestamp` | Records that reporting dropped | Keep their names and values |
 | The `Attribution complete: N/M execution contexts succeeded.` line logged after a pass whose discovery returned executions. With more than one configuration, when none fails and their discovery returned executions, the command then logs one more with the totals of its passes | The executions that discovery returned (`M`) and those that succeeded (`N`) | Leave it unchanged. When discovery completed, `M` is `discovered` and `N` is `succeeded` of the pass. The line with the totals maps to no single pass |
