@@ -1252,9 +1252,10 @@ NO_SKIPS = {"filtered": 0, "malformed": 0, "redeliveries": 0, "superseded": 0}
         pytest.param({**NO_SKIPS, "filtered": False}, {**NO_SKIPS, "filtered": None}, id="count-false"),
         pytest.param({**NO_SKIPS, "filtered": -1}, {**NO_SKIPS, "filtered": None}, id="count-negative"),
         pytest.param({**NO_SKIPS, "filtered": 2**53}, {**NO_SKIPS, "filtered": None}, id="count-above-max"),
+        pytest.param(NO_SKIPS, NO_SKIPS, id="nothing-skipped"),
     ],
 )
-def test_a_skip_count_that_the_adapter_leaves_out_or_that_records_do_not_accept_is_null_and_the_others_are_kept(
+def test_each_skipped_event_count_is_kept_and_one_that_the_adapter_leaves_out_or_records_do_not_accept_is_null(
     cli_env, tmp_path, mocker, stats, skipped
 ):
     settings = {"eca.last_discovery_stats": stats}
@@ -1266,21 +1267,6 @@ def test_a_skip_count_that_the_adapter_leaves_out_or_that_records_do_not_accept_
             "status": "succeeded",
             "counts": {"discovered": 1, "started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0},
             "skipped_events": skipped,
-        },
-        [],
-    )
-
-
-def test_a_skip_counting_adapter_that_skipped_nothing_reports_0_for_each_reason(cli_env, tmp_path, mocker):
-    settings = {"eca.last_discovery_stats": NO_SKIPS}
-
-    assert _stubbed_pass(mocker, tmp_path, settings) == 0
-
-    assert (_pass_end(tmp_path / "records.jsonl"), cli_env.warnings) == (
-        {
-            "status": "succeeded",
-            "counts": {"discovered": 1, "started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0},
-            "skipped_events": {"filtered": 0, "malformed": 0, "redeliveries": 0, "superseded": 0},
         },
         [],
     )
