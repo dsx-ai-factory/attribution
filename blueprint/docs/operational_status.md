@@ -509,8 +509,9 @@ Blueprint writes no record for these runs, so it cannot report them:
 - A Kubernetes CronJob run that was skipped, such as under
   `concurrencyPolicy: Forbid`.
 - A batch job that was cancelled before it ran.
-- A configuration whose setting is invalid, or a command with an invalid
-  argument, which stops with exit code 2 before the pass starts.
+- A configuration that fails before its pass starts, as
+  [How Blueprint ends a pass](#how-blueprint-ends-a-pass) gives, or a command
+  with an invalid argument.
 
 Detecting these needs a check outside Blueprint that expects the records of a
 pass on a schedule.
