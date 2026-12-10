@@ -374,7 +374,10 @@ def test_a_pass_shows_each_reason_of_the_events_that_its_discovery_skipped_with_
     }
     cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW, "q": WINDOW}, section, settings).argv)
 
-    shown = {point.attributes["reason"]: point.value for point in metric_points(SKIPPED, installation="skips")}
+    shown = {
+        point.attributes["reason"]: point.value for point in metric_points(SKIPPED, installation="skips", config="p")
+    }
     assert shown == {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": 4}
+    assert metric_points(SKIPPED, installation="skips", config="q") == []
     labels = {frozenset(point.attributes) for point in metric_points(SKIPPED, installation="skips")}
     assert labels == {frozenset({"installation", "config", "reason"})}
