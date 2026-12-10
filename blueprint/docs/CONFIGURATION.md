@@ -990,9 +990,8 @@ Each configuration has 4 `running` series. The duration bucket bounds are
 
 `attribution.pass.running` shows the stage that the `stage_ms` of the pass
 counts it in, as [Stage durations](./operational_status.md#stage-durations)
-gives it, from right after its `pass_started` record. Right after its
-`pass_finished` record, every stage is 0. It shows where a pass that stopped
-advancing waits.
+gives it, from right after its `pass_started` record. It shows where a pass
+that stopped advancing waits.
 
 `attribution.stage.duration` records the
 [stage durations](./operational_status.md#stage-durations) of the records, in
