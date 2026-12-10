@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import contextlib
+import dataclasses
 import errno
 import io
 import json
@@ -14,19 +15,23 @@ import uuid
 from functools import partial
 from io import FileIO
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import DEFAULT, MagicMock
 
 import pytest
 from loguru import logger
 
-from attribution_blueprint import cli, reporting
+from attribution_blueprint import cli, observer, reporting
+from attribution_blueprint.connectors.attribution import AttributorConflictError
+from attribution_blueprint.connectors.execution_contexts.slurm import SlurmExecutionContextAdapter
+from attribution_blueprint.mca import build_config
 from attribution_blueprint.operations import OperationalRecord
+from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.reporting import RecordLog, RecordLogs
 from attribution_blueprint.types import Source
 
 from .test_operations_credentials import PASSWORD
 from .test_operations_records import TOKEN
-from .test_orchestrator import _ListOutput, _make_attribution_mock, _make_ctx, _make_obs, _make_pipeline
+from .test_orchestrator import _make_attribution_mock, _make_ctx, _make_obs
 
 RECORD: OperationalRecord = {
     "schema_version": "1",
@@ -61,7 +66,9 @@ NO_INSTALLATION_ID = "reporting.installation_id is required when any reporting s
 BAD_INSTALLATION_ID = f"reporting.installation_id must be {LABEL_RULE}"
 BAD_PATH = f"reporting.path must be {LABEL_RULE}"
 BAD_LOG_FILE = "reporting.log_file must be a non-empty file path; leave it out to report to stderr"
-WINDOW = '[eca.slurm]\nstart_time = "2026-05-01T00:00:00Z"\nend_time = "2026-05-01T01:00:00Z"\n'
+REPORTING = '[reporting]\ninstallation_id = "site-a"'
+RECORDS = f'{REPORTING}\nlog_file = "records.jsonl"'  # in the directory the CLI runs in
+UNWRITABLE = f'{REPORTING}\nlog_file = "missing-dir/records.jsonl"'
 # logger.add, but no LOGURU_* variable in the shell changes what a sink keeps once the caller gives level and filter
 _add_sink = partial(
     logger.add, format="{message}", colorize=False, serialize=False, backtrace=True, diagnose=True, enqueue=False
@@ -402,7 +409,10 @@ class _Logged:
 
 @pytest.fixture
 def cli_env(monkeypatch, tmp_path, mocker):
-    """Run the CLI in ``tmp_path`` on a stub pipeline whose pass succeeds, without NVAB_ or ATTRIBUTION_ variables.
+    """Run the CLI in ``tmp_path``, without NVAB_ or ATTRIBUTION_ variables.
+
+    A configuration that selects no jobs runs on Slurm, whose discovery then returns no jobs and runs no ``sacct``,
+    so its pass finds no work and exits 0.
 
     Yield what the CLI logs, kept by an ``_add_sink`` sink with its own level and filter, added after the CLI's logging
     setup, so no LOGURU_* variable changes what it keeps. The CLI's next logging setup removes the sink, and the end
@@ -411,7 +421,6 @@ def cli_env(monkeypatch, tmp_path, mocker):
     monkeypatch.chdir(tmp_path)
     for name in [name for name in os.environ if name.startswith(("NVAB_", "ATTRIBUTION_"))]:
         monkeypatch.delenv(name)
-    mocker.patch.object(cli, "AttributionOrchestrator").return_value.last_run_stats = {"attempted": 1, "succeeded": 1}
     configure = cli._configure_logging
     logged = _Logged()
     sinks: list[int] = []
@@ -541,13 +550,13 @@ def test_a_log_file_that_names_a_later_configuration_file_gets_the_record_and_st
     assert json.loads((tmp_path / "b.toml").read_text().splitlines()[-1])["config"] == "a"
 
 
-def test_each_pass_reports_its_start_with_its_own_identity_before_it_discovers_work(cli_env, tmp_path):
+def test_each_pass_reports_its_start_with_its_own_identity_before_it_discovers_work(cli_env, tmp_path, mocker):
     log_file = tmp_path / "records.jsonl"
     (tmp_path / "daily.toml").write_text(_reporting_section(log_file, 'path = "test"'))
     (tmp_path / "hourly.toml").write_text(_reporting_section(log_file))
     lines_at_discovery: list[int] = []
-    analyze = cli.AttributionOrchestrator.return_value.analyze
-    analyze.side_effect = lambda **_: lines_at_discovery.append(len(_records(log_file)))
+    discover = mocker.patch.object(SlurmExecutionContextAdapter, "discover", return_value=[])
+    discover.side_effect = lambda: lines_at_discovery.append(len(_records(log_file))) or DEFAULT
 
     assert cli.main(["--config", "daily.toml", "--config", "hourly.toml"]) == 0
 
@@ -595,13 +604,15 @@ def test_a_pass_without_a_label_for_its_configuration_reports_no_config_and_warn
 
 
 @pytest.mark.parametrize("section", ["", "[reporting]\n"], ids=["no-section", "empty-section"])
-def test_reporting_off_writes_no_record_and_logs_nothing_about_reporting(cli_env, tmp_path, capsys, section):
+def test_reporting_off_writes_no_record_and_logs_nothing_about_reporting(cli_env, tmp_path, mocker, capsys, section):
     (tmp_path / "nightly run.toml").write_text(section)  # not a label, which reporting would warn about
+    orchestrator = mocker.spy(cli, "AttributionOrchestrator")
 
     assert cli.main(["--config", "nightly run.toml"]) == 0
 
     assert '"kind":' not in capsys.readouterr().err
     assert not cli_env.mention("operational")
+    assert orchestrator.call_args.kwargs["observer"] is observer.NO_REPORTING
 
 
 @pytest.mark.parametrize(
@@ -622,13 +633,16 @@ def test_a_record_that_fails_to_build_is_warned_once_by_its_class_and_counted_wh
     assert not cli_env.mention("reporting bug")
 
 
-def test_the_drop_warnings_of_each_log_name_the_configs_of_its_passes_so_far_once_each_in_order(cli_env, tmp_path):
+def test_the_drop_warnings_of_each_log_name_the_configs_of_its_passes_so_far_once_each_in_order(
+    cli_env, tmp_path, mocker
+):
     shared, missing = tmp_path / "shared", tmp_path / "missing"
     shared.mkdir()
     for name, log_dir in [("a", shared), ("b", missing), ("c", shared), (TOKEN, missing)]:
         (tmp_path / f"{name}.toml").write_text(_reporting_section(log_dir / "records.jsonl"))
     # each pass removes the shared log's directory after its record, so only the first record to that log is written
-    cli.AttributionOrchestrator.return_value.analyze.side_effect = lambda **_: shutil.rmtree(shared, ignore_errors=True)
+    discover = mocker.patch.object(SlurmExecutionContextAdapter, "discover", return_value=[])
+    discover.side_effect = lambda: shutil.rmtree(shared, ignore_errors=True) or DEFAULT
 
     assert cli.main([f"--config={name}.toml" for name in ["a", "b", "c", TOKEN, "a"]]) == 0
 
@@ -642,30 +656,84 @@ def test_the_drop_warnings_of_each_log_name_the_configs_of_its_passes_so_far_onc
     assert not cli_env.mention(TOKEN)
 
 
-def _attribute(mocker, config, toml: str) -> tuple:
-    """Run the CLI on a real orchestrator with stub connectors: two workload attempts, and the second verdict fails."""
-    config.write_text(toml)
-    eca = MagicMock()
-    eca.discover_by_time_range.return_value = [_make_ctx("1"), _make_ctx("2")]
-    collector = MagicMock(source=Source.APPLOG)
-    collector.collect.return_value = [_make_obs(Source.APPLOG)]
-    attribution = _make_attribution_mock()
-    attribution.get_attribution.side_effect = [{"verdict": {}}, RuntimeError("verdict failed")]
-    output = _ListOutput()
-    pipeline = _make_pipeline(eca, [collector], attribution=attribution, output=output)
-    mocker.patch.object(cli, "AttributionOrchestrator", return_value=pipeline)
-    code = cli.main(["--config", str(config)])
-    return code, pipeline.last_run_stats, pipeline.last_run_summaries, output.entries
+class _StubbedRun:
+    """One CLI run of the configuration ``config`` on the real orchestrator, with stub connectors.
+
+    ``config`` holds ``section`` and selects four jobs, with the outcomes of ``_mixed_outcomes``. Each connector is a
+    child of one mock, so ``mock_calls`` keeps every call to a connector in order. The configuration's ``reporting``
+    and the CLI's check for incomplete discovery stay real.
+    """
+
+    def __init__(self, mocker, config: Path, section: str) -> None:
+        config.write_text(f'{section}\n[eca.slurm]\nids = "1,2,3,4"\n')
+        self.argv = ["--config", str(config)]
+        self.stubs = MagicMock()
+        self.stubs.attach_mock(_make_attribution_mock(), "attribution")
+        self.stubs.configure_mock(
+            **{
+                "eca.discovery_incomplete": False,
+                "collector.source": Source.APPLOG,
+                "collector.collect.return_value": [_make_obs(Source.APPLOG)],
+                **_mixed_outcomes(),
+            }
+        )
+        self.passes: list[AttributionOrchestrator] = []
+        mocker.patch.object(cli, "build_config", side_effect=self.build_config)
+        mocker.patch.object(cli, "AttributionOrchestrator", side_effect=self.orchestrator)
+
+    def build_config(self, merged: dict):
+        return dataclasses.replace(
+            build_config(merged),
+            execution_context_adapters=[self.stubs.eca],
+            log_connectors=[self.stubs.collector],
+            metrics_connectors=[],
+            attribution=self.stubs.attribution,
+            outputs=[self.stubs.output],
+        )
+
+    def orchestrator(self, *args, **kwargs) -> AttributionOrchestrator:
+        """Build the real orchestrator with the CLI's arguments, including its observer."""
+        self.passes.append(AttributionOrchestrator(*args, **kwargs))
+        return self.passes[-1]
+
+    def seen(self) -> tuple[list, list]:
+        """Return every call to a connector, in order, and the run statistics and summaries of each pass."""
+        return self.stubs.mock_calls, [(p.last_run_stats, p.last_run_summaries) for p in self.passes]
 
 
-@pytest.mark.parametrize("log_file", ["records.jsonl", "missing-dir/records.jsonl"], ids=["writable", "unwritable"])
-def test_verdicts_outputs_counters_and_the_exit_code_are_the_same_with_reporting_on_or_off(
-    cli_env, tmp_path, mocker, log_file
+def _break_reporting(mocker) -> None:
+    mocker.patch.object(reporting, "new_record", side_effect=RuntimeError("reporting bug"))
+
+
+def _mixed_outcomes() -> dict[str, object]:
+    """Four executions: delivered, without a verdict, with a verdict that no output accepted, and conflicted."""
+    return {
+        "eca.discover_by_ids.return_value": [_make_ctx("1"), _make_ctx("2"), _make_ctx("3"), _make_ctx("4")],
+        "attribution.create_attributor.side_effect": ["attr-1", "attr-2", "attr-3", AttributorConflictError("4")],
+        "attribution.get_attribution.side_effect": [{"verdict": {}}, RuntimeError("no verdict"), {"verdict": {}}],
+        "output.write.side_effect": [None, RuntimeError("output down")],
+    }
+
+
+@pytest.mark.parametrize(
+    ("section", "break_reporting", "proof"),
+    [
+        pytest.param(REPORTING, lambda mocker: None, '"kind":"pass_started"', id="on"),
+        pytest.param(UNWRITABLE, lambda mocker: None, FIRST_DROP + "FileNotFoundError", id="log-unwritable"),
+        pytest.param(RECORDS, _break_reporting, FIRST_DROP + "RuntimeError", id="reporting-raises"),
+    ],
+)
+def test_selected_jobs_verdicts_outputs_counters_and_the_exit_code_are_the_same_with_reporting_on_or_off(
+    cli_env, tmp_path, mocker, capsys, section, break_reporting, proof
 ):
-    with_reporting = _attribute(mocker, tmp_path / "on.toml", _reporting_section(tmp_path / log_file, WINDOW))
+    off = _StubbedRun(mocker, tmp_path / "off.toml", "")
+    off_code = cli.main(off.argv)
+    break_reporting(mocker)
+    on = _StubbedRun(mocker, tmp_path / "on.toml", section)
 
-    assert with_reporting == _attribute(mocker, tmp_path / "off.toml", WINDOW)
-    assert with_reporting[:2] == (0, {"attempted": 2, "succeeded": 1, "conflicted": 0})
+    assert (cli.main(on.argv), on.seen()) == (off_code, off.seen())
+    assert [stats for stats, _ in off.seen()[1]] == [{"attempted": 4, "succeeded": 1, "conflicted": 1}]
+    assert (off_code, proof in capsys.readouterr().err + "".join(cli_env.texts)) == (0, True)
 
 
 def test_the_logs_close_before_the_final_metrics_push(cli_env, mocker):
