@@ -1024,13 +1024,17 @@ def test_the_logs_close_before_the_final_metrics_push(cli_env, mocker):
 
 
 @pytest.mark.parametrize(
-    ("instrument", "update"),
-    [pytest.param("_dropped", "add", id="counter"), pytest.param("_last_drop", "set", id="gauge")],
+    ("instrument", "update", "other", "other_update"),
+    [
+        pytest.param("_dropped", "add", "_last_drop", "set", id="counter"),
+        pytest.param("_last_drop", "set", "_dropped", "add", id="gauge"),
+    ],
 )
 def test_only_the_first_failure_of_the_drop_metrics_of_each_log_is_warned_by_its_class_and_the_pass_continues(
-    cli_env, tmp_path, mocker, instrument, update
+    cli_env, tmp_path, mocker, instrument, update, other, other_update
 ):
-    mocker.patch.object(reporting, instrument, **{f"{update}.side_effect": RuntimeError("drop metrics bug")})
+    failing = mocker.patch.object(reporting, instrument, **{f"{update}.side_effect": RuntimeError("drop metrics bug")})
+    kept = mocker.spy(getattr(reporting, other), other_update)
     configs = {name: f"{_reporting_section(f'missing-dir/{name}.jsonl')}\n{WINDOW}" for name in ("a", "b")}
 
     assert cli.main(_StubbedRun(mocker, tmp_path / "configs", configs, "", {}).argv) == 0
@@ -1043,5 +1047,6 @@ def test_only_the_first_failure_of_the_drop_metrics_of_each_log_is_warned_by_its
         "operational reporting dropped records: 2 (config: a)",
         "operational reporting dropped records: 2 (config: b)",
     ]
+    assert kept.call_count == getattr(failing, update).call_count  # each drop still updates the other metric
     assert not cli_env.mention("drop metrics bug")
     assert not cli_env.mention("missing-dir")
