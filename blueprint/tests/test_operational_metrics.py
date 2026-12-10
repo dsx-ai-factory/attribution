@@ -113,8 +113,9 @@ def test_pass_metrics_carry_only_bounded_labels_and_no_identifier_or_unlabelled_
     labelled = _labelled(reader, "labels")
     assert {name for name, _ in labelled} == {PASSES, LAST_STARTED, LAST_FINISHED}
     keys = {key for _, attributes in labelled for key in attributes}
-    assert keys == {"installation", "status", "reason", "stage"}
-    assert all(is_label(value) for _, attributes in labelled for value in attributes.values())
+    assert keys == {"installation", "config", "status", "reason", "stage"}
+    assert {attributes["config"] for _, attributes in labelled} == {""}
+    assert all(is_label(value) for _, attributes in labelled for key, value in attributes.items() if key != "config")
 
 
 def test_passes_whose_records_cannot_be_built_set_no_pass_metric(cli_env, reader, tmp_path, mocker):

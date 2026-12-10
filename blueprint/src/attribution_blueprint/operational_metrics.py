@@ -85,7 +85,7 @@ def _contained(method: Callable[..., None]) -> Callable[..., None]:
                 logger.warning(
                     "operational metrics failed, the metrics of this pass may be incomplete: {} (config: {})",
                     type(error).__name__,
-                    self._labels.get("config", NO_VALUE),
+                    self._labels["config"] or NO_VALUE,
                 )
 
     return contained
@@ -95,10 +95,8 @@ class PassMetrics:
     """Export one pass's start and end, with the values of its records."""
 
     def __init__(self, *, installation: str, config: str | None) -> None:
-        """Label the metrics of the pass with ``installation``, and with ``config`` when it is set."""
-        self._labels = {"installation": installation}
-        if config is not None:
-            self._labels["config"] = config
+        """Label the metrics of the pass with ``installation`` and with ``config``, empty when it is None."""
+        self._labels = {"installation": installation, "config": "" if config is None else config}
         self._failed = False
 
     @_contained
