@@ -130,9 +130,9 @@ methods do nothing. With a reporting `installation_id` set, it passes an
 observer that writes the operational status records of the pass. That observer
 also writes a `heartbeat` record every `heartbeat_seconds` from a daemon
 thread, from the start of the pass until it ends, and a lock of the pass
-serializes those writes with the orchestrator's calls. Such an observer
-reports one pass only, so the CLI builds an orchestrator and an observer for
-each pass.
+serializes those writes with the pass's other records and its progress. Such
+an observer reports one pass only, so the CLI builds an orchestrator and an
+observer for each pass.
 
 ## Connector frameworks
 
