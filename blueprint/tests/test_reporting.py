@@ -1386,7 +1386,7 @@ def test_an_execution_whose_start_is_dropped_gets_no_end_record_with_the_identit
     finished = _of_kind(tmp_path / "records.jsonl", "context_finished")
     assert ([record["execution"] for record in finished], cli_env.warnings) == (
         [{"context_id": "1", "job_id": "1"}],
-        [FIRST_DROP + "RuntimeError (config: p)", "operational reporting dropped records: 4 (config: p)"],
+        [FIRST_DROP + "RuntimeError (config: p)", "operational reporting dropped records: 2 (config: p)"],
     )
 
 

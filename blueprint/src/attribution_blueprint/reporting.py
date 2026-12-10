@@ -406,7 +406,8 @@ class PassReporter:
         self._counting = [adapter for adapter in adapters if isinstance(adapter, SkipCountingAdapter)]
         self._seq = 0
         self._clock = _StageClock(Stage.DISCOVER)
-        # None between executions, so an event of an execution whose start failed raises, and is dropped and counted.
+        # None between executions; the end of an execution whose start was dropped cannot be built, so it is dropped and
+        # counted too.
         self._execution: _Execution | None = None
         self._stage = Stage.DISCOVER
         self._discovered: int | None = None
@@ -442,7 +443,8 @@ class PassReporter:
     def entered(self, stage: Stage) -> None:
         """Note the stage of the execution in processing."""
         self._enter(stage)
-        self._execution.clock.enter(stage)
+        if self._execution is not None:
+            self._execution.clock.enter(stage)
 
     @_contained
     def context_finished(self, outcome: Count, error: Exception | None = None) -> None:
