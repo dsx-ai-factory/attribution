@@ -35,6 +35,7 @@ class Kind(StrEnum):
     CONTEXT_STARTED = "context_started"
     CONTEXT_FINISHED = "context_finished"
     EVIDENCE = "evidence"
+    INGESTION = "ingestion"
     DELIVERY = "delivery"
     PASS_FINISHED = "pass_finished"
     PROBE = "probe"
@@ -69,9 +70,16 @@ class Count(StrEnum):
 
 
 class EvidenceCount(StrEnum):
-    """A count of what one evidence source collected for one execution."""
+    """A count of the observations that one evidence source collected for one execution, or of what became of them."""
 
     OBSERVATIONS_COLLECTED = "observations_collected"
+    OBSERVATIONS_INVALID = "observations_invalid"
+    OBSERVATIONS_REJECTED = "observations_rejected"
+    OBSERVATIONS_DUPLICATE = "observations_duplicate"
+    OBSERVATIONS_UNCERTAIN = "observations_uncertain"
+    ENTRIES_ACCEPTED = "entries_accepted"
+    ENTRIES_FILTERED = "entries_filtered"
+    ENTRIES_DROPPED = "entries_dropped"
 
 
 class ReasonCode(StrEnum):
@@ -114,6 +122,7 @@ STATUSES_BY_KIND: dict[str, frozenset[str]] = {
     Kind.CONTEXT_STARTED.value: frozenset({"started"}),
     Kind.CONTEXT_FINISHED.value: frozenset({"attributed", "failed", "conflicted"}),
     Kind.EVIDENCE.value: frozenset({"ok", "empty", "partial", "collection_failed"}),
+    Kind.INGESTION.value: frozenset({"accepted", "partial", "failed", "none_accepted", "not_sent"}),
     Kind.DELIVERY.value: frozenset({"acknowledged", "verified", "failed", "uncertain"}),
     Kind.PASS_FINISHED.value: frozenset({"succeeded", "partial", "failed", "interrupted", "no_work", "skipped"}),
     Kind.PROBE.value: frozenset({"ok", "failed", "unreachable"}),
@@ -232,6 +241,9 @@ _FIELDS_BY_KIND: dict[str, _KindFields] = {
     Kind.EVIDENCE.value: _KindFields(
         required=("pass_id", "seq", "execution", "evidence_source", "counts"), optional=("config", "reason")
     ),
+    Kind.INGESTION.value: _KindFields(
+        required=("pass_id", "seq", "execution", "evidence_source", "counts"), optional=("config",)
+    ),
     Kind.PASS_FINISHED.value: _KindFields(
         required=("pass_id", "seq"),
         optional=("config", "stage", "stage_ms", "counts", "skipped_events", "duration_ms", "reason"),
@@ -246,7 +258,10 @@ _STAGES = frozenset(stage.value for stage in Stage)
 _REASON_CODES = frozenset(code.value for code in ReasonCode)
 _COUNTS = tuple(count.value for count in Count)
 # The names of the counts of each kind whose counts are not those of a pass.
-_COUNTS_BY_KIND = {Kind.EVIDENCE.value: tuple(count.value for count in EvidenceCount)}
+_COUNTS_BY_KIND = {
+    Kind.EVIDENCE.value: (EvidenceCount.OBSERVATIONS_COLLECTED.value,),
+    Kind.INGESTION.value: tuple(count.value for count in EvidenceCount),
+}
 _SKIPPED_EVENT_REASONS = tuple(reason.value for reason in SkippedEventReason)
 _REASON_FIELDS = frozenset(Reason.__annotations__)
 _DETAILS_FIELDS = frozenset(ReasonDetails.__annotations__)

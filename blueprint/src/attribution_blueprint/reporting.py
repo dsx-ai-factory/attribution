@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Protocol, cast, runtime_checkable
 
 import requests
 from loguru import logger
+from nvidia_attribution_client import DropReason
 from opentelemetry import metrics
 from urllib3.exceptions import MaxRetryError, ReadTimeoutError
 
@@ -55,7 +56,7 @@ from attribution_blueprint.operations import (
     utc_timestamp,
     validate_record,
 )
-from attribution_blueprint.result import ConnectorReport
+from attribution_blueprint.result import ConnectorReport, IngestionReport
 from attribution_blueprint.types import ExecutionContext
 
 if TYPE_CHECKING:  # a run-time import would register the eca framework early and reorder the MCA help
@@ -76,6 +77,8 @@ _EXECUTION_KEYS = (
 # The HTTP statuses of a source that did not allow a request, and of one that could not serve it then.
 _DENIED_STATUSES = frozenset({HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN})
 _UNAVAILABLE_STATUSES = frozenset({HTTPStatus.TOO_MANY_REQUESTS, *range(500, 600)})
+# The status of the ingestion record of each status of an ingestion report.
+_INGESTION_STATUSES = {"ok": "accepted", "partial": "partial", "error": "failed", "empty": "none_accepted"}
 
 _meter = metrics.get_meter("attribution_blueprint")
 _dropped = _meter.create_counter(
@@ -424,11 +427,12 @@ def _execution_identity(ctx: Mapping[str, object]) -> ExecutionIdentity:
 
 
 class _Execution:
-    """The execution in processing: its identity and the clock of its stages."""
+    """The execution in processing: its identity, the clock of its stages, and its observations not yet sent."""
 
     def __init__(self, ctx: Mapping[str, object]) -> None:
         self.identity = _execution_identity(ctx)
         self.clock = _StageClock(Stage.COLLECT)
+        self.unsent: list[tuple[str, int]] = []  # each evidence source with observations not yet sent, and how many
 
 
 @runtime_checkable
@@ -513,6 +517,9 @@ class PassReporter:
         if self._execution is None:  # its start failed before the execution was noted, so the record cannot name it
             self._log.drop(InvalidRecordError())
             return
+        # First, so that an evidence record that cannot be built does not also lose its source's ingestion record.
+        if report["observation_count"] > 0:
+            self._execution.unsent.append((report["source"], report["observation_count"]))
         status, reason = evidence_outcome(collector, report, error)
         self._emit(
             Kind.EVIDENCE,
@@ -531,14 +538,33 @@ class PassReporter:
             self._execution.clock.enter(stage)
 
     @_contained
+    def ingested(self, report: IngestionReport) -> None:
+        """Report what the Attribution Service did with the observations of one evidence source, if it collected any."""
+        if report["attempted"] == 0:
+            return
+        if self._execution is None:  # its start failed before the execution was noted, so the record cannot name it
+            self._log.drop(InvalidRecordError())
+            return
+        self._execution.unsent.remove((report["source"], report["attempted"]))
+        status, counts = ingestion_outcome(report)
+        self._emit(
+            Kind.INGESTION, status, execution=self._execution.identity, evidence_source=report["source"], counts=counts
+        )
+
+    @_contained
     def context_finished(self, outcome: Count, error: Exception | None = None) -> None:
-        """Report that processing of the execution ended with ``outcome``, which is progress, in the stage it reached."""
+        """Report that processing of the execution ended with ``outcome``, which is progress, in the stage it reached.
+
+        Observations that were never sent are reported ``not_sent`` first.
+        """
         self._progressed()
         execution, self._execution = self._execution, None
         if execution is None:  # its start failed before the execution was noted, so the end record cannot name it
             self._log.drop(InvalidRecordError())
             return
         stage_ms, duration_ms = execution.clock.stop()
+        for source, collected in execution.unsent:
+            self._not_sent(execution.identity, source, collected)
         fields: dict[str, object] = {}
         if error is not None:
             fields["reason"] = error_reason(error_code(error), error)
@@ -641,6 +667,12 @@ class PassReporter:
             for reason in SkippedEventReason
         }
 
+    @_contained
+    def _not_sent(self, execution: ExecutionIdentity, source: str, collected: int) -> None:
+        """Report that the ``collected`` observations of ``source`` were never sent, so every other count is 0."""
+        counts = dict.fromkeys(EvidenceCount, 0) | {EvidenceCount.OBSERVATIONS_COLLECTED: collected}
+        self._emit(Kind.INGESTION, "not_sent", execution=execution, evidence_source=source, counts=counts)
+
     def _finish(self, status: str, **fields: object) -> None:
         stage_ms, duration_ms = self._clock.stop()
         record = self._emit(Kind.PASS_FINISHED, status, stage_ms=stage_ms, duration_ms=duration_ms, **fields)
@@ -732,6 +764,28 @@ def evidence_outcome(
     if report["observation_count"] > 0:
         return "ok", None
     return "empty", {"code": ReasonCode.NOT_QUERIED} if collector.not_queried else None
+
+
+def ingestion_outcome(report: IngestionReport) -> tuple[str, dict[str, int | None]]:
+    """Return the status and counts of the ingestion record of one evidence source, from its ingestion report.
+
+    The entry counts are None when an observation is uncertain, since what the Service did with its entries is unknown.
+    """
+    uncertain = report["failed"] - report["rejected"] - report["invalid"]  # sends that failed without a 4xx answer
+    filtered = report["dropped"].get(DropReason.PRE_FILTERED, 0)
+    entries: dict[str, int | None] = {
+        EvidenceCount.ENTRIES_ACCEPTED: report["accepted"],
+        EvidenceCount.ENTRIES_FILTERED: filtered,
+        EvidenceCount.ENTRIES_DROPPED: sum(report["dropped"].values()) - filtered,
+    }
+    observations = {
+        EvidenceCount.OBSERVATIONS_COLLECTED: report["attempted"],
+        EvidenceCount.OBSERVATIONS_INVALID: report["invalid"],
+        EvidenceCount.OBSERVATIONS_REJECTED: report["rejected"],
+        EvidenceCount.OBSERVATIONS_DUPLICATE: report["duplicates"],
+        EvidenceCount.OBSERVATIONS_UNCERTAIN: uncertain,
+    }
+    return _INGESTION_STATUSES[report["status"]], observations | (dict.fromkeys(entries) if uncertain else entries)
 
 
 def _collection_reason(error: Exception) -> Reason:

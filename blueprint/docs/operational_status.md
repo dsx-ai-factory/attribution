@@ -5,9 +5,9 @@ runs: a pass started, an evidence connector failed, an output acknowledged a
 write, or monitoring checked a component. Records are plain JSON objects. A
 record states a fact: it holds no health assessment and no attribution
 verdict. The records that Blueprint writes identify their pass, and
-`context_started`, `evidence` and `context_finished` records also the
-execution that they describe. An `evidence` record also names its evidence
-source. No record names an output.
+`context_started`, `evidence`, `ingestion` and `context_finished` records also
+the execution that they describe. `evidence` and `ingestion` records also name
+their evidence source. No record names an output.
 
 This page defines the record format. Its values and code are in
 `attribution_blueprint.operations`:
@@ -16,7 +16,7 @@ This page defines the record format. Its values and code are in
   sources.
 - `Stage`, `Count` and `ReasonCode` name the stages, counts and reason codes,
   and `Reason` is the type of a reason. `EvidenceCount` names the counts of
-  `evidence` records, and `SkippedEventReason` the reasons in
+  `evidence` and `ingestion` records, and `SkippedEventReason` the reasons in
   `skipped_events`.
 - `STATUSES_BY_KIND` gives the statuses of each kind.
 - `OperationalRecord` is the type of a record, and `ExecutionIdentity` the
@@ -48,18 +48,20 @@ When `[reporting] installation_id` is set, as
 `pass_started` record at the start of each pass, `heartbeat` records while the
 pass runs, a `context_started` record when processing of an execution begins,
 an `evidence` record for each of its evidence sources once that source's
-collection ends, a `context_finished` record when processing of the execution
+collection ends, an `ingestion` record for each of them that collected
+observations, a `context_finished` record when processing of the execution
 ends, and a `pass_finished` record when the pass ends. It writes no other kind
 of record. [How Blueprint ends a pass](#how-blueprint-ends-a-pass) gives the
 `pass_finished` record of each way that a pass ends,
 [What execution records cover](#what-execution-records-cover) what the
 execution records say,
-[What evidence records cover](#what-evidence-records-cover) what the evidence
-records say, and [Liveness and progress](#liveness-and-progress)
-what the heartbeats tell. With metrics on, Blueprint also counts each
-`pass_finished` record in `attribution.passes`, labelled with its status,
-reason code and stage, as [Pass metrics](./CONFIGURATION.md#pass-metrics)
-describes.
+[What evidence records cover](#what-evidence-records-cover) and
+[What ingestion records cover](#what-ingestion-records-cover) what the
+evidence and ingestion records say, and
+[Liveness and progress](#liveness-and-progress) what the heartbeats tell.
+With metrics on, Blueprint also counts each `pass_finished` record in
+`attribution.passes`, labelled with its status, reason code and stage, as
+[Pass metrics](./CONFIGURATION.md#pass-metrics) describes.
 
 ## Record fields
 
@@ -85,7 +87,7 @@ The fields that a record requires and allows depend on its kind. Refer to
 | `stage` | A stage of a pass. Refer to [Stages](#stages), to [Liveness and progress](#liveness-and-progress) for the stage of a `heartbeat` record, to [How a pass ends](#how-a-pass-ends) for the stage of a `pass_finished` record, and to [What execution records cover](#what-execution-records-cover) for the stage of a `context_finished` record. |
 | `stage_ms` | Milliseconds spent in each stage, by name. Refer to [Stage durations](#stage-durations). |
 | `progress_at` | When the pass last progressed, by the producer's clock. Refer to [Liveness and progress](#liveness-and-progress). |
-| `counts` | Counts by name, each `null` when the producer could not measure it: of the executions of the pass, as [Counts](#counts) gives, and in `evidence` records of observations, as [Evidence counts](#evidence-counts) gives. |
+| `counts` | Counts by name, each `null` when the producer could not measure it: of the executions of the pass, as [Counts](#counts) gives, and in `evidence` and `ingestion` records of observations and entries, as [Evidence and ingestion counts](#evidence-and-ingestion-counts) gives. |
 | `skipped_events` | Counts of the events that the discovery of the pass read and did not return on purpose, by reason, each `null` when the producer could not measure it. Refer to [Skipped events](#skipped-events). |
 | `duration_ms` | In a `pass_finished` record, milliseconds from the start of the pass, which its `pass_started` record marks, to its end. In a `context_finished` record, milliseconds from the start of processing of the execution, which its `context_started` record marks, to its end. Measured with a monotonic clock, so a change of the wall clock does not change it. |
 | `reason` | Why the record has its status: `code`, a [reason code](#reason-codes), and, for an error, `details`, whose `error_type` is the error's class name, and whose optional `http_status` is the HTTP error status of the source's response, when the error carries that response. A reason has no field for the error's message. |
@@ -157,6 +159,7 @@ each required field that is missing.
 | `context_started` | `pass_id`, `seq`, `execution` | `config` |
 | `context_finished` | `pass_id`, `seq`, `execution`, `stage`, `stage_ms`, `duration_ms` | `config`, `reason` |
 | `evidence` | `pass_id`, `seq`, `execution`, `evidence_source`, `counts` | `config`, `reason` |
+| `ingestion` | `pass_id`, `seq`, `execution`, `evidence_source`, `counts` | `config` |
 | `delivery` | None | None |
 | `pass_finished` | `pass_id`, `seq` | `config`, `stage`, `stage_ms`, `counts`, `skipped_events`, `duration_ms`, `reason` |
 | `probe` | None | None |
@@ -181,17 +184,17 @@ each required field that is missing.
     `0`. It orders the records of one pass only, never the records of
     different passes. A gap in `seq` means that a record of the pass is
     missing. Blueprint writes the `pass_started` record of a pass with `seq`
-    `0`, and each later record of the pass, its heartbeats, execution and
-    evidence records and then its `pass_finished` record, with the next
-    `seq`. A pass whose configuration never ran has only its `pass_finished`
-    record, with `seq` `0`.
+    `0`, and each later record of the pass, its heartbeats, execution,
+    evidence and ingestion records and then its `pass_finished` record, with
+    the next `seq`. A pass whose configuration never ran has only its
+    `pass_finished` record, with `seq` `0`.
   - `config` is the configuration's TOML file name without `.toml`, such as
     `hourly` for `hourly.toml`. It is absent when the pass runs without a
     configuration file, or when the name is not a label or contains
     credential-like text.
-- `context_started`, `context_finished` and `evidence` records also identify
-  their execution with `execution`, whose values are copied unchanged from the
-  execution context:
+- `context_started`, `context_finished`, `evidence` and `ingestion` records
+  also identify their execution with `execution`, whose values are copied
+  unchanged from the execution context:
   - `context_id` is the context's `id`, which every context has.
   - `scheduler`, `job_id`, `attempt_id` and `cluster` are the context's
     values of the same names, such as `slurm`, a Slurm job ID and its SLUID.
@@ -204,10 +207,11 @@ each required field that is missing.
   that is not an identifier, is absent, not `null`. A context whose `id` is
   not an identifier gets no record of its execution: each is dropped and
   counted, as any record that cannot be built.
-- `evidence` records also name their evidence source with
-  `evidence_source`: the `source` of its connector report in the
-  `connector_reports` of the stored result. A configuration has at most one
-  connector for each evidence source, so it also names the connector.
+- `evidence` and `ingestion` records also name their evidence source with
+  `evidence_source`: the `source` of its connector report and its ingestion
+  report in the `connector_reports` and `ingestion_reports` of the stored
+  result. A configuration has at most one connector for each evidence source,
+  so it also names the connector.
 - `delivery` and `probe` records have only the fields of every kind, so they
   do not say which pass, execution, connector or output they are about.
 
@@ -224,6 +228,7 @@ not by `observed_at`.
 | `context_started` | Processing of an execution began. | `started` |
 | `context_finished` | Processing of an execution ended. | `attributed`, `failed`, `conflicted` |
 | `evidence` | One evidence source of an execution finished collecting. | `ok`, `empty`, `partial`, `collection_failed` |
+| `ingestion` | The Attribution Service answered, or was never sent, the observations of one evidence source of an execution. | `accepted`, `partial`, `failed`, `none_accepted`, `not_sent` |
 | `delivery` | An output finished a write, or monitoring checked a stored result. | `acknowledged`, `verified`, `failed`, `uncertain` |
 | `pass_finished` | A pass ended, including when it failed, or a configuration never ran. | `succeeded`, `partial`, `failed`, `interrupted`, `no_work`, `skipped` |
 | `probe` | Monitoring checked a component. | `ok`, `failed`, `unreachable` |
@@ -240,7 +245,7 @@ The statuses mean:
   [What execution records cover](#what-execution-records-cover) gives the
   meaning, stage and reason code of each status.
 - `evidence`: what the connector's collection returned or raised, not what
-  the Attribution Service did with it.
+  the Attribution Service did with it, which `ingestion` says.
   [What evidence records cover](#what-evidence-records-cover) gives the
   reason code of each status.
   - `ok`: the connector returned at least one observation and raised no
@@ -254,6 +259,22 @@ The statuses mean:
     it asked for, such as when one of its queries failed.
   - `collection_failed`: the connector raised another error, so it returned
     no observation.
+- `ingestion`: what became of the observations that the source collected.
+  [What ingestion records cover](#what-ingestion-records-cover) gives the
+  ingestion report status behind each status.
+  - `accepted`: every observation was sent, none was invalid, rejected or
+    uncertain, and the Service accepted entries from each observation that it
+    did not already hold.
+  - `partial`: the Service accepted entries from at least one observation, and
+    at least one other observation was invalid, rejected or uncertain, or was
+    answered with no entry accepted.
+  - `failed`: the Service accepted no entry, and at least one observation was
+    invalid, rejected or uncertain.
+  - `none_accepted`: the Service answered or already held every observation,
+    and accepted no entry.
+  - `not_sent`: processing of the execution ended before Blueprint sent the
+    observations, such as when its Attribution Service session could not be
+    opened.
 - `delivery`:
   - `acknowledged`: the output accepted the write.
   - `verified`: a read-back found the result stored.
@@ -322,16 +343,27 @@ the record is written, such as one that an interrupt stopped, counts in
 With metrics on, the
 [progress metrics](./CONFIGURATION.md#progress-metrics) show these counts.
 
-## Evidence counts
+## Evidence and ingestion counts
 
-The counts of `evidence` records count observations, not the records that a
-source returned: an **observation** is what a connector returns for the
-Attribution Service, the log lines or metric samples of one evidence source of
-one execution, or of one pod or file.
+The counts of `evidence` and `ingestion` records count observations and
+entries, not the records that a source returned: an **observation** is what a
+connector returns for the Attribution Service, the entries of one evidence
+source of one execution, or of one pod or file, and an **entry** is one log
+line or metric sample in it.
 
 | Count | Meaning |
 | --- | --- |
 | `observations_collected` | Observations that the connector returned. |
+| `observations_invalid` | Observations that failed Blueprint's own validation and were not sent. |
+| `observations_rejected` | Observations that the Service rejected with an HTTP 4xx status other than a duplicate 409. |
+| `observations_duplicate` | Observations that the Service answered with a duplicate 409: it already held an identical observation. |
+| `observations_uncertain` | Observations whose send failed without a 4xx answer, such as after an HTTP 5xx status or a timeout, so whether the Service holds them is unknown. |
+| `entries_accepted` | Entries that the Service accepted. |
+| `entries_filtered` | Entries that the Service dropped with its `pre_filtered` reason. |
+| `entries_dropped` | Entries that the Service dropped for any other reason that it gave. |
+
+An `evidence` record has `observations_collected` only, and an `ingestion`
+record every count.
 
 ## Skipped events
 
@@ -371,6 +403,10 @@ A record with `counts` gives every count, and one with `skipped_events` every
 skip reason, and `validate_record` rejects one that leaves a name out. A
 `pass_finished` record without `counts`, such as that of a `skipped` pass, has
 no counts.
+
+In an `ingestion` record, the three entry counts are `null` when
+`observations_uncertain` is above 0, since what the Attribution Service did
+with the entries of those observations is unknown.
 
 `skipped_events` follows `discovered` in the `pass_finished` record: the
 `pass_finished` record of a pass that reads Kafka gives each skip reason as
@@ -479,7 +515,7 @@ status:
 
 - A collector that fails or collects partial evidence, which the `evidence`
   record of its evidence source reports, and observations that the
-  Attribution Service does not accept.
+  Attribution Service does not accept, which its `ingestion` record reports.
 - An output that fails to write the result. The `succeeded` count of the pass
   says how many results reached an output.
 - An Attribution Service session that Blueprint cannot delete. Blueprint
@@ -533,6 +569,44 @@ of `collect` or in their constructor. Records that a connector skips or cuts
 without reporting it, as
 [Missing signals and data gaps](../ATTRIBUTION_GUIDE.md#missing-signals-and-data-gaps)
 lists, do not change the status.
+
+## What ingestion records cover
+
+Blueprint writes the `ingestion` record of an evidence source that collected
+at least one observation after its `evidence` record:
+
+- Right after Blueprint sends the source's observations to the Attribution
+  Service, from the source's ingestion report, which a stored result keeps in
+  `ingestion_reports`.
+- With status `not_sent`, right before the execution's `context_finished`
+  record, which says why, when processing of the execution ended before
+  Blueprint sent them. Each count but `observations_collected` is then `0`.
+
+An interrupt, such as Ctrl-C, leaves no `ingestion` record for observations
+that Blueprint had not sent, since the execution gets no `context_finished`
+record.
+
+| Ingestion report status | Record status |
+| --- | --- |
+| `ok` | `accepted` |
+| `partial` | `partial` |
+| `error` | `failed` |
+| `empty` | `none_accepted` |
+
+| Count | From the ingestion report |
+| --- | --- |
+| `observations_collected` | `attempted` |
+| `observations_invalid` | `invalid` |
+| `observations_rejected` | `rejected` |
+| `observations_duplicate` | `duplicates` |
+| `observations_uncertain` | `failed` minus `rejected` and `invalid` |
+| `entries_accepted` | `accepted` |
+| `entries_filtered` | `dropped["pre_filtered"]` |
+| `entries_dropped` | The sum of the other reasons in `dropped` |
+
+The record gives no reason for a rejection or a drop. Blueprint's warning
+gives the HTTP status of each rejection, and the report's `dropped` the
+Service's drop reasons by name.
 
 ## Liveness and progress
 
@@ -637,8 +711,45 @@ evidence source, answers with HTTP 503, Service Unavailable:
 }
 ```
 
-The third execution of the `hourly` pass ends without a verdict, after 8.12
-seconds in `collect` and 4.18 seconds in `attribute`:
+For the third execution, the send of its one `applog` observation to the
+Attribution Service times out, so whether the Service holds it is unknown:
+
+```json
+{
+  "schema_version": "1",
+  "record_id": "e4a9c2f7b1d84e3a9f0c6b5d2a8e1f47",
+  "kind": "ingestion",
+  "installation_id": "example-slurm",
+  "component": "blueprint",
+  "path": "production",
+  "source": "report",
+  "status": "failed",
+  "observed_at": "2026-11-10T08:00:51.130Z",
+  "pass_id": "9c41e7b2d05f4a8e8b3f6a2c1d7e0f93",
+  "seq": 11,
+  "config": "hourly",
+  "execution": {
+    "context_id": "sluid-7f3a9c2e",
+    "scheduler": "slurm",
+    "job_id": "4242",
+    "attempt_id": "sluid-7f3a9c2e"
+  },
+  "evidence_source": "applog",
+  "counts": {
+    "observations_collected": 1,
+    "observations_invalid": 0,
+    "observations_rejected": 0,
+    "observations_duplicate": 0,
+    "observations_uncertain": 1,
+    "entries_accepted": null,
+    "entries_filtered": null,
+    "entries_dropped": null
+  }
+}
+```
+
+The third execution then ends without a verdict, after 8.12 seconds in
+`collect` and 4.18 seconds in `attribute`:
 
 ```json
 {
@@ -652,7 +763,7 @@ seconds in `collect` and 4.18 seconds in `attribute`:
   "status": "failed",
   "observed_at": "2026-11-10T08:00:52.300Z",
   "pass_id": "9c41e7b2d05f4a8e8b3f6a2c1d7e0f93",
-  "seq": 10,
+  "seq": 12,
   "config": "hourly",
   "execution": {
     "context_id": "sluid-7f3a9c2e",
@@ -689,7 +800,7 @@ in processing and 4 are waiting:
   "status": "running",
   "observed_at": "2026-11-10T08:03:00.000Z",
   "pass_id": "9c41e7b2d05f4a8e8b3f6a2c1d7e0f93",
-  "seq": 21,
+  "seq": 25,
   "config": "hourly",
   "stage": "attribute",
   "progress_at": "2026-11-10T08:02:41.125Z",
@@ -705,8 +816,8 @@ in processing and 4 are waiting:
 ```
 
 An interrupt, such as Ctrl-C, then stops the pass while it attributes the same
-execution. The pass closes its outputs, and the execution gets no
-`context_finished` record:
+execution, before Blueprint sends its observations. The pass closes its
+outputs, and the execution gets no `ingestion` or `context_finished` record:
 
 ```json
 {
@@ -720,7 +831,7 @@ execution. The pass closes its outputs, and the execution gets no
   "status": "interrupted",
   "observed_at": "2026-11-10T08:03:20.500Z",
   "pass_id": "9c41e7b2d05f4a8e8b3f6a2c1d7e0f93",
-  "seq": 22,
+  "seq": 26,
   "config": "hourly",
   "stage": "attribute",
   "stage_ms": {
