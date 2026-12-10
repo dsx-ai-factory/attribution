@@ -5307,7 +5307,7 @@ class TestSingleNodeInfraBackfill:
 
 
 class TestCudaOomTeardownCascade:
-    """CudaOomTeardownCascade discards peer teardown symptoms that follow a CUDA OOM."""
+    """AppErrorTeardownCascade discards peer teardown symptoms that follow a CUDA OOM."""
 
     _OOM = "cudaError out of memory"
     _XID45 = "XID-45-PREEMPTIVE_REMOVAL"
@@ -5484,3 +5484,180 @@ class TestCudaOomTeardownCascade:
         symptoms = calculate_symptoms(event_stream=stream, job_info=job_info, my_bad_nodes=bad_nodes)
 
         assert self._XID45 in symptoms
+
+
+class TestAppErrorTeardownCascade:
+    """AppErrorTeardownCascade discards teardown that follows other application errors."""
+
+    _ERROR_TIME = datetime(2024, 1, 1, 10, 30, 0, tzinfo=ZoneInfo("UTC"))
+    _BURST_TIME = _ERROR_TIME + timedelta(seconds=13)
+    _XID45 = "XID-45-PREEMPTIVE_REMOVAL"
+    _RXPIPE = "XID-145-RLW_RXPIPE-8"
+    _XID145_CATEGORY = "XID-145-MultiCategory"
+    _XID137 = "XID-137-NVLINK_PRIV_ERR"
+    _XID94 = "XID-94-CONTAINED_ERROR-SM"
+    _CONTAINED = "cudaErrorContained"
+    _RXPIPE_LINE = (
+        "NVRM: Xid (PCI:0000:01:00): 145, RLW_RXPIPE Nonfatal XC0 i0 Link 00 "
+        "(0x04080006 0x00000008 0x00000000 0x00000000 0x00000000 0x00000000)"
+    )
+    _NODES = ["node01", "node02", "node03"]
+    _line_num = 0
+
+    def _source(self, obs_ctx, time, datum="test"):
+        self._line_num += 1
+        return _make_source(obs_ctx, line_num=self._line_num, datum=datum)._replace(time=time)
+
+    def _add(self, obs_ctx, bad_nodes, node, symptom, time, datum="test"):
+        bad_nodes.add([node], SourceSet(symptom).add(self._source(obs_ctx, time, datum)))
+
+    def _error(self, obs_ctx, symptom="S3 Exception", node="node03", time=_ERROR_TIME):
+        """An application error on ``node``, at 10:30:00 by default."""
+        bad_nodes = JobNodeAttributions()
+        self._add(obs_ctx, bad_nodes, node, symptom, time)
+        return bad_nodes
+
+    def _add_burst(self, obs_ctx, bad_nodes, node, time=_BURST_TIME, symptoms=None):
+        """The errors a peer logs when another node's NVLink-mapped memory goes away."""
+        for symptom in symptoms or (self._RXPIPE, self._XID145_CATEGORY, self._XID137, self._XID94, self._CONTAINED):
+            datum = self._RXPIPE_LINE if symptom.startswith("XID-145-") else "test"
+            self._add(obs_ctx, bad_nodes, node, symptom, time, datum)
+
+    def _attribute(self, stream, job_info, bad_nodes, **job_fields):
+        job_info = job_info._replace(nodes=self._NODES, **job_fields)
+        return calculate_symptoms(event_stream=stream, job_info=job_info, my_bad_nodes=bad_nodes)
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            "S3 Exception",
+            "OOM kill of user task",
+            "Python Exception: FileNotFoundError: checkpoint iteration not found",
+            "DataLoader Exception",
+            "terminate called",
+            "Application error reported by Megatron",
+        ],
+    )
+    def test_xid_45_after_an_application_error_is_discarded(self, stream, obs_ctx, job_info, error):
+        bad_nodes = self._error(obs_ctx, error)
+        for node in ("node01", "node02"):
+            self._add(obs_ctx, bad_nodes, node, self._XID45, self._ERROR_TIME + timedelta(seconds=5))
+
+        symptoms = self._attribute(stream, job_info, bad_nodes)
+
+        assert self._XID45 not in symptoms
+        for node in ("node01", "node02"):
+            assert self._XID45 not in bad_nodes[node]
+
+    def test_xid_45_after_a_kill_signal_error_in_a_cancelled_job_is_kept(self, stream, obs_ctx, job_info):
+        """A kill signal can make DataLoader workers fail, so it does not explain the teardown."""
+        bad_nodes = self._error(obs_ctx, "DataLoader Exception")
+        self._add(obs_ctx, bad_nodes, "node01", self._XID45, self._ERROR_TIME + timedelta(seconds=5))
+
+        symptoms = self._attribute(stream, job_info, bad_nodes, state="CANCELLED by 1234")
+
+        assert self._XID45 in symptoms
+
+    def test_xid_45_after_an_s3_error_in_a_cancelled_job_is_discarded(self, stream, obs_ctx, job_info):
+        """A kill signal cannot cause an S3 error, so it still explains the teardown."""
+        bad_nodes = self._error(obs_ctx, "S3 Exception")
+        self._add(obs_ctx, bad_nodes, "node01", self._XID45, self._ERROR_TIME + timedelta(seconds=5))
+
+        symptoms = self._attribute(stream, job_info, bad_nodes, state="CANCELLED by 1234")
+
+        assert self._XID45 not in symptoms
+
+    def test_nvlink_burst_on_peers_is_discarded(self, stream, obs_ctx, job_info):
+        bad_nodes = self._error(obs_ctx)
+        for node in ("node01", "node02"):
+            self._add_burst(obs_ctx, bad_nodes, node)
+
+        symptoms = self._attribute(stream, job_info, bad_nodes)
+
+        for symptom in (self._RXPIPE, self._XID145_CATEGORY, self._XID137, self._XID94, self._CONTAINED):
+            assert symptom not in symptoms
+            for node in ("node01", "node02"):
+                assert symptom not in bad_nodes[node]
+                assert bad_nodes[node].attributions[symptom].has_interesting()
+        assert calculate_outcome(symptoms).value().outcome == "Fail User"
+
+    def test_xid_94_without_rxpipe_or_xid_137_is_kept(self, stream, obs_ctx, job_info):
+        """XID 94 alone is also a genuine contained memory error."""
+        bad_nodes = self._error(obs_ctx)
+        self._add_burst(obs_ctx, bad_nodes, "node01", symptoms=(self._XID94, self._CONTAINED))
+
+        symptoms = self._attribute(stream, job_info, bad_nodes)
+
+        assert self._XID94 in symptoms
+        assert self._XID94 in bad_nodes["node01"]
+
+    def test_xid_94_on_a_node_without_rxpipe_is_discarded_with_the_burst(self, stream, obs_ctx, job_info):
+        bad_nodes = self._error(obs_ctx)
+        self._add_burst(obs_ctx, bad_nodes, "node01")
+        self._add_burst(obs_ctx, bad_nodes, "node02", symptoms=(self._XID94,))
+
+        symptoms = self._attribute(stream, job_info, bad_nodes)
+
+        assert self._XID94 not in symptoms
+        assert self._XID94 not in bad_nodes["node02"]
+
+    @pytest.mark.parametrize(
+        "error_offset",
+        [timedelta(seconds=-1), timedelta(0), timedelta(milliseconds=500)],
+        ids=["error-1s-after-burst", "same-time", "error-just-before-burst"],
+    )
+    def test_error_on_a_node_with_the_burst_does_not_explain_it(self, stream, obs_ctx, job_info, error_offset):
+        """An error logged with the burst on its own node may be reporting a real fault."""
+        bad_nodes = self._error(obs_ctx, "terminate called", node="node01", time=self._BURST_TIME - error_offset)
+        self._add_burst(obs_ctx, bad_nodes, "node01")
+
+        symptoms = self._attribute(stream, job_info, bad_nodes)
+
+        assert self._RXPIPE in symptoms
+        assert self._RXPIPE in bad_nodes["node01"]
+
+    def test_xid_45_on_a_node_with_the_burst_still_follows_its_error(self, stream, obs_ctx, job_info):
+        bad_nodes = self._error(obs_ctx, "terminate called", node="node01", time=self._BURST_TIME)
+        self._add_burst(obs_ctx, bad_nodes, "node01")
+        self._add(obs_ctx, bad_nodes, "node01", self._XID45, self._BURST_TIME + timedelta(seconds=3))
+
+        symptoms = self._attribute(stream, job_info, bad_nodes)
+
+        assert self._XID45 not in symptoms
+        assert self._RXPIPE in symptoms
+
+    @pytest.mark.parametrize(
+        "burst_offset",
+        [timedelta(seconds=-5), timedelta(seconds=151)],
+        ids=["before-error", "after-window"],
+    )
+    def test_burst_the_error_cannot_explain_is_kept(self, stream, obs_ctx, job_info, burst_offset):
+        bad_nodes = self._error(obs_ctx)
+        self._add_burst(obs_ctx, bad_nodes, "node01", time=self._ERROR_TIME + burst_offset)
+
+        symptoms = self._attribute(stream, job_info, bad_nodes)
+
+        assert self._RXPIPE in symptoms
+        assert self._RXPIPE in bad_nodes["node01"]
+
+    def test_xid_145_category_with_another_status_is_kept(self, stream, obs_ctx, job_info):
+        """The category symptom stays bad when one of its lines decodes to a status other than RXPIPE 0x8."""
+        bad_nodes = self._error(obs_ctx)
+        self._add_burst(obs_ctx, bad_nodes, "node01")
+        remap_line = self._RXPIPE_LINE.replace("0x04080006", "0x04080004")
+        self._add(obs_ctx, bad_nodes, "node02", self._XID145_CATEGORY, self._BURST_TIME, datum=remap_line)
+
+        symptoms = self._attribute(stream, job_info, bad_nodes)
+
+        assert self._RXPIPE not in symptoms
+        assert self._XID145_CATEGORY in symptoms
+        assert self._XID145_CATEGORY in bad_nodes["node02"]
+
+    def test_without_an_application_error_the_burst_is_kept(self, stream, obs_ctx, job_info):
+        bad_nodes = JobNodeAttributions()
+        self._add_burst(obs_ctx, bad_nodes, "node01")
+
+        symptoms = self._attribute(stream, job_info, bad_nodes)
+
+        assert self._RXPIPE in symptoms
+        assert self._RXPIPE in bad_nodes["node01"]
