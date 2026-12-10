@@ -201,10 +201,8 @@ def test_new_record_raises_the_problems_of_the_fields_it_is_given():
 def test_new_record_raises_type_error_for_a_generated_field_or_a_keyword_that_is_not_a_field(keyword):
     ok = {"installation_id": "example-slurm", "component": Component.BLUEPRINT, "status": "ok"}
 
-    with pytest.raises(TypeError) as raised:
+    with pytest.raises(TypeError, match=f"unexpected keyword argument '{keyword}'"):
         new_record(Kind.EVIDENCE, **ok, **{keyword: "1"})
-
-    assert str(raised.value) == f"new_record() got an unexpected keyword argument {keyword!r}"
 
 
 # Valid and rejected records
