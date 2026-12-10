@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 env:
-  # Same interpreter tests.yml uses, so release.py runs on what the service ships.
+  # Same interpreter tests.yml uses, so release/cli.py runs on what the service ships.
   UV_PYTHON: "3.14.6"
 
 jobs:
@@ -44,11 +44,11 @@ jobs:
       - name: Test CI tooling
         run: bash .ci/run-tests.sh ci-tests
       - name: Release status
-        # release.py compares at the merge-base of the base branch and HEAD, so a
+        # release/cli.py compares at the merge-base of the base branch and HEAD, so a
         # branch behind its base is not blamed for the base's bumps.
-        run: uv run .ci/release.py status --base "origin/$BASE_REF"
+        run: uv run .ci/release/cli.py status --base "origin/$BASE_REF"
       - name: Release check
-        run: uv run .ci/release.py check --base "origin/$BASE_REF" ${{ github.base_ref == github.event.repository.default_branch && '--light' || '' }}
+        run: uv run .ci/release/cli.py check --base "origin/$BASE_REF" ${{ github.base_ref == github.event.repository.default_branch && '--light' || '' }}
       - name: Cherry-pick check
         if: startsWith(github.base_ref, 'release/')
         env:

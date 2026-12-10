@@ -23,7 +23,7 @@ concurrency:
   queue: max
 
 env:
-  # Same interpreter release-checks.yml uses, so release.py runs on what the service ships.
+  # Same interpreter release-checks.yml uses, so release/cli.py runs on what the service ships.
   UV_PYTHON: "3.14.6"
 
 jobs:
@@ -57,7 +57,7 @@ jobs:
         shell: bash
         env:
           BEFORE: ${{ github.event.before }}
-        run: uv run .ci/release.py tag --before "$BEFORE" | tee "$RUNNER_TEMP/tag-report.md"
+        run: uv run .ci/release/cli.py tag --before "$BEFORE" | tee "$RUNNER_TEMP/tag-report.md"
       - name: Comment the tag report on the merged pull request
         continue-on-error: true
         env:
@@ -71,3 +71,28 @@ jobs:
             --jq '.[] | select(.merge_commit_sha == env.GITHUB_SHA) | .number')"
           printf '\nRun: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> "$report"
           gh pr comment "${pr:?no merged pull request for $GITHUB_SHA}" --body-file "$report"
+
+  pages:
+    name: release-pages
+    needs: tag
+    # A separate job: a failure here leaves the tags in place, and a page can be made by hand.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # All tags: the "Latest" badge goes to the newest stable tag only.
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: "0.12.3"
+          enable-cache: true
+      - name: Install Python
+        run: uv python install "$UV_PYTHON"
+      - name: Create release pages for stable tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run .ci/release/cli.py pages
