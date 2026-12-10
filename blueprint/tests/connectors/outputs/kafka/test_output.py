@@ -33,14 +33,6 @@ def delivered(offset):
     return SimpleNamespace(partition=lambda: 1, offset=lambda: offset)
 
 
-def delivery_error(code):
-    """Build the native delivery report error with this code name, or None for a successful report."""
-    if code is None:
-        return None
-    native = pytest.importorskip("confluent_kafka")
-    return native.KafkaError(getattr(native.KafkaError, code))
-
-
 class FakeProducer:
     """Deliver only from flush(), which returns the count of queued records; the Nth delivered is at offset N - 1."""
 
@@ -262,7 +254,11 @@ def test_the_delivery_report_decides_whether_a_write_failed_or_is_uncertain(
     code, deliver, error_type, match, uncertain, reader, context, attribution
 ):
     """An uncertain write raises DeliveryUncertainError, which a caller catching BlueprintComponentError catches."""
-    producer = FakeProducer(delivery_error(code), deliver)
+    error = None
+    if code is not None:
+        native = pytest.importorskip("confluent_kafka")
+        error = native.KafkaError(getattr(native.KafkaError, code))
+    producer = FakeProducer(error, deliver)
     output = KafkaOutput(producer=producer, topic="results")
     labels = {"connector": "kafka", "operation": "produce", "error.type": error_type}
 
@@ -273,12 +269,11 @@ def test_the_delivery_report_decides_whether_a_write_failed_or_is_uncertain(
     with pytest.raises(KafkaOutputError, match=match) as caught:
         output.write(context, attribution)
     assert errors() == before + 1
-    error = caught.value
     [(_, record)] = producer.messages or producer.queued
     reference = OutputReference(json.loads(record["value"])["id"])
-    assert isinstance(error, DeliveryUncertainError) is uncertain
-    assert isinstance(error, BlueprintComponentError) is uncertain
-    assert getattr(error, "reference", None) == (reference if uncertain else None)
+    assert isinstance(caught.value, DeliveryUncertainError) is uncertain
+    assert isinstance(caught.value, BlueprintComponentError) is uncertain
+    assert getattr(caught.value, "reference", None) == (reference if uncertain else None)
 
 
 def test_late_report_cannot_acknowledge_next_record(context, attribution):
