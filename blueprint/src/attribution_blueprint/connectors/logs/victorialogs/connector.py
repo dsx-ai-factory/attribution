@@ -94,8 +94,7 @@ class VictoriaLogsConnector:
         self._node_field = node_field or None
         self._cluster_from_context = cluster_from_context
         self._auth = auth
-        # What the last collect() left unread; each collect() sets truncated and first_failure again. It runs each
-        # template that renders and raises MCAError when none does, so it queries nothing only without templates.
+        # collect() queries nothing only without templates: it raises MCAError when none renders.
         self.not_queried, self.truncated = not self._templates, False
         self.first_failure: Exception | None = None
 
@@ -129,10 +128,10 @@ class VictoriaLogsConnector:
     def collect(self, context: ExecutionContext) -> list[Observation]:
         """Collect deduplicated entries within the workload window.
 
-        Each call first resets ``truncated`` and ``first_failure``. ``_query_window`` sets ``truncated`` when a query
-        may have left entries in its window unread, such as at the page limit or when a later page failed.
-        ``_collect_queries`` sets ``first_failure`` to the error, without its traceback or chain, of the first query
-        that failed while another query answered. A later page that fails sets only ``truncated``.
+        Each call first resets ``truncated`` and ``first_failure``. It then sets ``truncated`` when a query may have
+        left entries in its window unread, such as at the page limit or when a later page failed, and
+        ``first_failure`` to the error of the first query that failed while another query answered. A later page that
+        fails sets only ``truncated``.
 
         Args:
             context: Workload identity, nodes, cluster and collection interval.

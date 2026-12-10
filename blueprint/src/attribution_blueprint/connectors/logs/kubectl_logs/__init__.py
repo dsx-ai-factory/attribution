@@ -201,7 +201,6 @@ class KubectlLogsConnector:
         self._max_bytes = _parse_size(max_bytes_per_pod) if max_bytes_per_pod is not None else None
         self._source = source
         self._timeout_seconds = timeout_seconds
-        # What the last collect() did not read; each collect() sets them again.
         self.not_queried, self.truncated = False, False
         self.first_failure: Exception | None = None
 
@@ -216,8 +215,8 @@ class KubectlLogsConnector:
 
         Each call first resets ``not_queried``, ``truncated`` and ``first_failure``. It then sets
         ``not_queried`` when the context has no pods or no namespace, so no pod is read; ``truncated``
-        when it cuts a log to `max_bytes_per_pod`; and ``first_failure`` to the error, without its
-        traceback or chain, of the first pod read that failed when another pod's read succeeded.
+        when it cuts a log to `max_bytes_per_pod`; and ``first_failure`` to the error of the first pod
+        read that failed when another pod's read succeeded.
 
         Raises:
             PartialCollectionError: When a pod's output exceeds `max_bytes_per_pod`,

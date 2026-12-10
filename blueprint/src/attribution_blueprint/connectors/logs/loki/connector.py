@@ -89,8 +89,7 @@ class LokiConnector:
         # fetches scoped to that ExecutionContext's nodes. Set to None for
         # cluster-wide queries.
         self._node_label = node_label
-        # What the last collect() left unread; each collect() sets truncated and first_failure again. It runs each
-        # template that renders and raises MCAError when none does, so it queries nothing only without templates.
+        # collect() queries nothing only without templates: it raises MCAError when none renders.
         self.not_queried, self.truncated = not self._templates, False
         self.first_failure: Exception | None = None
 
@@ -112,8 +111,8 @@ class LokiConnector:
 
         Each call first resets ``truncated`` and ``first_failure``. It then sets ``truncated`` when a query may have
         left entries in its window unread: at the page limit, at a timestamp tie, or when a later page failed. It
-        sets ``first_failure`` to the error, without its traceback or chain, of the first query that failed while
-        another query answered. A later page that fails sets only ``truncated``.
+        sets ``first_failure`` to the error of the first query that failed while another query answered. A later
+        page that fails sets only ``truncated``.
 
         Raises:
             MCAError: Every configured query template is missing an argument, so no query ran.

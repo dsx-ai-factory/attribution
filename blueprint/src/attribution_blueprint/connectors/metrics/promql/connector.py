@@ -133,8 +133,7 @@ class PromQLMetricsConnector:
         )
         # Kept as an alias for callers that inspect the configured session.
         self._session = self._client.session
-        # What the last collect() did not read; each collect() sets not_queried and first_failure again. It reads
-        # each query's whole result, so truncated stays False.
+        # collect() reads each query's whole result, so truncated stays False.
         self.not_queried, self.truncated = False, False
         self.first_failure: Exception | None = None
 
@@ -151,8 +150,8 @@ class PromQLMetricsConnector:
         observations. Time-validation, context-cluster and sample-conversion exceptions propagate.
 
         Each call first resets ``not_queried`` and ``first_failure``. It then sets ``not_queried`` when the context
-        has no nodes, so no query runs, and ``first_failure`` to the error, without its traceback or chain, of the
-        first query that failed while another query answered.
+        has no nodes, so no query runs, and ``first_failure`` to the error of the first query that failed while
+        another query answered.
         """
         self.not_queried, self.first_failure = False, None
         # Drop empty strings: `re.escape("")` is `""`, which would render the
