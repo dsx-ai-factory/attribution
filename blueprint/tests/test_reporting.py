@@ -798,9 +798,10 @@ def _beat_after_each_record(mocker) -> None:
     """Make each pass write a heartbeat after each of its other records, as its heartbeat thread can at any moment."""
     emit = PassReporter._emit
 
-    def emit_and_beat(self: PassReporter, *args: object, **fields: object) -> None:
-        emit(self, *args, **fields)
+    def emit_and_beat(self: PassReporter, *args: object, **fields: object) -> OperationalRecord:
+        record = emit(self, *args, **fields)
         self.beat()
+        return record
 
     mocker.patch.object(PassReporter, "_emit", emit_and_beat)
 
@@ -1192,7 +1193,9 @@ def test_selected_jobs_verdicts_outputs_counters_and_the_exit_code_are_the_same_
 
     assert (cli.main([*on.argv, *args]), on.seen()) == (off_code, off.seen())
     assert [stats for stats, _ in off.seen()[1]] == pass_stats
-    assert (off_code, proof in capsys.readouterr().err + "".join(cli_env.texts)) == (exit_code, True)
+    logged = capsys.readouterr().err + "".join(cli_env.texts)
+    assert (off_code, proof in logged) == (exit_code, True)
+    assert (METRICS_FAILED in logged) == (break_reporting is _break_metrics)  # no metrics failure is hidden
 
 
 @REPORTING_COLUMNS
@@ -1209,7 +1212,9 @@ def test_an_interrupted_run_raises_after_the_same_calls_with_reporting_on_or_off
     with pytest.raises(KeyboardInterrupt):
         cli.main(on.argv)
 
-    assert (on.seen(), proof in capsys.readouterr().err + "".join(cli_env.texts)) == (off.seen(), True)
+    logged = capsys.readouterr().err + "".join(cli_env.texts)
+    assert (on.seen(), proof in logged) == (off.seen(), True)
+    assert (METRICS_FAILED in logged) == (break_reporting is _break_metrics)  # no metrics failure is hidden
 
 
 def test_the_logs_close_before_the_final_metrics_push(cli_env, mocker):
