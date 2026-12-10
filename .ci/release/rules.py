@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, TypeAlias
 
-from release_git import (
+from .git import (
     COMPONENTS,
     RELEASABLE,
     LatestTags,

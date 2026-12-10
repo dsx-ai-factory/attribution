@@ -17,13 +17,13 @@ import importlib.util
 from pathlib import Path
 from typing import Literal, Optional
 
-from release_git import (
+from .git import (
     COMPONENTS,
     ReleaseError,
     git,
     tag_for,
 )
-from release_rules import (
+from .rules import (
     ComponentStatus,
     check_release,
     is_release_pr,
