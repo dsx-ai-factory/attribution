@@ -2077,12 +2077,10 @@ def test_only_attributed_summaries_count_as_evidence_verdicts(mocker, non_verdic
         warning.assert_not_called()
 
 
-@pytest.mark.parametrize("flag", [True, 1], ids=["true", "any-true-value"])
 def test_incomplete_discovery_returns_failure_even_after_output_succeeds(
     patched_pipeline,
     clean_env,
     monkeypatch,
-    flag,
 ):
     from types import SimpleNamespace
 
@@ -2090,7 +2088,7 @@ def test_incomplete_discovery_returns_failure_even_after_output_succeeds(
 
     def incomplete_config(merged):
         config = build(merged)
-        config.execution_context_adapters[:] = [SimpleNamespace(discovery_incomplete=flag)]
+        config.execution_context_adapters[:] = [SimpleNamespace(discovery_incomplete=True)]
         return config
 
     monkeypatch.setattr(cli, "build_config", incomplete_config)

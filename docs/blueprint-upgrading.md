@@ -442,15 +442,8 @@ causes the reason names, refer to
 
 ## Execution context adapters declare discovery_incomplete
 
-`ExecutionContextAdapter` in `attribution_blueprint.connectors.execution_contexts`
-now declares `discovery_incomplete`, which the command reads from the
-configuration's adapter after the pass. Every adapter in Blueprint sets it; the
-static adapter's is always `False`.
-
-An adapter registered outside Blueprint must set it, to `True` when its last
-discovery did not complete cleanly and to `False` otherwise. Without it, the
-command raises `AttributeError` after the pass, once the outputs have the
-verdicts. When the command runs more than one configuration, the
-configurations after that one do not run. Before, the command treated an
-adapter without it as complete. The command now counts any true value as
-incomplete; before, only `True` counted.
+An execution context adapter registered outside Blueprint must set
+`discovery_incomplete`: `True` when its last discovery did not complete
+cleanly, otherwise `False`. Without it, the command raises `AttributeError`
+after the pass, once the outputs have its verdicts, and the configurations
+after it do not run. Before, such an adapter counted as complete.
