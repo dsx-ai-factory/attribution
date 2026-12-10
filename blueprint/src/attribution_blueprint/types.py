@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-from collections.abc import Mapping
 from datetime import datetime
 from enum import Enum
 from typing import Literal, NotRequired, TypedDict
@@ -142,24 +141,12 @@ def assert_aware(dt: datetime, field: str) -> datetime:
     return dt
 
 
-class SkipCountingAdapter:
-    """Base class of an execution context adapter that counts the events that its last discovery skipped on purpose.
-
-    Once a discovery returns, ``last_discovery_stats`` counts the events of each
-    ``attribution_blueprint.operations.SkippedEventReason`` that it read and did not return. A subclass sets it;
-    operational reporting gives these counts as ``skipped_events`` in the pass's ``pass_finished`` record.
-    """
-
-    last_discovery_stats: Mapping[str, int]
-
-
 __all__ = [
     "ExecutionContext",
     "NodeResource",
     "Observation",
     "ObservationContext",
     "ReplicaResource",
-    "SkipCountingAdapter",
     "Source",
     "TimeInterval",
     "TimeseriesEntry",
