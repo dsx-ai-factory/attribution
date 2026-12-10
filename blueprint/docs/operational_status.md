@@ -24,7 +24,7 @@ This page defines the record format. Its values and code are in
   `schema_version`, `record_id` or a keyword argument that is not a field. It
   uses the current time for `observed_at` and `report` for `source` unless it
   is given them, and leaves out an optional field that is `None`; a `None`
-  count in `counts` is kept, as `null`. `path` has no default.
+  count in `counts` or `skipped` is kept, as `null`. `path` has no default.
 - `validate_record` returns the problems of a record, and an empty list for a
   valid one. A value that is not an object, or a record of an undocumented
   kind, gets that one problem only. Problems never quote a value, and quote a

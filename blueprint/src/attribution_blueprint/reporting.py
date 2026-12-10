@@ -389,17 +389,17 @@ class PassReporter:
         """Return the pass's ``counts`` from its run statistics, with ``discovered`` None when it was not measured."""
         return {name: self._discovered if name is Count.DISCOVERED else stats[name] for name in Count}
 
-    def _skips(self) -> dict[str, int] | None:
+    def _skips(self) -> dict[str, int | None]:
         """Return the counts of the events that discovery skipped, by reason, summed over the adapters.
 
-        Return None when they are unknown: discovery did not return or did not complete, or an adapter leaves a reason
+        Each is None when they are unknown: discovery did not return or did not complete, or an adapter leaves a reason
         out or gives it a count that records do not accept.
         """
         if self._discovered is None:
-            return None
+            return dict.fromkeys(SKIP_REASONS)
         given = [adapter.last_discovery_stats for adapter in self._counting]
         if not all(is_count(stats.get(reason)) for stats in given for reason in SKIP_REASONS):
-            return None
+            return dict.fromkeys(SKIP_REASONS)
         return {reason: sum(stats[reason] for stats in given) for reason in SKIP_REASONS}
 
     def _finish(self, status: str, **fields: object) -> None:
