@@ -307,9 +307,7 @@ the record is written, such as one that an interrupt stopped, counts in
 `started` only. There is no `attempted` count.
 
 With metrics on, the
-[progress metrics](./CONFIGURATION.md#progress-metrics) show these counts of
-the running pass as of its last progress, and those of its `pass_finished`
-record once it ends.
+[progress metrics](./CONFIGURATION.md#progress-metrics) show these counts.
 
 ## Skipped events
 
