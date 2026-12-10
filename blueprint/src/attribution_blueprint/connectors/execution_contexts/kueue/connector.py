@@ -979,8 +979,8 @@ class KueueExecutionContextAdapter:
                     continue
                 if error.status == 404:
                     if not error.object_missing:
-                        # A path the server does not serve, such as an API version removed while a cached API
-                        # discovery still lists it: the Workload may exist, so discovery is not complete.
+                        # A path the server does not serve, such as an API version removed after the client last
+                        # read its API discovery: the Workload may exist, so discovery is not complete.
                         logger.warning(f"live Workload lookup failed for {ns}/{name}: {error}; skipping it")
                         self.discovery_incomplete = True
                     continue
