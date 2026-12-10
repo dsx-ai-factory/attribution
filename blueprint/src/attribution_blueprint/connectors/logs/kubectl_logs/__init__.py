@@ -153,16 +153,13 @@ def _exit_error(
     return KubectlLogsConnectionError(cause) if match[1] in _UNAVAILABLE_REASONS else KubectlLogsRuntimeError(cause)
 
 
-def _tail_bytes(body: str, cap: int) -> str:
-    """Keep only the trailing `cap` bytes of `body`. Crash symptoms
+def _tail_bytes(raw: bytes, cap: int) -> str:
+    """Keep only the trailing `cap` bytes of `raw`, a log encoded as UTF-8. Crash symptoms
     (CUDA errors, NCCL aborts, OOM kills) typically land near the end of
     a training log, so tailing is the right truncation direction. A
     character that the cut splits is left out, so the result is at most
     `cap` bytes.
     """
-    raw = body.encode("utf-8")
-    if len(raw) <= cap:
-        return body
     # `raw` encodes a str, so only the split character's bytes at the start of the cut are not valid UTF-8.
     return raw[-cap:].decode("utf-8", errors="ignore")
 
@@ -255,8 +252,8 @@ class KubectlLogsConnector:
                 failure_types.add(type(error))
                 continue
             pods_read += 1
-            if self._max_bytes is not None and len(body.encode("utf-8")) > self._max_bytes:
-                body = _tail_bytes(body, self._max_bytes)
+            if self._max_bytes is not None and len(raw := body.encode("utf-8")) > self._max_bytes:
+                body = _tail_bytes(raw, self._max_bytes)
                 issues[f"kept the last {self._max_bytes} bytes (max_bytes_per_pod)"] += 1
             if not body:
                 continue
