@@ -136,8 +136,7 @@ class OperationalRecord(TypedDict):
     seq: NotRequired[int]
     config: NotRequired[str]
     stage: NotRequired[str]
-    counts: NotRequired[dict[str, int]]
-    unavailable: NotRequired[list[str]]
+    counts: NotRequired[dict[str, int | None]]
     duration_ms: NotRequired[int]
     reason: NotRequired[Reason]
 
@@ -182,7 +181,7 @@ _FIELDS_BY_KIND: dict[str, _KindFields] = {
     **{kind.value: _KindFields() for kind in Kind},
     Kind.PASS_STARTED.value: _KindFields(required=("pass_id", "seq"), optional=("config",)),
     Kind.PASS_FINISHED.value: _KindFields(
-        required=("pass_id", "seq"), optional=("config", "stage", "counts", "unavailable", "duration_ms", "reason")
+        required=("pass_id", "seq"), optional=("config", "stage", "counts", "duration_ms", "reason")
     ),
 }
 _REQUIRED_BY_KIND = {kind: _REQUIRED + fields.required for kind, fields in _FIELDS_BY_KIND.items()}
@@ -232,8 +231,7 @@ def new_record(
     seq: int | None = None,
     config: str | None = None,
     stage: Stage | None = None,
-    counts: dict[str, int] | None = None,
-    unavailable: list[str] | None = None,
+    counts: dict[str, int | None] | None = None,
     duration_ms: int | None = None,
     reason: Reason | None = None,
 ) -> OperationalRecord:
@@ -242,8 +240,9 @@ def new_record(
     ``schema_version`` and ``record_id`` are generated, and ``observed_at`` is
     the current time unless it is given. ``path`` has no default, so an
     unlabeled run is never reported as production. An optional field that is
-    None is left out. Giving ``schema_version``, ``record_id`` or a keyword
-    that is not a field raises TypeError.
+    None is left out, and a None count in ``counts`` is kept, as null. Giving
+    ``schema_version``, ``record_id`` or a keyword that is not a field raises
+    TypeError.
     """
     record: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
@@ -262,7 +261,6 @@ def new_record(
         "config": config,
         "stage": stage,
         "counts": counts,
-        "unavailable": unavailable,
         "duration_ms": duration_ms,
         "reason": reason,
     }
@@ -346,15 +344,28 @@ def _text_problems(key: str, value: object, pattern: re.Pattern[str]) -> list[st
 
 
 def _pass_end_problems(record: dict[str, object]) -> list[str]:
-    """Return the problems of the ``counts``, ``unavailable`` and ``reason`` of ``record``."""
+    """Return the problems of the ``counts`` and ``reason`` of ``record``."""
     problems: list[str] = []
     if "counts" in record:
-        problems += _named_counts_problems("counts", record["counts"], _COUNTS)
-    if "counts" in record or "unavailable" in record:
-        problems += _unavailable_problems(record.get("counts", {}), record.get("unavailable", []))
+        problems += _measured_counts_problems("counts", record["counts"], _COUNTS)
     if "reason" in record:
         problems += _reason_problems(record["reason"])
     return problems
+
+
+def _measured_counts_problems(field: str, value: object, names: Collection[str]) -> list[str]:
+    """Return the problems of ``value``, the object of ``field`` that gives every one of ``names``.
+
+    Each name has a count, or None when the producer could not measure it.
+    """
+    if not isinstance(value, dict):
+        return [f"{field} must be an object"]
+    given = {_as_choice(name, names) for name in value}
+    # Only a documented name can be None, so a None of another name is still reported as undocumented.
+    measured = {name: count for name, count in value.items() if count is not None or _as_choice(name, names) is None}
+    return _named_counts_problems(field, measured, names) + [
+        f"{field}.{name} is required" for name in names if name not in given
+    ]
 
 
 def _named_counts_problems(field: str, value: object, names: Collection[str]) -> list[str]:
@@ -369,26 +380,6 @@ def _named_counts_problems(field: str, value: object, names: Collection[str]) ->
         elif not _is_count(count):
             problems.append(f"{field}.{choice} must be an integer from 0 to {_MAX_COUNT}")
     return problems
-
-
-def _unavailable_problems(counts: object, unavailable: object) -> list[str]:
-    """Return the problems of ``unavailable``, and of each count that is not in exactly one of it and ``counts``.
-
-    A ``counts`` that is not an object, or an ``unavailable`` that breaks its format, gets only its own problem.
-    """
-    # As plain str values, so a str subclass cannot change the duplicate check.
-    listed = [_as_choice(name, _COUNTS) for name in unavailable] if isinstance(unavailable, list) else [None]
-    if None in listed or len(set(listed)) < len(listed):
-        return [f"unavailable must be a list of distinct names from {list(_COUNTS)}"]
-    if not isinstance(counts, dict):
-        return []
-    return [
-        f"counts.{name} is given and also listed in unavailable"
-        if name in counts
-        else f"counts.{name} is neither given nor listed in unavailable"
-        for name in _COUNTS
-        if (name in counts) == (name in listed)
-    ]
 
 
 def _reason_problems(reason: object) -> list[str]:
