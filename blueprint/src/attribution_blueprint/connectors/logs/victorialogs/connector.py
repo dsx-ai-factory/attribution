@@ -94,8 +94,9 @@ class VictoriaLogsConnector:
         self._node_field = node_field or None
         self._cluster_from_context = cluster_from_context
         self._auth = auth
-        # What the last collect() left unread; each collect() sets them again.
-        self.truncated = False
+        # What the last collect() left unread; each collect() sets truncated and first_failure again. It runs each
+        # template that renders and raises MCAError when none does, so it queries nothing only without templates.
+        self.not_queried, self.truncated = not self._templates, False
         self.first_failure: Exception | None = None
 
         self._session = MeteredSession("victorialogs", (QUERY_PATH,))

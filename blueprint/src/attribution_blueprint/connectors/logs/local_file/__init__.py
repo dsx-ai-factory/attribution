@@ -98,6 +98,10 @@ class LocalFileLogConnector:
         self._templates = list(log_path_templates)
         self._source = source
         self._max_bytes = parse_size(max_bytes_per_file) if max_bytes_per_file is not None else None
+        # collect() does not report a skipped read, a file cut to max_bytes_per_file or a failed read, so these
+        # keep their values.
+        self.not_queried, self.truncated = False, False
+        self.first_failure: Exception | None = None
 
     @property
     def source(self) -> Source:

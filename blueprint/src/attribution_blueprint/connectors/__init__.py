@@ -3,7 +3,20 @@
 
 """Connectors that discover executions, collect evidence and deliver results."""
 
+from typing import Protocol
+
 from requests import RequestException
+
+
+class EvidenceCollector(Protocol):
+    """What the last ``collect()`` of a log or metrics connector did not read."""
+
+    # True when it ran no query or read, such as for a context with no pods or no nodes.
+    not_queried: bool
+    # True when it may have left data unread, such as at a page limit or a size cap.
+    truncated: bool
+    # The error of the first query or read that failed while another succeeded, without its traceback or chain.
+    first_failure: Exception | None
 
 
 def request_failure_reason(error: RequestException) -> str:

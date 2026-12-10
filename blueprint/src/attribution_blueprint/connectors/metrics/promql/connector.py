@@ -133,8 +133,9 @@ class PromQLMetricsConnector:
         )
         # Kept as an alias for callers that inspect the configured session.
         self._session = self._client.session
-        # What the last collect() did not read; each collect() sets them again.
-        self.not_queried = False
+        # What the last collect() did not read; each collect() sets not_queried and first_failure again. It reads
+        # each query's whole result, so truncated stays False.
+        self.not_queried, self.truncated = False, False
         self.first_failure: Exception | None = None
 
     @property

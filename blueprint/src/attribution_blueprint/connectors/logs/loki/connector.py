@@ -89,8 +89,9 @@ class LokiConnector:
         # fetches scoped to that ExecutionContext's nodes. Set to None for
         # cluster-wide queries.
         self._node_label = node_label
-        # What the last collect() left unread; each collect() sets them again.
-        self.truncated = False
+        # What the last collect() left unread; each collect() sets truncated and first_failure again. It runs each
+        # template that renders and raises MCAError when none does, so it queries nothing only without templates.
+        self.not_queried, self.truncated = not self._templates, False
         self.first_failure: Exception | None = None
 
         self._session = MeteredSession("loki", (QUERY_PATH,))
