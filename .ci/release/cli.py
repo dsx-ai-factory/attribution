@@ -29,6 +29,8 @@ Needs a full clone with tags. Subcommands:
             `<component>-vX.Y.Z` tag per component that is releasing. Any
             violation blocks every tag. Exit 1 on any FAIL. `--before SHA` is
             the push event's previous tip; a branch-creation push tags nothing.
+    pages   runs after `tag`. Creates the GitHub Release page of each stable
+            tag on HEAD from its CHANGELOG.md section.
     shortlog  print a CHANGELOG.md skeleton for one component: the heading for
             its literal, the section headings and one line per commit since
             its latest tag.
@@ -51,7 +53,12 @@ from datetime import date
 from pathlib import Path
 from typing import Optional
 
-from release_git import (
+if not __package__:
+    # Run by path: put `.ci/` on the path so the relative imports resolve.
+    sys.path[0] = str(Path(__file__).resolve().parents[1])
+    __package__ = "release"
+
+from .git import (
     COMPONENTS,
     RELEASABLE,
     ReleaseError,
@@ -61,7 +68,8 @@ from release_git import (
     since_tag,
     tag_for,
 )
-from release_rules import (
+from .pages import publish_pages
+from .rules import (
     ComponentStatus,
     Pass,
     RuleResult,
@@ -71,8 +79,8 @@ from release_rules import (
     releasing_components,
     violations,
 )
-from release_prepare import Level, prepare
-from release_tag import TagRow, nothing_to_tag, tag_push
+from .prepare import Level, prepare
+from .tag import TagRow, nothing_to_tag, tag_push
 
 
 def _release_pr_line(statuses: dict[str, ComponentStatus]) -> str:
@@ -264,6 +272,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         required=True,
         help="push event: tag literals that moved since SHA",
     )
+    pages = subparsers.add_parser(
+        "pages", help="create the GitHub Release page of each stable tag on HEAD"
+    )
+    pages.add_argument("--repo", type=Path, default=None, help="repository root")
     shortlog = subparsers.add_parser(
         "shortlog", help="print a CHANGELOG.md skeleton for one component"
     )
@@ -322,6 +334,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 rows = tag_push(repo, args.before)
                 report = render_tag(rows)
                 failed = any(r.outcome == "FAIL" for r in rows)
+            case "pages":
+                report, failed = "\n".join(publish_pages(repo)), False
             case "shortlog":
                 report, failed = render_shortlog(repo, args.component), False
             case "prepare":
