@@ -29,13 +29,13 @@ from attribution_blueprint.observer import NO_REPORTING, PassObserver
 from attribution_blueprint.operational_metrics import PassMetrics, RetainedGauge
 from attribution_blueprint.operations import (
     LABEL_RULE,
-    SKIP_REASONS,
     Component,
     Count,
     InvalidRecordError,
     Kind,
     OperationalRecord,
     ReasonCode,
+    SkippedEventReason,
     Stage,
     error_reason,
     is_count,
@@ -396,13 +396,13 @@ class PassReporter:
         or gives it a count that records do not accept.
         """
         if self._discovered is None:
-            return dict.fromkeys(SKIP_REASONS)
+            return dict.fromkeys(SkippedEventReason)
         given = [adapter.last_discovery_stats for adapter in self._counting]
         return {
             reason: sum(stats[reason] for stats in given)
             if all(is_count(stats.get(reason)) for stats in given)
             else None
-            for reason in SKIP_REASONS
+            for reason in SkippedEventReason
         }
 
     def _finish(self, status: str, **fields: object) -> None:
