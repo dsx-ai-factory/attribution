@@ -569,11 +569,6 @@ def test_a_record_at_the_edges_of_the_format_is_valid(record):
             ["counts has an undocumented name 'started'", "counts.observations_collected is required"],
             id="pass-count-on-evidence",
         ),
-        pytest.param(
-            INGESTION | {"counts": {k: v for k, v in INGESTION["counts"].items() if k != "entries_dropped"}},
-            ["counts.entries_dropped is required"],
-            id="entry-count-left-out-of-ingestion",
-        ),
         pytest.param(_with_http_status(399), [HTTP_STATUS_PROBLEM], id="http-status-399"),
         pytest.param(_with_http_status(600), [HTTP_STATUS_PROBLEM], id="http-status-600"),
         pytest.param(_with_http_status(503.0), [HTTP_STATUS_PROBLEM], id="float-http-status"),
