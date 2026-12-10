@@ -171,69 +171,26 @@ from a repeated `--config` or from `--configs`, the configurations after the
 one whose `sacct` query failed do not run, as after any configuration that
 exits 1.
 
-When `sacct` returns rows that the Slurm adapter cannot read, the adapter now
-sets `discovery_incomplete` as well. Such a row has fewer than 14 fields, an
-empty `SLUID`, a `Start` or `End` that is present but is not an ISO 8601 time,
-or, as the next paragraph describes, a `JobID` that does not start with a
-digit. Steps whose suffix is not a number, such as `.batch`, `.extern` and
-`.interactive`, are still skipped before their times and `SLUID` are checked,
-so they do not mark discovery incomplete. Before, the
-adapter skipped each row of the first three kinds with a warning, so a pass
-whose rows were all skipped exited 0, as for a query that found no jobs. The
-adapter still returns every row it can read. The command attributes those
-rows, then logs that execution-context discovery did not complete cleanly and
-exits with code 1. This applies to a time-range run with a `nodelist` filter
-too, because the adapter does not apply the filter to rows it could not read.
-One warning per discovery replaces the per-row warnings for the first three
-kinds, which logged the row's text, its times or its job ID. The new warning
-gives only the number of rows skipped for each reason, for example
+When `sacct` returns rows that the Slurm adapter cannot read, such as a row
+with an empty `SLUID` (Slurm before 25.11) or with a time that is not ISO 8601,
+the adapter now marks discovery incomplete. Steps such as `.batch` and
+`.extern` are still skipped and do not mark it. The command attributes the rows
+it can read, then exits with code 1, and in a run of more than one
+configuration the configurations after it do not run. Before, the adapter
+skipped each such row, so a pass whose rows were all skipped exited 0.
+
+One warning per discovery replaces the per-row warnings for these rows, which
+logged the row's text, times or job ID. It gives only the number of rows
+skipped for each reason, for example
 `sacct: skipped 2 row(s) that could not be read: 2 with no SLUID (needs Slurm 25.11 or later)`.
 A row with no `Start`, or with no `End` in a state other than `RUNNING`, such
-as a pending job's, is not yet work to attribute. The adapter reads `Unknown`,
-`None` or an empty value as no time. Such a row is still skipped with a
-warning for that row, before its `SLUID` is checked, and does not mark
-discovery incomplete, unless its other time cannot be parsed. That warning now
-says `no Start or End` instead of `unparseable Start/End`. In a run of more
-than one configuration, the configurations after the one whose `sacct` output
-had rows that could not be read do not run, as after any configuration that
-exits 1.
+as a pending job's, is still skipped with a warning of its own, which now says
+`no Start or End`.
 
-`sacct` prints the `StdOut`, `StdErr` and `JobName` fields as they were
-submitted, line breaks included, and ends each row with a newline, so a
-newline in one of these fields splits its row across lines. The Slurm adapter
-now splits the `sacct` output only at a newline and joins the lines of a split
-row back together, with a newline between them. A line is added to the row
-before it when that row has at least 11 but fewer than 14 fields and the line
-does not take it past 14 fields. The first line of a row has at least 11
-fields, because the 10 fields before `StdOut` hold no newline, so a row with
-10 or fewer fields is part of another row and cannot be read, and no line is
-added to it. A line is also added when that row has 14 or
-more fields and the line has no `|`, a blank line included, so that the line
-is the rest of the job name, the last field. Any other line starts a new row,
-unless it is blank, that is empty or white space only. Such a line holds no
-field, so it is skipped, as before. A row that no line completes therefore has
-fewer than 14 fields and cannot be read, and neither can a line that is not
-blank and has no `|` before the first row. A row split by
-newlines is read whole and does not mark discovery incomplete, unless a `|`
-keeps its lines from fitting: a `|` in a line of the job name after its first,
-or, when `StdOut` or `StdErr` holds a newline, a `|` in `StdOut`, `StdErr` or
-the job name. The lines of that row are then read as other rows. With a `|` in
-a later line of the job name, the row is read with its job name cut before
-that line. Each such row
-with fewer than 14 fields, or with a `JobID` that does not start with a digit,
-cannot be read and marks discovery incomplete. Every `JobID` that `sacct`
-prints starts with the numeric job ID. A row with 14 or more fields whose
-`JobID` starts with a digit is read like any other row, even when it is text
-from a job name. For example, a line after the first line of a job name that
-starts with a digit and holds 13 or more `|` is read as such a row, so it can
-be attributed as a context of its own, or skipped like a pending job, without
-marking discovery incomplete. A field keeps any other line-break character,
-such as a carriage return or a form feed. Before, the
-adapter split the output at every line break and skipped every blank line, so a job
-name was cut at its first line break, a row with a line break in `StdOut` or
-`StdErr` was lost, each part with fewer than 14 fields was skipped with a
-warning, and a part with 14 or more fields was read as a row, whatever its
-`JobID`.
+A newline in `StdOut`, `StdErr` or the job name splits a row across lines of
+the `sacct` output. The adapter now joins the lines of such a row back
+together. Before, a job name was cut at its first line break, and a row with a
+line break in `StdOut` or `StdErr` was lost.
 
 ## Service rejections and ingestion report counts
 
