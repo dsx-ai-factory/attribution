@@ -392,15 +392,18 @@ class PassReporter:
     def _skips(self) -> dict[str, int | None]:
         """Return the counts of the events that discovery skipped, by reason, summed over the adapters.
 
-        Each is None when they are unknown: discovery did not return or did not complete, or an adapter leaves a reason
-        out or gives it a count that records do not accept.
+        Each is None when discovery did not return or did not complete. A reason is None when an adapter leaves it out
+        or gives it a count that records do not accept.
         """
         if self._discovered is None:
             return dict.fromkeys(SKIP_REASONS)
         given = [adapter.last_discovery_stats for adapter in self._counting]
-        if not all(is_count(stats.get(reason)) for stats in given for reason in SKIP_REASONS):
-            return dict.fromkeys(SKIP_REASONS)
-        return {reason: sum(stats[reason] for stats in given) for reason in SKIP_REASONS}
+        return {
+            reason: sum(stats[reason] for stats in given)
+            if all(is_count(stats.get(reason)) for stats in given)
+            else None
+            for reason in SKIP_REASONS
+        }
 
     def _finish(self, status: str, **fields: object) -> None:
         duration_ms = (monotonic_ns() - self._started_ns) // _NS_PER_MS

@@ -1236,18 +1236,26 @@ NO_SKIPS = {"filtered": 0, "malformed": 0, "redeliveries": 0, "superseded": 0}
 
 
 @pytest.mark.parametrize(
-    "stats",
+    ("stats", "skipped"),
     [
-        pytest.param({"filtered": 1, "malformed": 2, "redeliveries": 3}, id="count-left-out"),
-        pytest.param({"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": "4"}, id="count-not-an-integer"),
-        pytest.param({**NO_SKIPS, "filtered": True}, id="count-true"),
-        pytest.param({**NO_SKIPS, "filtered": False}, id="count-false"),
-        pytest.param({**NO_SKIPS, "filtered": -1}, id="count-negative"),
-        pytest.param({**NO_SKIPS, "filtered": 2**53}, id="count-above-max"),
+        pytest.param(
+            {"filtered": 1, "malformed": 2, "redeliveries": 3},
+            {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": None},
+            id="count-left-out",
+        ),
+        pytest.param(
+            {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": "4"},
+            {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": None},
+            id="count-not-an-integer",
+        ),
+        pytest.param({**NO_SKIPS, "filtered": True}, {**NO_SKIPS, "filtered": None}, id="count-true"),
+        pytest.param({**NO_SKIPS, "filtered": False}, {**NO_SKIPS, "filtered": None}, id="count-false"),
+        pytest.param({**NO_SKIPS, "filtered": -1}, {**NO_SKIPS, "filtered": None}, id="count-negative"),
+        pytest.param({**NO_SKIPS, "filtered": 2**53}, {**NO_SKIPS, "filtered": None}, id="count-above-max"),
     ],
 )
-def test_a_skip_count_that_the_adapter_leaves_out_or_that_records_do_not_accept_gives_each_skip_reason_as_null(
-    cli_env, tmp_path, mocker, stats
+def test_a_skip_count_that_the_adapter_leaves_out_or_that_records_do_not_accept_is_null_and_the_others_are_kept(
+    cli_env, tmp_path, mocker, stats, skipped
 ):
     settings = {"eca.__class__": SkipCountingAdapter, "eca.last_discovery_stats": stats}
 
@@ -1257,7 +1265,7 @@ def test_a_skip_count_that_the_adapter_leaves_out_or_that_records_do_not_accept_
         {
             "status": "succeeded",
             "counts": {"discovered": 1, "started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0},
-            "skipped": {"filtered": None, "malformed": None, "redeliveries": None, "superseded": None},
+            "skipped": skipped,
         },
         [],
     )
