@@ -1954,6 +1954,26 @@ def test_mca_help_unknown_path_errors(capsys, clean_env):
             "error: unknown --connector key 'installation_id=...' at reporting; give the value as the next token\n",
             id="value-after-equals-in-help",
         ),
+        pytest.param(
+            ["output", f"password={TOKEN}"],
+            "error: --connector output.password=... requires a component selection\n",
+            id="value-after-equals-as-instance-name",
+        ),
+        pytest.param(
+            ["output", f"password={TOKEN}", "sqlite", "path"],
+            "error: --connector output.password=....sqlite.path expects exactly one value; got 0\n",
+            id="value-after-equals-as-instance-name-in-a-path",
+        ),
+        pytest.param(
+            ["output", f"_password={TOKEN}", "sqlite"],
+            "error: --connector output instance name '_password=...' is reserved\n",
+            id="value-after-equals-as-reserved-instance-name",
+        ),
+        pytest.param(
+            ["output", f"password={TOKEN}", "sqlite", "nope", "help"],
+            "error: unknown --connector key 'nope' at output.password=....sqlite\n",
+            id="value-after-equals-as-instance-name-in-help",
+        ),
     ],
 )
 def test_a_connector_option_error_names_the_key_not_the_values(arguments, error, capsys, monkeypatch, clean_env):

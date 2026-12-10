@@ -405,9 +405,7 @@ refer to
 ## --connector errors that quoted a value
 
 This change affects scripts and log searches that match the text of these
-`--connector` errors. The errors no longer quote a value given on the command
-line, so a value given there by mistake, such as a credential, does not show up
-in the error. Each error still stops the command with exit code 2.
+`--connector` errors. Each error still stops the command with exit code 2.
 
 - A `--connector` key with no value or more than one value gives the number of
   values instead of quoting them:
@@ -416,5 +414,9 @@ in the error. Each error still stops the command with exit code 2.
   nvidia-attribution-blueprint: error: --connector log.applog.loki.endpoint expects exactly one value; got 2
   ```
 
-- A `--connector` token written as `key=value` is quoted without its value:
+- A `--connector` token written as `key=value`, also in the place of an instance
+  name, is shown without its value:
   `unknown --connector key 'installation_id=...' at reporting; give the value as the next token`.
+
+A token that is not a key and has no `=` is still quoted, so that a mistyped key
+shows in the error.
