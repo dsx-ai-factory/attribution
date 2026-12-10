@@ -307,10 +307,10 @@ that it did not complete, which the command also checks for its exit code.
 | At least one result reached an output, every result reached an output, and no execution failed | `succeeded` | None | None | Every count | `0` |
 | At least one result reached an output, and an execution failed or a result reached no output | `partial` | None | `contexts_failed` or `no_output_accepted` | Every count | `0` |
 | Executions started, and no result reached an output | `failed` | None | `contexts_failed`, `no_output_accepted` or `session_conflict` | Every count | `1` |
-| An execution context adapter reported that discovery did not complete | `failed` | `discover` | `discovery_incomplete` | `discovered` is unavailable | `1` |
-| The pass raised an error, such as when discovery failed | `failed` | The stage reached: `discover` when discovery raised it | `missing_file`, `permission_denied`, `timeout` or `exception`, with the error's class name | `discovered` is unavailable when discovery raised the error or did not complete | `1` |
-| `SystemExit`, or another exception that is neither an error nor an interrupt, ended the pass | `failed` | The stage reached | `exception`, with the exception's class name | `discovered` is unavailable when discovery had not returned or did not complete | The exception ends the command, as it does with reporting off |
-| An interrupt that Python raises as `KeyboardInterrupt`, such as Ctrl-C, stopped the pass | `interrupted` | The stage reached | None | `discovered` is unavailable when discovery had not returned or did not complete | The interrupt ends the command, as it does with reporting off |
+| An execution context adapter reported that discovery did not complete | `failed` | `discover` | `discovery_incomplete` | `discovered` is `null` | `1` |
+| The pass raised an error, such as when discovery failed | `failed` | The stage reached: `discover` when discovery raised it | `missing_file`, `permission_denied`, `timeout` or `exception`, with the error's class name | `discovered` is `null` when discovery raised the error or did not complete | `1` |
+| `SystemExit`, or another exception that is neither an error nor an interrupt, ended the pass | `failed` | The stage reached | `exception`, with the exception's class name | `discovered` is `null` when discovery had not returned or did not complete | The exception ends the command, as it does with reporting off |
+| An interrupt that Python raises as `KeyboardInterrupt`, such as Ctrl-C, stopped the pass | `interrupted` | The stage reached | None | `discovered` is `null` when discovery had not returned or did not complete | The interrupt ends the command, as it does with reporting off |
 | SIGTERM or SIGKILL ended the process during the pass | No `pass_finished` record | | | | |
 
 When more than one row fits, the row is chosen as

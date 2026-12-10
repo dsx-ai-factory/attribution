@@ -74,7 +74,7 @@ IDS = '[eca.slurm]\nids = "1,2,3,4"\n'
 REPORTING = '[reporting]\ninstallation_id = "site-a"'
 RECORDS = f'{REPORTING}\nlog_file = "records.jsonl"'  # in the directory the CLI runs in
 UNWRITABLE = f'{REPORTING}\nlog_file = "missing-dir/records.jsonl"'
-END_FIELDS = ("status", "stage", "reason", "counts", "unavailable")
+END_FIELDS = ("status", "stage", "reason", "counts")
 # logger.add, but no LOGURU_* variable in the shell changes what a sink keeps once the caller gives level and filter
 _add_sink = partial(
     logger.add, format="{message}", colorize=False, serialize=False, backtrace=True, diagnose=True, enqueue=False
@@ -865,12 +865,11 @@ def test_a_pass_whose_discovery_raises_ends_failed_at_discover_with_the_kind_of_
         "status": "failed",
         "stage": "discover",
         "reason": {"code": code, "details": {"error_type": error_type}},
-        "counts": {"started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
-        "unavailable": ["discovered"],
+        "counts": {"discovered": None, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
     }
 
 
-def test_a_pass_with_incomplete_discovery_ends_failed_at_discover_with_discovered_unavailable_and_exits_1(
+def test_a_pass_with_incomplete_discovery_ends_failed_at_discover_with_discovered_null_and_exits_1(
     cli_env, tmp_path, mocker
 ):
     assert _stubbed_pass(mocker, tmp_path, {"eca.discovery_incomplete": True}) == 1
@@ -879,8 +878,7 @@ def test_a_pass_with_incomplete_discovery_ends_failed_at_discover_with_discovere
         "status": "failed",
         "stage": "discover",
         "reason": {"code": "discovery_incomplete"},
-        "counts": {"started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0},
-        "unavailable": ["discovered"],
+        "counts": {"discovered": None, "started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0},
     }
 
 
@@ -935,7 +933,7 @@ def test_a_pass_that_a_connector_ends_with_system_exit_ends_failed_and_the_comma
     )
 
 
-def test_a_pass_interrupted_after_incomplete_discovery_ends_interrupted_at_collect_with_discovered_unavailable(
+def test_a_pass_interrupted_after_incomplete_discovery_ends_interrupted_at_collect_with_discovered_null(
     cli_env, tmp_path, mocker
 ):
     settings = {"eca.discovery_incomplete": True, "collector.collect.side_effect": KeyboardInterrupt()}
@@ -946,8 +944,7 @@ def test_a_pass_interrupted_after_incomplete_discovery_ends_interrupted_at_colle
     assert _pass_end(tmp_path / "records.jsonl") == {
         "status": "interrupted",
         "stage": "collect",
-        "counts": {"started": 1, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
-        "unavailable": ["discovered"],
+        "counts": {"discovered": None, "started": 1, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
     }
 
 
@@ -973,8 +970,7 @@ def test_a_pass_that_raises_after_incomplete_discovery_ends_failed_with_its_erro
         "status": "failed",
         "stage": "output",
         "reason": {"code": "exception", "details": {"error_type": "RuntimeError"}},
-        "counts": {"started": 1, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
-        "unavailable": ["discovered"],
+        "counts": {"discovered": None, "started": 1, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
     }
 
 

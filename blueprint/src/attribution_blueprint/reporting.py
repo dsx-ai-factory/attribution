@@ -357,7 +357,7 @@ class PassReporter:
     @_contained
     def pass_finished(self, stats: Mapping[str, int], *, error: BaseException | None = None) -> None:
         """Report how the pass ended: interrupted, stopped by ``error``, discovery incomplete, or as ``stats`` say."""
-        fields = self._pass_counts(stats)
+        fields: dict[str, object] = {"counts": self._pass_counts(stats)}
         if isinstance(error, KeyboardInterrupt):
             self._finish("interrupted", stage=self._stage, **fields)
             return
@@ -372,12 +372,9 @@ class PassReporter:
             fields["reason"] = {"code": code}
         self._finish(status, **fields)
 
-    def _pass_counts(self, stats: Mapping[str, int]) -> dict[str, object]:
-        """Return the pass's ``counts`` from its run statistics, and ``unavailable`` if it could not measure one."""
-        counts: dict[str, int] = {name: stats[name] for name in Count if name is not Count.DISCOVERED}
-        if self._discovered is None:
-            return {"counts": counts, "unavailable": [Count.DISCOVERED]}
-        return {"counts": {Count.DISCOVERED: self._discovered, **counts}}
+    def _pass_counts(self, stats: Mapping[str, int]) -> dict[str, int | None]:
+        """Return the pass's ``counts`` from its run statistics, with ``discovered`` None when it was not measured."""
+        return {name: self._discovered if name is Count.DISCOVERED else stats[name] for name in Count}
 
     def _finish(self, status: str, **fields: object) -> None:
         self._emit(Kind.PASS_FINISHED, status, duration_ms=(monotonic_ns() - self._started_ns) // _NS_PER_MS, **fields)
