@@ -324,7 +324,7 @@ record_series("scrape_test", "read", 2)
 RecordLog(None).drop(RuntimeError())
 pass_metrics = PassMetrics(installation="site-a", config="hourly")
 pass_metrics.started()
-pass_metrics.finished("no_work", reason=None, stage=None)
+pass_metrics.finished({"status": "no_work"})
 with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/metrics", timeout=5) as response:
     print(response.read().decode())
 """,

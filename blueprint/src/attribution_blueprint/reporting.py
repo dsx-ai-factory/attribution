@@ -374,10 +374,11 @@ class PassReporter:
         return {name: self._discovered if name is Count.DISCOVERED else stats[name] for name in Count}
 
     def _finish(self, status: str, **fields: object) -> None:
-        self._emit(Kind.PASS_FINISHED, status, duration_ms=(monotonic_ns() - self._started_ns) // _NS_PER_MS, **fields)
-        self._metrics.finished(status, reason=fields.get("reason", {}).get("code"), stage=fields.get("stage"))
+        duration_ms = (monotonic_ns() - self._started_ns) // _NS_PER_MS
+        record = self._emit(Kind.PASS_FINISHED, status, duration_ms=duration_ms, **fields)
+        self._metrics.finished(record)
 
-    def _emit(self, kind: Kind, status: str, **fields: object) -> None:
+    def _emit(self, kind: Kind, status: str, **fields: object) -> OperationalRecord:
         seq, self._seq = self._seq, self._seq + 1  # taken before the record is built, so a dropped record leaves a gap
         record = new_record(
             kind,
@@ -391,6 +392,7 @@ class PassReporter:
             **fields,
         )
         self._log.write(record)
+        return record
 
 
 def pass_observer(
