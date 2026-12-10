@@ -65,6 +65,10 @@ class EntryBase(ABC):
     def resources(self, job_info: Optional[JobInfo] = None) -> ResourceSet:
         return ResourceSetClass.ANY
 
+    def declares_all_job_resources(self) -> bool:
+        """Whether the producer explicitly scoped this entry to every job resource, opting out of body parsing."""
+        return False
+
 
 # Backward-compatible alias so existing imports of EntryProtocol keep working.
 EntryProtocol = EntryBase
@@ -466,6 +470,9 @@ class TimeseriesEntryObj(EntryBase):
 
     def body(self) -> str:
         return self._body
+
+    def declares_all_job_resources(self) -> bool:
+        return self._resources == ResourceSetClass.ANY
 
     def resources(self, job_info: Optional[JobInfo] = None) -> ResourceSet:
         if job_info is None:
