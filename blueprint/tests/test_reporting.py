@@ -30,7 +30,7 @@ from attribution_blueprint.operational_metrics import RetainedGauge
 from attribution_blueprint.operations import OperationalRecord
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.reporting import RecordLog, RecordLogs
-from attribution_blueprint.types import SkipCountingAdapter, Source
+from attribution_blueprint.types import Source
 
 from .connectors.execution_contexts.kafka.test_connector import (
     EVENT_TYPE,
@@ -691,6 +691,7 @@ class _StubbedRun:
         self.argv = _configs(directory, configs, section)
         self.stubs = MagicMock()
         self.stubs.attach_mock(_make_attribution_mock(), "attribution")
+        del self.stubs.eca.last_discovery_stats  # a stub adapter counts no skipped events unless a test sets them
         self.stubs.configure_mock(
             **{
                 "eca.discovery_incomplete": False,
@@ -1045,7 +1046,6 @@ def test_a_pass_that_raises_after_incomplete_discovery_ends_failed_with_its_erro
         pytest.param(
             {"p": WINDOW},
             lambda: {
-                "eca.__class__": SkipCountingAdapter,
                 "eca.last_discovery_stats": {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": 4},
             },
             0,
@@ -1257,7 +1257,7 @@ NO_SKIPS = {"filtered": 0, "malformed": 0, "redeliveries": 0, "superseded": 0}
 def test_a_skip_count_that_the_adapter_leaves_out_or_that_records_do_not_accept_is_null_and_the_others_are_kept(
     cli_env, tmp_path, mocker, stats, skipped
 ):
-    settings = {"eca.__class__": SkipCountingAdapter, "eca.last_discovery_stats": stats}
+    settings = {"eca.last_discovery_stats": stats}
 
     assert _stubbed_pass(mocker, tmp_path, settings) == 0
 
@@ -1272,7 +1272,7 @@ def test_a_skip_count_that_the_adapter_leaves_out_or_that_records_do_not_accept_
 
 
 def test_a_skip_counting_adapter_that_skipped_nothing_reports_0_for_each_reason(cli_env, tmp_path, mocker):
-    settings = {"eca.__class__": SkipCountingAdapter, "eca.last_discovery_stats": NO_SKIPS}
+    settings = {"eca.last_discovery_stats": NO_SKIPS}
 
     assert _stubbed_pass(mocker, tmp_path, settings) == 0
 
