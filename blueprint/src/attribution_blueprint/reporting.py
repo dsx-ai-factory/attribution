@@ -218,15 +218,16 @@ class RecordLog:
                 _describe(error),
                 self._config_names(),
             )
-        try:
-            _dropped.add(1)
-            _last_drop.set(time.time(), {})
-        except Exception as metrics_error:  # the boundary between metrics and the pass: metrics never stop attribution
-            if not self._metrics_failed:
-                self._metrics_failed = True
-                logger.warning(
-                    "operational metrics failed, the drop metrics may be incomplete: {}", _describe(metrics_error)
-                )
+        # Each update is contained on its own, so a failing counter still leaves the gauge set, and the other way round.
+        for update in (lambda: _dropped.add(1), lambda: _last_drop.set(time.time(), {})):
+            try:
+                update()
+            except Exception as metrics_error:  # the metrics boundary: metrics never stop attribution
+                if not self._metrics_failed:
+                    self._metrics_failed = True
+                    logger.warning(
+                        "operational metrics failed, the drop metrics may be incomplete: {}", _describe(metrics_error)
+                    )
 
     def _config_names(self) -> str:
         return ", ".join(self._configs) or _NO_CONFIG
