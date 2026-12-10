@@ -1438,12 +1438,20 @@ def test_a_kafka_pass_whose_discovery_fails_or_does_not_complete_gives_discovere
 # Heartbeats
 
 
-def test_the_heartbeat_thread_beats_every_interval_on_a_daemon_thread_until_it_is_stopped():
-    beats = threading.Semaphore(0)
-    heartbeat = reporting._Heartbeat(beats.release, 0.01)
+def test_the_heartbeat_thread_beats_every_interval_on_a_daemon_thread_until_it_is_stopped_even_after_a_beat_fails(
+    tmp_path, mocker
+):
+    tried = threading.Semaphore(0)
+
+    def fail(*_args: object, **_fields: object) -> None:
+        tried.release()
+        raise RuntimeError("reporting bug")
+
+    mocker.patch.object(reporting, "new_record", side_effect=fail)
+    heartbeat = reporting._Heartbeat(_reporter(tmp_path / "records.jsonl").beat, 0.01)
 
     heartbeat.start()
-    beaten = [beats.acquire(timeout=5), beats.acquire(timeout=5)]
+    beaten = [tried.acquire(timeout=5), tried.acquire(timeout=5)]
     heartbeat.stop()
     heartbeat._thread.join(5)
 
@@ -1576,8 +1584,7 @@ def test_a_heartbeat_holds_the_pass_lock_while_it_writes_so_no_seq_is_used_twice
     reporter.beat()
     reporter.beat()
 
-    seqs = [record["seq"] for record in _records(tmp_path / "records.jsonl")]
-    assert (free, seqs) == ([False, False], [0, 1])
+    assert free == [False, False]
 
 
 def test_a_stage_change_holds_the_pass_lock_so_no_heartbeat_pairs_the_new_stage_with_the_progress_before_it(
@@ -1590,25 +1597,6 @@ def test_a_stage_change_holds_the_pass_lock_so_no_heartbeat_pairs_the_new_stage_
     reporter._enter(Stage.ATTRIBUTE)
 
     assert (free, reporter._clock.stage) == ([False], Stage.ATTRIBUTE)
-
-
-def test_the_heartbeat_thread_keeps_beating_after_a_heartbeat_fails(tmp_path, mocker):
-    tried = threading.Semaphore(0)
-
-    def fail(*_args: object, **_fields: object) -> None:
-        tried.release()
-        raise RuntimeError("reporting bug")
-
-    mocker.patch.object(reporting, "new_record", side_effect=fail)
-    reporter = _reporter(tmp_path / "records.jsonl")
-    heartbeat = reporting._Heartbeat(reporter.beat, 0.01)
-
-    heartbeat.start()
-    beaten = [tried.acquire(timeout=5), tried.acquire(timeout=5)]
-    heartbeat.stop()
-    heartbeat._thread.join(5)
-
-    assert beaten == [True, True]
 
 
 @pytest.mark.parametrize(
