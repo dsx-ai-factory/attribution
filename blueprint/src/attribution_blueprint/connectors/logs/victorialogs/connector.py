@@ -94,8 +94,7 @@ class VictoriaLogsConnector:
         self._node_field = node_field or None
         self._cluster_from_context = cluster_from_context
         self._auth = auth
-        # collect() queries nothing only without templates: it raises MCAError when none renders.
-        self.not_queried, self.truncated = not self._templates, False
+        self.not_queried, self.truncated = False, False
         self.first_failure: Exception | None = None
 
         self._session = MeteredSession("victorialogs", (QUERY_PATH,))
@@ -128,10 +127,10 @@ class VictoriaLogsConnector:
     def collect(self, context: ExecutionContext) -> list[Observation]:
         """Collect deduplicated entries within the workload window.
 
-        Each call first resets ``truncated`` and ``first_failure``. It then sets ``truncated`` when a query may have
-        left entries in its window unread, such as at the page limit or when a later page failed, and
-        ``first_failure`` to the error of the first query that failed while another query answered. A later page that
-        fails sets only ``truncated``.
+        Each call first resets ``truncated`` and ``first_failure``, and keeps ``not_queried`` True until it sends a
+        query. It then sets ``truncated`` when a query may have left entries in its window unread, such as at the page
+        limit or when a later page failed, and ``first_failure`` to the error of the first query that failed while
+        another query answered. A later page that fails sets only ``truncated``.
 
         Args:
             context: Workload identity, nodes, cluster and collection interval.
@@ -144,7 +143,7 @@ class VictoriaLogsConnector:
             PartialCollectionError: Paging or a configured query was incomplete; retains available observations.
             RequestException: Every attempted query failed without returning a response.
         """
-        self.truncated, self.first_failure = False, None
+        self.not_queried, self.truncated, self.first_failure = True, False, None
         start = assert_aware(context["start_time"], "start_time")
         end = assert_aware(context["end_time"], "end_time")
         start_ns = unix_ns(start)
@@ -195,6 +194,7 @@ class VictoriaLogsConnector:
                 skipped_templates += 1
                 continue
             query = self._inject_node_filter(query, nodes)
+            self.not_queried = False
             try:
                 query_rows, query_issues = self._query_window(query, start_ns, end_ns_excl)
             except RequestException as error:

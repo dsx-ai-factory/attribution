@@ -128,12 +128,14 @@ def test_only_a_query_set_whose_every_template_is_skipped_reports_an_error(mocke
     [report] = result["connector_reports"]
     assert (report["status"], report["reason"]) == ("error", reason)
     assert warning.call_args.args[0] == f"collector Source.SYSLOG failed for ctx 1000001: {reason}"
+    assert conn.not_queried
 
 
 def test_an_empty_query_set_runs_no_query_and_returns_no_observations(mocker):
     mocker.patch("requests.Session.post", side_effect=[])
     conn = VictoriaLogsConnector(endpoint="http://logs.example", source=Source.SYSLOG, templates={Source.SYSLOG: []})
     assert conn.collect(_context()) == []
+    assert conn.not_queried
 
 
 @pytest.mark.parametrize("missing_first", [True, False])
@@ -674,7 +676,7 @@ def test_all_query_requests_fail_after_attempting_every_query_and_preserve_first
 
     assert raised.value is first
     assert post.call_count == 2
-    assert (connector.truncated, connector.first_failure) == (False, None)
+    assert (connector.not_queried, connector.truncated, connector.first_failure) == (False, False, None)
 
 
 def test_first_page_timeout_propagates_without_replacing_the_error(mocker):

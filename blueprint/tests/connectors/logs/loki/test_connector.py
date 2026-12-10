@@ -513,7 +513,7 @@ def test_every_query_failing_fails_the_collection(mocker):
     conn.truncated, conn.first_failure = True, RuntimeError("earlier")
     with pytest.raises(requests.Timeout):
         conn.collect(_ctx())
-    assert (conn.truncated, conn.first_failure) == (False, None)
+    assert (conn.not_queried, conn.truncated, conn.first_failure) == (False, False, None)
 
 
 def test_a_query_stopped_at_the_page_limit_is_truncated(mocker, monkeypatch):
@@ -595,10 +595,13 @@ def test_only_a_query_set_whose_every_template_is_skipped_is_a_configuration_err
         MCAError, match="^no loki query template rendered: query 0 is missing 'a'; query 1 is missing 'b'$"
     ):
         conn.collect(_ctx())
+    assert conn.not_queried
 
 
 def test_an_empty_query_set_runs_no_query_and_returns_no_observations(mocker):
-    assert _loki(mocker, [], []).collect(_ctx()) == []
+    conn = _loki(mocker, [], [])
+    assert conn.collect(_ctx()) == []
+    assert conn.not_queried
 
 
 def test_an_unexpected_error_is_not_turned_into_partial_collection(mocker):

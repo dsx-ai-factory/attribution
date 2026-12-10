@@ -89,8 +89,7 @@ class LokiConnector:
         # fetches scoped to that ExecutionContext's nodes. Set to None for
         # cluster-wide queries.
         self._node_label = node_label
-        # collect() queries nothing only without templates: it raises MCAError when none renders.
-        self.not_queried, self.truncated = not self._templates, False
+        self.not_queried, self.truncated = False, False
         self.first_failure: Exception | None = None
 
         self._session = MeteredSession("loki", (QUERY_PATH,))
@@ -109,17 +108,17 @@ class LokiConnector:
     def collect(self, context: ExecutionContext) -> list[Observation]:
         """Combine the values the configured queries return into one observation, or none when they return no value.
 
-        Each call first resets ``truncated`` and ``first_failure``. It then sets ``truncated`` when a query may have
-        left entries in its window unread: at the page limit, at a timestamp tie, or when a later page failed. It
-        sets ``first_failure`` to the error of the first query that failed while another query answered. A later
-        page that fails sets only ``truncated``.
+        Each call first resets ``truncated`` and ``first_failure``, and keeps ``not_queried`` True until it sends a
+        query. It then sets ``truncated`` when a query may have left entries in its window unread: at the page limit,
+        at a timestamp tie, or when a later page failed. It sets ``first_failure`` to the error of the first query
+        that failed while another query answered. A later page that fails sets only ``truncated``.
 
         Raises:
             MCAError: Every configured query template is missing an argument, so no query ran.
             PartialCollectionError: Paging or a configured query was incomplete; retains available observations.
             RequestException: Every attempted query failed without returning a response.
         """
-        self.truncated, self.first_failure = False, None
+        self.not_queried, self.truncated, self.first_failure = True, False, None
         # The service requires aware datetimes; reject naive at the boundary
         # rather than propagating them into the wire and triggering a 500.
         start = assert_aware(context["start_time"], "start_time")
@@ -152,6 +151,7 @@ class LokiConnector:
                 continue
 
             query = self._inject_node_filter(query, nodes)
+            self.not_queried = False
             # One failed query leaves the others' evidence usable; the collection is then partial, not ok.
             try:
                 streams, query_truncations = self._query_paginated(query, start_ns, end_ns)
