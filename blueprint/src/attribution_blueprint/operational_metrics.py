@@ -5,8 +5,8 @@
 
 Blueprint records them only when reporting is on (``[reporting] installation_id``); they reach a backend only when a
 metrics export is on. The instruments are process-global, as every OpenTelemetry instrument is. Their labels are
-limited to installation, config, status, reason and stage, whose values are labels or documented codes, so identifiers
-stay in the records.
+limited to installation, config, status, reason and stage, whose values are labels or documented codes, with config
+empty for a pass whose records carry no config, so identifiers stay in the records.
 """
 
 import functools
