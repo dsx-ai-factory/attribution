@@ -324,7 +324,7 @@ derived_rule = "NV_ERR_"
 when         = 'error_code == "NV_ERR_INSUFFICIENT_PERMISSIONS"'
 type         = "interesting_node"
 symptom      = "{error_code} {file_line if file_line else ''}"
-derived_rule = "NV_ERR_"
+derived_rule = "DemoteInsufficientPermissions"
 
 # NV_ERR_BUFFER_TOO_SMALL at journal.c is rcdbDumpSystemInfo / prbEncNestedStart
 # failing to encode a debug dump during CUDA process teardown, not a live GPU or
@@ -333,14 +333,14 @@ derived_rule = "NV_ERR_"
 when         = 'error_code == "NV_ERR_BUFFER_TOO_SMALL" and (file_line or "") == "journal.c"'
 type         = "interesting_node"
 symptom      = "{error_code} {file_line if file_line else ''}"
-derived_rule = "NV_ERR_"
+derived_rule = "DemoteBufferTooSmallJournal"
 
 # Non-fatal osapi.c invalid-state telemetry; other source files remain bad.
 [[extractor.emit.branches]]
 when         = 'error_code == "NV_ERR_INVALID_STATE" and (file_line or "") == "osapi.c"'
 type         = "interesting_node"
 symptom      = "{error_code} {file_line if file_line else ''}"
-derived_rule = "NV_ERR_"
+derived_rule = "DemoteNonFatalInvalidState"
 
 [extractor.emit.default]
 type         = "bad_node"

@@ -713,14 +713,14 @@ description = "nv err insufficient permissions with filename is interesting"
 line = "NVRM: nvCheckOkFailedNoLog: Check failed: Insufficient permissions [NV_ERR_INSUFFICIENT_PERMISSIONS] (0x00000018) returned from status @ kern_profiler_v2_ctrl.c:142"
 expect = "interesting"
 expected_symptom = "NV_ERR_INSUFFICIENT_PERMISSIONS kern_profiler_v2_ctrl.c"
-expected_rule = "NV_ERR_"
+expected_rule = "DemoteInsufficientPermissions"
 
 [[cases]]
 description = "nv err insufficient permissions without a filename is interesting"
 line = "NVRM: nvCheckOkFailedNoLog: Check failed: Insufficient permissions [NV_ERR_INSUFFICIENT_PERMISSIONS] (0x00000018) returned from status"
 expect = "interesting"
 expected_symptom = "NV_ERR_INSUFFICIENT_PERMISSIONS "
-expected_rule = "NV_ERR_"
+expected_rule = "DemoteInsufficientPermissions"
 
 [[cases]]
 description = "nv err insufficient permissions fatal stays bad"
@@ -734,7 +734,7 @@ description = "nv err buffer too small at journal.c is interesting"
 line = "NVRM: nvCheckOkFailedNoLog: Check failed: Buffer too small [NV_ERR_BUFFER_TOO_SMALL] (0x00000002) returned from status @ journal.c:1184"
 expect = "interesting"
 expected_symptom = "NV_ERR_BUFFER_TOO_SMALL journal.c"
-expected_rule = "NV_ERR_"
+expected_rule = "DemoteBufferTooSmallJournal"
 
 [[cases]]
 description = "nv err buffer outside journal.c stays bad"
@@ -748,7 +748,7 @@ description = "nv err invalid state at osapi.c is interesting"
 line = "NVRM: nvCheckOkFailedNoLog: Check failed: Invalid state [NV_ERR_INVALID_STATE] (0x00000040) returned from status @ osapi.c:210"
 expect = "interesting"
 expected_symptom = "NV_ERR_INVALID_STATE osapi.c"
-expected_rule = "NV_ERR_"
+expected_rule = "DemoteNonFatalInvalidState"
 
 [[cases]]
 description = "nv err invalid state at nv_gpu_ops.c stays bad"
