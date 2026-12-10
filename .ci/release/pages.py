@@ -76,7 +76,10 @@ def publish_pages(repo: Path) -> list[str]:
     """Create the missing pages; one report line per stable tag on HEAD."""
     lines: list[str] = []
     pages = stable_pages_at_head(repo)
-    url = _gh(repo, "repo", "view", "--json", "url", "--jq", ".url").stdout.strip()
+    viewed = _gh(repo, "repo", "view", "--json", "url", "--jq", ".url")
+    url = viewed.stdout.strip()
+    if not url:
+        raise ReleaseError(f"gh repo view: {viewed.stderr.strip()}")
     for page in pages:
         if _gh(repo, "release", "view", page.tag).returncode == 0:
             lines.append(f"{page.tag}: release page already exists")
