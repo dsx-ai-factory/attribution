@@ -330,11 +330,18 @@ Missing Workload names are skipped unless `kubernetes-daemon` retained their
 history. If no supplied names resolve, the CLI
 reports `0 execution contexts discovered`.
 
-When the server answers a lookup with a 404 that does not name the Workload,
-such as for a Workload API version removed while the Kubernetes client's cached
-API discovery still lists it, that name is skipped in the same way, but
-discovery is marked incomplete, and the command exits with code 1. Confirm the
-served version as in [Prerequisites](#prerequisites), then set
+A 404 that does not name the Workload can come from API discovery that the
+Blueprint cached before a Kueue upgrade removed the Workload API version. On
+the first such 404 in a configuration, the Blueprint refreshes that discovery
+from the server and, if that succeeds, retries the read once. A Workload lookup
+that still gets such a 404 is skipped or taken from retained history as above,
+but the adapter logs a warning and marks discovery incomplete. If discovery
+does not list `eca.kueue.workload_api_version`, even after a refresh, the read
+fails with `Kubernetes resource discovery failed for 'Workload'`. History that
+`kubernetes-daemon` retained is then used where it exists and discovery is
+marked incomplete; the run fails when the read has no retained history to fall
+back on. In each of these cases, the command exits with code 1.
+Confirm the served version as in [Prerequisites](#prerequisites), then set
 `eca.kueue.workload_api_version` to it.
 
 For time-range discovery with optional node filtering, see

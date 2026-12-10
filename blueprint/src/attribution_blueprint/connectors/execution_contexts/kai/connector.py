@@ -1359,8 +1359,8 @@ class KaiExecutionContextAdapter:
                     continue
                 if error.status == _HTTP_NOT_FOUND:
                     if not error.object_missing:
-                        # A path the server does not serve, such as an API version removed while a cached API
-                        # discovery still lists it: the PodGroup may exist, so discovery is not complete.
+                        # A path the server does not serve, such as an API version removed after the client last
+                        # read its API discovery: the PodGroup may exist, so discovery is not complete.
                         logger.warning(f"live PodGroup lookup failed for {ns}/{name}: {error}; skipping it")
                         self.discovery_incomplete = True
                     continue
@@ -1600,8 +1600,8 @@ class KaiExecutionContextAdapter:
                 if error.status != _HTTP_NOT_FOUND:
                     raise
                 if not error.object_missing:
-                    # A path the server does not serve, such as an owner API version removed while a cached API
-                    # discovery still lists it: the owner may exist, so discovery is not complete.
+                    # A path the server does not serve, such as an owner API version removed after the client
+                    # last read its API discovery: the owner may exist, so discovery is not complete.
                     logger.warning(
                         f"owner {owner['kind']} {owner['name']!r} lookup in {namespace} failed: {error}; "
                         "skipping its PodGroup"

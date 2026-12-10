@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import tempfile
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from kubernetes.dynamic import DynamicClient
 
 from attribution_blueprint import cli
 from attribution_blueprint.connectors.execution_contexts.kueue import (
@@ -18,6 +20,8 @@ from attribution_blueprint.connectors.execution_contexts.kueue.attempts import (
 from attribution_blueprint.kubernetes.client import (
     KubernetesClientError,
 )
+
+from ...test_kubernetes_client import _stand_in_api_client
 
 FIXTURES = Path(__file__).parent.parent.parent.parent / "fixtures"
 WORKLOADS = json.loads((FIXTURES / "kueue_workloads.json").read_text())
@@ -2567,3 +2571,90 @@ def test_a_workload_lookup_path_the_server_does_not_serve_fails_the_run_as_incom
 
     assert cli.main(["--connector", "eca", "kueue", "ids", "team-alpha/job-train-mnist-abc12"]) == 1
     error.assert_called_once_with("attribution run incomplete: execution-context discovery did not complete cleanly")
+
+
+def _adapter_whose_cached_workload_api_version_was_removed(
+    monkeypatch, tmp_path, requests: list[str], **kwargs
+) -> KueueExecutionContextAdapter:
+    """An adapter on a real `KubernetesClient` whose discovery cache file still lists the pinned Workload API version
+    that the server no longer serves; each request to the server is appended to `requests`."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    # An earlier run caches Workload at v1beta1 in the client library's discovery cache file.
+    DynamicClient(_stand_in_api_client({"Workload": ["kueue.x-k8s.io/v1beta1"]}, {})).resources.get(
+        kind="Workload", api_version="kueue.x-k8s.io/v1beta1"
+    )
+    adapter = KueueExecutionContextAdapter(
+        namespace="team-alpha", workload_api_version="kueue.x-k8s.io/v1beta1", **kwargs
+    )
+    adapter._kubernetes._api = DynamicClient(
+        _stand_in_api_client({"Workload": ["kueue.x-k8s.io/v1beta2"]}, {}, requests)
+    )
+    return adapter
+
+
+_REMOVED_WORKLOAD_VERSION_REQUESTS = [
+    "/apis/kueue.x-k8s.io/v1beta1/namespaces/team-alpha/workloads/job-train-mnist-abc12",
+    "/version",
+    "/apis",
+    "/version",
+    "/apis",
+]
+
+
+def test_a_removed_workload_api_version_without_retained_history_fails_the_lookup_after_the_discovery_reload(
+    monkeypatch, tmp_path
+):
+    """The client reloads its stale API discovery on the 404, and the version is then not served at all."""
+    requests: list[str] = []
+    adapter = _adapter_whose_cached_workload_api_version_was_removed(monkeypatch, tmp_path, requests)
+
+    with pytest.raises(KubernetesClientError) as excinfo:
+        adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+
+    assert str(excinfo.value) == (
+        "Kubernetes resource discovery failed for 'Workload': ResourceNotFoundError: No matches found for "
+        "{'kind': 'Workload', 'group': None, 'api_version': 'kueue.x-k8s.io/v1beta1', 'prefix': None}"
+    )
+    assert requests == _REMOVED_WORKLOAD_VERSION_REQUESTS
+
+
+def test_a_removed_workload_api_version_with_retained_history_uses_it_after_the_discovery_reload(
+    mocker, monkeypatch, tmp_path
+):
+    """The lookup fails as without retained history, so the Workload is taken from its history."""
+    admitted = "2026-10-14T10:00:00Z"
+    finished = "2026-10-14T11:00:00Z"
+    reader = mocker.Mock()
+    reader.find_histories.return_value = [
+        {
+            "snapshots": [
+                {
+                    "kind": "Workload",
+                    "metadata": {"namespace": "team-alpha", "name": "job-train-mnist-abc12", "uid": "workload-uid"},
+                    "observedAt": admitted,
+                    "status": {
+                        "conditions": [
+                            {"type": "Admitted", "status": "True", "lastTransitionTime": admitted},
+                            {
+                                "type": "Finished",
+                                "status": "True",
+                                "lastTransitionTime": finished,
+                                "reason": "Succeeded",
+                            },
+                        ]
+                    },
+                }
+            ],
+            "coverage": {},
+        }
+    ]
+    requests: list[str] = []
+    adapter = _adapter_whose_cached_workload_api_version_was_removed(
+        monkeypatch, tmp_path, requests, placement_records_enabled=True, placement_reader=reader
+    )
+
+    contexts = adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+
+    assert [(ctx["job_id"], ctx["state"]) for ctx in contexts] == [("team-alpha/job-train-mnist-abc12", "COMPLETED")]
+    assert adapter.discovery_incomplete is True
+    assert requests == _REMOVED_WORKLOAD_VERSION_REQUESTS
