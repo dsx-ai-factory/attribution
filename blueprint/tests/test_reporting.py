@@ -1514,17 +1514,26 @@ def test_a_pass_without_executions_counts_closing_its_outputs_only_when_discover
 
 
 @pytest.mark.parametrize(
-    ("break_reporting", "dropped"),
+    ("break_reporting", "dropped", "stages"),
     [
+        pytest.param(
+            lambda mocker: mocker.patch.object(
+                reporting.PassMetrics, "progressed", side_effect=RuntimeError("no gauge")
+            ),
+            5,
+            ["discover", "collect", "attribute", "output"],
+            id="progress-raises",
+        ),
         pytest.param(
             lambda mocker: mocker.patch.object(reporting._StageClock, "enter", side_effect=RuntimeError("no clock")),
             5,
+            ["discover"],
             id="stage-clock-raises",
         ),
     ],
 )
 def test_a_reporting_failure_while_the_pass_runs_is_dropped_and_counted_and_changes_no_verdict_output_or_exit_code(
-    cli_env, tmp_path, mocker, break_reporting, dropped
+    cli_env, tmp_path, mocker, break_reporting, dropped, stages
 ):
     off = _StubbedRun(mocker, tmp_path / "off", {"p": WINDOW}, "", {})
     off_code = cli.main(off.argv)
@@ -1532,7 +1541,8 @@ def test_a_reporting_failure_while_the_pass_runs_is_dropped_and_counted_and_chan
     on = _StubbedRun(mocker, tmp_path / "on", {"p": WINDOW}, _reporting_section(tmp_path / "records.jsonl"), {})
 
     assert (cli.main(on.argv), on.seen()) == (off_code, off.seen())
-    assert _pass_end(tmp_path / "records.jsonl")["status"] == "succeeded"
+    [finished] = _of_kind(tmp_path / "records.jsonl", "pass_finished")
+    assert (finished["status"], list(finished["stage_ms"])) == ("succeeded", stages)
     assert cli_env.warnings == [
         FIRST_DROP + "RuntimeError (config: p)",
         f"operational reporting dropped records: {dropped} (config: p)",
