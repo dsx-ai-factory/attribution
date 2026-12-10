@@ -404,15 +404,15 @@ class PassReporter:
     def _skipped_events(self) -> dict[str, int | None]:
         """Return the counts of the events that discovery skipped, by reason, summed over the adapters.
 
-        Each is None when discovery did not return or did not complete. A reason is None when an adapter leaves it out
-        or gives it a count that records do not accept.
+        Each is None when discovery did not return or did not complete. A reason is None when an adapter gives no
+        mapping, leaves the reason out, or gives it a count that records do not accept.
         """
         if self._discovered is None:
             return dict.fromkeys(SkippedEventReason)
         given = [adapter.last_discovery_stats for adapter in self._counting]
         return {
             reason: sum(stats[reason] for stats in given)
-            if all(is_count(stats.get(reason)) for stats in given)
+            if all(isinstance(stats, Mapping) and is_count(stats.get(reason)) for stats in given)
             else None
             for reason in SkippedEventReason
         }

@@ -265,9 +265,10 @@ the record is written, such as one that an interrupt stopped, counts in
 not return on purpose, by reason. They are events, not executions: they are
 not in `counts`, and they change neither the status of the pass nor the exit
 code. Only the Kafka execution context adapter counts them. An adapter counts
-them when it has a `last_discovery_stats` mapping with an integer count for
-each reason, as the `attribution_blueprint.reporting.SkipCountingAdapter`
-protocol describes.
+them when it has a `last_discovery_stats` attribute, as the
+`attribution_blueprint.reporting.SkipCountingAdapter` protocol describes. A
+reason that it does not give as a count that records accept is `null`, as
+[Unmeasured counts](#unmeasured-counts) says.
 
 | Reason | Meaning |
 | --- | --- |
@@ -299,12 +300,12 @@ no counts.
 
 `skipped_events` follows `discovered`: a pass that reads Kafka gives each skip
 reason as `null` when `discovered` is `null`, such as when discovery failed or
-did not complete. It also gives a reason as `null` when an adapter that counts
-skipped events leaves that reason out or gives it a count that is not an
-integer from 0 to 2^53 - 1, such as `-1`, `True` or `False`, and still gives
-the other reasons as their counts. A pass whose execution context adapter
-counts no skipped events, such as Slurm, Kueue or KAI, has no
-`skipped_events`.
+did not complete. It also gives a reason as `null` when the
+`last_discovery_stats` of an adapter that counts skipped events is not a
+mapping, leaves that reason out or gives it a count that is not an integer
+from 0 to 2^53 - 1, such as `-1`, `True` or `False`, and still gives the other
+reasons as their counts. A pass whose execution context adapter counts no
+skipped events, such as Slurm, Kueue or KAI, has no `skipped_events`.
 
 ## Reason codes
 
