@@ -22,12 +22,19 @@ from pathlib import Path
 from unittest.mock import DEFAULT, MagicMock, call
 
 import pytest
+import requests
 from loguru import logger
+from urllib3.exceptions import MaxRetryError, NameResolutionError, NewConnectionError, ReadTimeoutError
 
 from attribution_blueprint import cli, observer, reporting
 from attribution_blueprint.connectors.attribution import AttributorConflictError
+from attribution_blueprint.connectors.auth import TokenAuth
 from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.connectors.execution_contexts.slurm import SlurmExecutionContextAdapter
+from attribution_blueprint.connectors.logs.kubectl_logs import KubectlLogsConnectionError
+from attribution_blueprint.connectors.logs.loki import LokiConnector
+from attribution_blueprint.connectors.metrics.promql import PromQLMetricsConnector
+from attribution_blueprint.exceptions import MCAError, PartialCollectionError
 from attribution_blueprint.mca import build_config
 from attribution_blueprint.operations import OperationalRecord, Stage
 from attribution_blueprint.orchestrator import AttributionOrchestrator
@@ -51,21 +58,21 @@ from .test_orchestrator import _make_attribution_mock, _make_ctx, _make_obs
 RECORD: OperationalRecord = {
     "schema_version": "1",
     "record_id": "r1",
-    "kind": "evidence",
+    "kind": "probe",
     "installation_id": "site-a",
     "component": "blueprint",
-    "source": "report",
+    "source": "probe",
     "status": "ok",
     "observed_at": "2026-11-10T08:00:00.000Z",
 }
 SECOND: OperationalRecord = {**RECORD, "record_id": "r2"}
 LINE = (
-    '{"schema_version":"1","record_id":"r1","kind":"evidence","installation_id":"site-a",'
-    '"component":"blueprint","source":"report","status":"ok","observed_at":"2026-11-10T08:00:00.000Z"}\n'
+    '{"schema_version":"1","record_id":"r1","kind":"probe","installation_id":"site-a",'
+    '"component":"blueprint","source":"probe","status":"ok","observed_at":"2026-11-10T08:00:00.000Z"}\n'
 )
 SECOND_LINE = (
-    '{"schema_version":"1","record_id":"r2","kind":"evidence","installation_id":"site-a",'
-    '"component":"blueprint","source":"report","status":"ok","observed_at":"2026-11-10T08:00:00.000Z"}\n'
+    '{"schema_version":"1","record_id":"r2","kind":"probe","installation_id":"site-a",'
+    '"component":"blueprint","source":"probe","status":"ok","observed_at":"2026-11-10T08:00:00.000Z"}\n'
 )
 FIRST_DROP = "operational reporting failed, records are dropped: "
 UNLESS_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root can read a file without read permission")
@@ -719,10 +726,16 @@ class _StubbedRun:
                 "eca.discover_by_time_range.return_value": DiscoveryResult([_make_ctx("1")]),
                 "collector.source": Source.APPLOG,
                 "collector.collect.return_value": [_make_obs(Source.APPLOG)],
+                "collector.not_queried": False,
+                "collector.truncated": False,
+                "collector.first_failure": None,
                 **settings,
             }
         )
         self.passes: list[AttributionOrchestrator] = []
+        # A test can replace or add to the connectors, with real connectors or children of the stubs.
+        self.log_connectors: list = [self.stubs.collector]
+        self.metrics_connectors: list = []
         mocker.patch.object(cli, "build_config", side_effect=self.build_config)
         mocker.patch.object(cli, "AttributionOrchestrator", side_effect=self.orchestrator)
 
@@ -730,8 +743,8 @@ class _StubbedRun:
         return dataclasses.replace(
             build_config(merged),
             execution_context_adapters=[self.stubs.eca],
-            log_connectors=[self.stubs.collector],
-            metrics_connectors=[],
+            log_connectors=list(self.log_connectors),
+            metrics_connectors=list(self.metrics_connectors),
             attribution=self.stubs.attribution,
             outputs=[self.stubs.output],
         )
@@ -779,6 +792,23 @@ class _Clock:
             return DEFAULT
 
         return advance
+
+
+def _http_error(status: int, error: type[requests.RequestException] = requests.HTTPError) -> Exception:
+    """Return ``error`` for an answer with the HTTP ``status``, as Requests raises it."""
+    response = requests.Response()
+    response.status_code = status
+    return error(response=response)
+
+
+def _connection_error(cause: Exception) -> requests.ConnectionError:
+    """Return the error that Requests raises when urllib3 gives up on a request because of ``cause``."""
+    return requests.ConnectionError(MaxRetryError(None, "/", cause))
+
+
+def _partial() -> PartialCollectionError:
+    """Return the error of a collection that kept the observation that it read while another of its queries failed."""
+    return PartialCollectionError("query 1: request failed", [_make_obs(Source.APPLOG)])
 
 
 def _break_reporting(mocker) -> None:
@@ -1183,6 +1213,18 @@ REPORTING_COLUMNS = pytest.mark.parametrize(
             0,
             [dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0)],
             id="adapter-counts-skipped-events",
+        ),
+        pytest.param(
+            {"p": WINDOW},
+            (),
+            lambda: {
+                "eca.discover_by_time_range.return_value": DiscoveryResult([_make_ctx("1"), _make_ctx("2")]),
+                "collector.collect.side_effect": [_http_error(403), _partial()],
+                "collector.first_failure": _http_error(403),
+            },
+            0,
+            [dict(attempted=2, started=2, attributed=2, succeeded=2, failed=0, conflicted=0)],
+            id="collections-fail-or-are-partial",
         ),
     ],
 )
@@ -1647,7 +1689,9 @@ def test_execution_records_carry_exactly_the_identity_values_of_their_context(cl
     assert (started, finished) == (identities, identities)
 
 
-def test_a_context_id_that_records_cannot_hold_drops_both_execution_records_and_counts_them(cli_env, tmp_path, mocker):
+def test_a_context_id_that_records_cannot_hold_drops_every_record_of_the_execution_and_counts_them(
+    cli_env, tmp_path, mocker
+):
     bad_id = {"eca.discover_by_time_range.return_value": DiscoveryResult([{**_make_ctx("1"), "id": "job 1"}])}
 
     assert _stubbed_pass(mocker, tmp_path, bad_id) == 0
@@ -1659,7 +1703,7 @@ def test_a_context_id_that_records_cannot_hold_drops_both_execution_records_and_
     )
     assert cli_env.warnings == [
         FIRST_DROP + "InvalidRecordError (config: p)",
-        "operational reporting dropped records: 2 (config: p)",
+        "operational reporting dropped records: 3 (config: p)",
     ]
 
 
@@ -1676,18 +1720,19 @@ def test_an_execution_whose_start_is_dropped_gets_no_end_record_with_the_identit
     finished = _of_kind(tmp_path / "records.jsonl", "context_finished")
     assert ([record["execution"] for record in finished], cli_env.warnings) == (
         [{"context_id": "1", "job_id": "1"}],
-        [FIRST_DROP + "RuntimeError (config: p)", "operational reporting dropped records: 2 (config: p)"],
+        [FIRST_DROP + "RuntimeError (config: p)", "operational reporting dropped records: 3 (config: p)"],
     )
 
 
-def test_the_end_of_an_execution_with_no_start_is_dropped_as_an_invalid_record(cli_env, tmp_path, mocker):
+def test_the_records_of_an_execution_with_no_start_are_dropped_as_invalid_records(cli_env, tmp_path, mocker):
     mocker.patch.object(reporting.PassReporter, "context_started")
 
     assert _stubbed_pass(mocker, tmp_path, {}) == 0
 
-    assert (_of_kind(tmp_path / "records.jsonl", "context_finished"), cli_env.warnings) == (
-        [],
-        [FIRST_DROP + "InvalidRecordError (config: p)", "operational reporting dropped records: 1 (config: p)"],
+    kinds = [record["kind"] for record in _records(tmp_path / "records.jsonl")]
+    assert (kinds, cli_env.warnings) == (
+        ["pass_started", "heartbeat", "pass_finished"],
+        [FIRST_DROP + "InvalidRecordError (config: p)", "operational reporting dropped records: 2 (config: p)"],
     )
 
 
@@ -1729,7 +1774,7 @@ def test_the_end_of_an_execution_with_no_start_is_dropped_as_an_invalid_record(c
 def test_each_execution_reports_its_outcome_and_the_stage_it_reached(cli_env, tmp_path, mocker, settings, ended):
     _stubbed_pass(mocker, tmp_path, settings)
 
-    _, _, started, finished, _ = _records(tmp_path / "records.jsonl")
+    _, _, started, _, finished, _ = _records(tmp_path / "records.jsonl")
     assert (started["kind"], finished["kind"]) == ("context_started", "context_finished")
     assert (finished["status"], finished["stage"], finished.get("reason"), list(finished["stage_ms"])) == ended
 
@@ -1809,9 +1854,9 @@ def test_a_pass_without_executions_counts_closing_its_outputs_only_when_discover
         pytest.param(
             lambda mocker: (
                 mocker.patch.object(reporting._Heartbeat, "start", side_effect=OSError()),
-                # the start record fails; the heartbeat when discovery returns and the three later records are built
+                # the start record fails; the heartbeat when discovery returns and the four later records are built
                 mocker.patch.object(
-                    reporting, "new_record", wraps=reporting.new_record, side_effect=[RuntimeError(), *[DEFAULT] * 4]
+                    reporting, "new_record", wraps=reporting.new_record, side_effect=[RuntimeError(), *[DEFAULT] * 5]
                 ),
             ),
             2,
@@ -1826,7 +1871,7 @@ def test_a_pass_without_executions_counts_closing_its_outputs_only_when_discover
         ),
         pytest.param(
             lambda mocker: mocker.patch.object(reporting._StageClock, "enter", side_effect=RuntimeError("no clock")),
-            5,
+            6,
             ["discover"],
             id="stage-clock-raises",
         ),
@@ -1861,3 +1906,180 @@ def test_a_heartbeat_while_the_outputs_close_after_an_interrupt_reports_the_outp
         "discover",
         "output",
     ]
+
+
+# Evidence records
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        pytest.param(_http_error(401), ("permission_denied", "HTTPError", 401), id="http-401"),
+        pytest.param(_http_error(403), ("permission_denied", "HTTPError", 403), id="http-403"),
+        pytest.param(_http_error(429), ("unavailable", "HTTPError", 429), id="http-429"),
+        pytest.param(_http_error(599), ("unavailable", "HTTPError", 599), id="http-599"),
+        pytest.param(_http_error(404), ("exception", "HTTPError", 404), id="http-404"),
+        pytest.param(requests.exceptions.RetryError(), ("unavailable", "RetryError", None), id="retries-ran-out"),
+        pytest.param(
+            _connection_error(NewConnectionError(None, "refused")),
+            ("unavailable", "ConnectionError", None),
+            id="connection-refused",
+        ),
+        pytest.param(
+            _connection_error(NameResolutionError("loki.example", None, OSError("not known"))),
+            ("unavailable", "ConnectionError", None),
+            id="name-lookup-failed",
+        ),
+        pytest.param(requests.ConnectTimeout(), ("timeout", "ConnectTimeout", None), id="connect-timeout"),
+        pytest.param(
+            _connection_error(ReadTimeoutError(None, "/", "read timed out")),
+            ("timeout", "ConnectionError", None),
+            id="read-timeout-retried-until-retries-ran-out",
+        ),
+        pytest.param(
+            requests.ConnectionError(ReadTimeoutError(None, "/", "read timed out")),
+            ("timeout", "ConnectionError", None),
+            id="read-timeout-while-reading-the-body",
+        ),
+        pytest.param(
+            KubectlLogsConnectionError("unable to connect to the server"),
+            ("unavailable", "KubectlLogsConnectionError", None),
+            id="api-server-unreachable",
+        ),
+        pytest.param(
+            FileNotFoundError(2, "No such file", "kubectl"),
+            ("missing_file", "FileNotFoundError", None),
+            id="no-kubectl",
+        ),
+        pytest.param(
+            MCAError("no loki query template rendered"), ("configuration", "MCAError", None), id="no-template-rendered"
+        ),
+        pytest.param(
+            _http_error(200, requests.exceptions.InvalidJSONError),
+            ("exception", "InvalidJSONError", None),
+            id="malformed-answer",
+        ),
+    ],
+)
+def test_a_failed_collection_gets_the_reason_code_of_its_error(cli_env, tmp_path, mocker, error, reason):
+    _stubbed_pass(mocker, tmp_path, {"collector.collect.side_effect": error})
+
+    [evidence] = _of_kind(tmp_path / "records.jsonl", "evidence")
+    code, details = evidence["reason"]["code"], evidence["reason"]["details"]
+    assert evidence["status"] == "collection_failed"
+    assert (code, details["error_type"], details.get("http_status")) == reason
+
+
+@pytest.mark.parametrize(
+    ("settings", "evidence"),
+    [
+        pytest.param({"collector.collect.return_value": []}, ("empty", None, 0), id="no-observations"),
+        pytest.param(
+            {"collector.collect.return_value": [], "collector.not_queried": True},
+            ("empty", {"code": "not_queried"}, 0),
+            id="nothing-to-query",
+        ),
+        pytest.param({"collector.collect.side_effect": _partial()}, ("partial", None, 1), id="partial-without-a-cause"),
+        pytest.param(
+            {"collector.collect.side_effect": _partial(), "collector.truncated": True},
+            ("partial", {"code": "truncated"}, 1),
+            id="partial-and-truncated",
+        ),
+        pytest.param(
+            {
+                "collector.collect.side_effect": _partial(),
+                "collector.truncated": True,
+                "collector.first_failure": _http_error(403),
+            },
+            ("partial", {"code": "permission_denied", "details": {"error_type": "HTTPError", "http_status": 403}}, 1),
+            id="partial-after-a-denied-query-and-truncated",
+        ),
+    ],
+)
+def test_an_evidence_record_gives_the_status_and_reason_of_each_way_a_collection_ends(
+    cli_env, tmp_path, mocker, settings, evidence
+):
+    _stubbed_pass(mocker, tmp_path, settings)
+
+    [record] = _of_kind(tmp_path / "records.jsonl", "evidence")
+    assert (record["status"], record.get("reason"), record["counts"]["observations_collected"]) == evidence
+
+
+def test_each_evidence_source_of_an_execution_reports_its_own_collection_outcome(cli_env, tmp_path, mocker):
+    # A status that the PromQL connector does not retry, so its error keeps the answer.
+    node_metrics = {"node_metrics.source": Source.NODE_METRICS, "node_metrics.collect.side_effect": _http_error(500)}
+    run = _StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, RECORDS, node_metrics)
+    run.metrics_connectors.append(run.stubs.node_metrics)
+
+    assert cli.main(run.argv) == 0
+
+    _, _, started, *evidence, finished, end = _records(tmp_path / "records.jsonl")
+    assert [(r["kind"], r["evidence_source"], r["status"], r["counts"], r.get("reason")) for r in evidence] == [
+        ("evidence", "applog", "ok", {"observations_collected": 1}, None),
+        (
+            "evidence",
+            "node_metrics",
+            "collection_failed",
+            {"observations_collected": 0},
+            {"code": "unavailable", "details": {"error_type": "HTTPError", "http_status": 500}},
+        ),
+    ]
+    assert all((r["pass_id"], r["execution"]) == (started["pass_id"], started["execution"]) for r in evidence)
+    assert (started["kind"], finished["status"], end["status"]) == ("context_started", "attributed", "succeeded")
+
+
+def test_an_evidence_record_is_written_before_the_session_opens_so_a_session_that_does_not_open_keeps_it(
+    cli_env, tmp_path, mocker
+):
+    _stubbed_pass(mocker, tmp_path, {"attribution.create_attributor.side_effect": TimeoutError("service timed out")})
+
+    [evidence] = _of_kind(tmp_path / "records.jsonl", "evidence")
+    assert (evidence["status"], evidence["counts"]) == ("ok", {"observations_collected": 1})
+
+
+def test_the_evidence_record_of_a_connector_without_the_attributes_of_its_protocol_is_dropped_and_counted(
+    cli_env, tmp_path, mocker
+):
+    run = _StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, RECORDS, {"collector.collect.return_value": []})
+    del run.stubs.collector.not_queried
+
+    assert cli.main(run.argv) == 0
+
+    assert _of_kind(tmp_path / "records.jsonl", "evidence") == []
+    assert FIRST_DROP + "AttributeError (config: p)" in cli_env.warnings
+    assert cli_env.warnings[-1] == "operational reporting dropped records: 1 (config: p)"
+
+
+LOKI_QUERY = {"source": Source.APPLOG, "query_kwargs": {}, "templates": {Source.APPLOG: ['{{job="a"}}']}}
+
+
+@pytest.mark.parametrize(
+    ("connectors", "data"),
+    [
+        pytest.param(
+            lambda: ([LokiConnector(endpoint="https://loki.example", auth=TokenAuth("t"), **LOKI_QUERY)], []),
+            {"resultType": "streams", "result": [{"stream": {}, "values": [["1777595400000000000", "line"]]}]},
+            id="loki",
+        ),
+        pytest.param(
+            lambda: ([], [PromQLMetricsConnector(endpoint="https://prom.example", cluster="c")]),
+            {
+                "resultType": "matrix",
+                "result": [{"metric": {"net_host_name": "node-1-1"}, "values": [[1777595400, "1"]]}],
+            },
+            id="promql",
+        ),
+    ],
+)
+def test_an_answer_that_warns_that_it_holds_only_part_of_the_data_gives_an_ok_evidence_record(
+    cli_env, tmp_path, mocker, connectors, data
+):
+    answer = {"status": "success", "data": data, "warnings": ["partial response: a store did not answer"]}
+    mocker.patch("requests.Session.post", return_value=mocker.Mock(**{"json.return_value": answer}))
+    run = _StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, RECORDS, {})
+    run.log_connectors, run.metrics_connectors = connectors()
+
+    assert cli.main(run.argv) == 0
+
+    [evidence] = _of_kind(tmp_path / "records.jsonl", "evidence")
+    assert (evidence["status"], evidence.get("reason")) == ("ok", None)

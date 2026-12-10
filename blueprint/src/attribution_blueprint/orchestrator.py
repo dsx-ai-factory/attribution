@@ -238,9 +238,11 @@ class AttributionOrchestrator:
                 logger.warning(f"collector {getattr(collector, 'source', '?')} failed for ctx {ctx['id']}: {e}")
                 connector_reports.append(_connector_report(collector, "error", str(e), 0))
                 batches.append((connector_reports[-1], []))
+                self.observer.collected(collector, connector_reports[-1], e)
                 continue
             connector_reports.append(_connector_report(collector, status, reason, len(collected)))
             batches.append((connector_reports[-1], collected))
+            self.observer.collected(collector, connector_reports[-1], None)
         observations = [obs for _, collected in batches for obs in collected]
 
         if self.dump_observations_dir is not None:

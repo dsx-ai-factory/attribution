@@ -35,6 +35,7 @@ class Kind(StrEnum):
     CONTEXT_STARTED = "context_started"
     CONTEXT_FINISHED = "context_finished"
     EVIDENCE = "evidence"
+    INGESTION = "ingestion"
     DELIVERY = "delivery"
     PASS_FINISHED = "pass_finished"
     PROBE = "probe"
@@ -68,6 +69,19 @@ class Count(StrEnum):
     CONFLICTED = "conflicted"
 
 
+class EvidenceCount(StrEnum):
+    """A count of what one evidence source collected for one execution, or of what the Attribution Service did."""
+
+    OBSERVATIONS_COLLECTED = "observations_collected"
+    OBSERVATIONS_INVALID = "observations_invalid"
+    OBSERVATIONS_REJECTED = "observations_rejected"
+    OBSERVATIONS_DUPLICATE = "observations_duplicate"
+    OBSERVATIONS_UNCERTAIN = "observations_uncertain"
+    ENTRIES_ACCEPTED = "entries_accepted"
+    ENTRIES_FILTERED = "entries_filtered"
+    ENTRIES_DROPPED = "entries_dropped"
+
+
 class ReasonCode(StrEnum):
     """A documented code for why a record has its status."""
 
@@ -80,6 +94,10 @@ class ReasonCode(StrEnum):
     NO_OUTPUT_ACCEPTED = "no_output_accepted"
     SESSION_CONFLICT = "session_conflict"
     VERDICT_FAILED = "verdict_failed"
+    UNAVAILABLE = "unavailable"
+    CONFIGURATION = "configuration"
+    TRUNCATED = "truncated"
+    NOT_QUERIED = "not_queried"
 
 
 class SkippedEventReason(StrEnum):
@@ -103,9 +121,8 @@ STATUSES_BY_KIND: dict[str, frozenset[str]] = {
     Kind.HEARTBEAT.value: frozenset({"running"}),
     Kind.CONTEXT_STARTED.value: frozenset({"started"}),
     Kind.CONTEXT_FINISHED.value: frozenset({"attributed", "failed", "conflicted"}),
-    Kind.EVIDENCE.value: frozenset(
-        {"ok", "partial", "empty", "collection_failed", "not_sent", "rejected", "unavailable", "truncated"}
-    ),
+    Kind.EVIDENCE.value: frozenset({"ok", "empty", "partial", "collection_failed"}),
+    Kind.INGESTION.value: frozenset({"accepted", "partial", "failed", "none_accepted", "not_sent"}),
     Kind.DELIVERY.value: frozenset({"acknowledged", "verified", "failed", "uncertain"}),
     Kind.PASS_FINISHED.value: frozenset({"succeeded", "partial", "failed", "interrupted", "no_work", "skipped"}),
     Kind.PROBE.value: frozenset({"ok", "failed", "unreachable"}),
@@ -118,9 +135,13 @@ SOURCES_BY_KIND: dict[str, frozenset[str]] = {
 
 
 class ReasonDetails(TypedDict):
-    """The details of a reason: the class name of the error behind it, never its message."""
+    """The details of a reason: the class name of the error behind it, never its message.
+
+    ``http_status`` is the HTTP error status of the source's response, when the error carries that response.
+    """
 
     error_type: str
+    http_status: NotRequired[int]
 
 
 class Reason(TypedDict):
@@ -144,9 +165,9 @@ class OperationalRecord(TypedDict):
     """One timestamped fact about operation: the fields of a record.
 
     ``kind``, ``component``, ``source`` and ``stage`` hold values of ``Kind``,
-    ``Component``, ``SignalSource`` and ``Stage``, and ``counts`` and
-    ``stage_ms`` are keyed by values of ``Count`` and ``Stage``; a member is a
-    ``str``, so it can stand for its value.
+    ``Component``, ``SignalSource`` and ``Stage``, ``counts`` is keyed by
+    values of ``Count`` or ``EvidenceCount``, by kind, and ``stage_ms`` by
+    values of ``Stage``; a member is a ``str``, so it can stand for its value.
     """
 
     schema_version: str
@@ -162,6 +183,7 @@ class OperationalRecord(TypedDict):
     seq: NotRequired[int]
     config: NotRequired[str]
     execution: NotRequired[ExecutionIdentity]
+    evidence_source: NotRequired[str]
     stage: NotRequired[str]
     stage_ms: NotRequired[dict[str, int]]
     progress_at: NotRequired[str]
@@ -216,6 +238,12 @@ _FIELDS_BY_KIND: dict[str, _KindFields] = {
     Kind.CONTEXT_FINISHED.value: _KindFields(
         required=("pass_id", "seq", "execution", "stage", "stage_ms", "duration_ms"), optional=("config", "reason")
     ),
+    Kind.EVIDENCE.value: _KindFields(
+        required=("pass_id", "seq", "execution", "evidence_source", "counts"), optional=("config", "reason")
+    ),
+    Kind.INGESTION.value: _KindFields(
+        required=("pass_id", "seq", "execution", "evidence_source", "counts"), optional=("config",)
+    ),
     Kind.PASS_FINISHED.value: _KindFields(
         required=("pass_id", "seq"),
         optional=("config", "stage", "stage_ms", "counts", "skipped_events", "duration_ms", "reason"),
@@ -229,9 +257,15 @@ _COMPONENTS = frozenset(component.value for component in Component)
 _STAGES = frozenset(stage.value for stage in Stage)
 _REASON_CODES = frozenset(code.value for code in ReasonCode)
 _COUNTS = tuple(count.value for count in Count)
+# The names of the counts of each kind whose counts are not those of a pass.
+_COUNTS_BY_KIND = {
+    Kind.EVIDENCE.value: (EvidenceCount.OBSERVATIONS_COLLECTED.value,),
+    Kind.INGESTION.value: tuple(count.value for count in EvidenceCount),
+}
 _SKIPPED_EVENT_REASONS = tuple(reason.value for reason in SkippedEventReason)
 _REASON_FIELDS = frozenset(Reason.__annotations__)
 _DETAILS_FIELDS = frozenset(ReasonDetails.__annotations__)
+_HTTP_STATUSES = range(400, 600)
 # In the order that ExecutionIdentity declares them, which is the order of the problems about their values.
 _EXECUTION_FIELDS = tuple(ExecutionIdentity.__annotations__)
 # An ASCII Python class name.
@@ -251,6 +285,7 @@ _FORMATS = (
     ("config", _LABEL),
     ("record_id", _IDENTIFIER),
     ("pass_id", _IDENTIFIER),
+    ("evidence_source", _LABEL),
 )
 _MAX_QUOTED_NAME = 64
 # The top of the integer range that RFC 8259 calls interoperable: a reader that reads numbers as doubles holds every
@@ -271,6 +306,7 @@ def new_record(
     seq: int | None = None,
     config: str | None = None,
     execution: ExecutionIdentity | None = None,
+    evidence_source: str | None = None,
     stage: Stage | None = None,
     stage_ms: dict[str, int] | None = None,
     progress_at: str | None = None,
@@ -304,6 +340,7 @@ def new_record(
         "seq": seq,
         "config": config,
         "execution": execution,
+        "evidence_source": evidence_source,
         "stage": stage,
         "stage_ms": stage_ms,
         "progress_at": progress_at,
@@ -319,15 +356,18 @@ def new_record(
     return cast(OperationalRecord, record)
 
 
-def error_reason(code: ReasonCode, error: BaseException) -> Reason:
-    """Return a reason with ``code`` and the class name of ``error``, never its message.
+def error_reason(code: ReasonCode, error: BaseException, *, http_status: int | None = None) -> Reason:
+    """Return a reason with ``code``, the class name of ``error``, never its message, and ``http_status``.
 
-    The class name is left out when records do not accept it, so the reason is always valid.
+    The details are left out when records do not accept the class name, and ``http_status`` when it is not an HTTP
+    error status, from 400 to 599, so the reason is always valid.
     """
     reason: Reason = {"code": code}
     details: ReasonDetails = {"error_type": type(error).__name__}
     if not _details_problems(details):
         reason["details"] = details
+        if _is_http_error_status(http_status):
+            details["http_status"] = http_status
     return reason
 
 
@@ -375,7 +415,7 @@ def validate_record(record: object) -> list[str]:
     ):
         if key in record and _as_choice(record[key], choices) is None:
             problems.append(f"{key} must be one of {sorted(choices)}{suffix}")
-    return problems + _format_problems(record) + _pass_end_problems(record)
+    return problems + _format_problems(record) + _value_problems(record, kind)
 
 
 def _format_problems(record: dict[str, object]) -> list[str]:
@@ -421,11 +461,11 @@ def _execution_problems(execution: object) -> list[str]:
     return problems
 
 
-def _pass_end_problems(record: dict[str, object]) -> list[str]:
-    """Return the problems of the ``counts``, ``skipped_events``, ``stage_ms`` and ``reason`` of a record."""
+def _value_problems(record: dict[str, object], kind: str) -> list[str]:
+    """Return the problems of the ``counts``, ``skipped_events``, ``stage_ms`` and ``reason`` of a record of ``kind``."""
     problems: list[str] = []
     if "counts" in record:
-        problems += _measured_counts_problems("counts", record["counts"], _COUNTS)
+        problems += _measured_counts_problems("counts", record["counts"], _COUNTS_BY_KIND.get(kind, _COUNTS))
     if "skipped_events" in record:
         problems += _measured_counts_problems("skipped_events", record["skipped_events"], _SKIPPED_EVENT_REASONS)
     if "stage_ms" in record:
@@ -478,9 +518,17 @@ def _reason_problems(reason: object) -> list[str]:
 
 def _details_problems(details: object) -> list[str]:
     """Return the problems of the ``details`` of a reason."""
-    if not isinstance(details, dict) or details.keys() != _DETAILS_FIELDS:
-        return ["reason.details must be an object with error_type only"]
-    return _text_problems("reason.details.error_type", details["error_type"], _ERROR_TYPE)
+    if not isinstance(details, dict) or "error_type" not in details or not details.keys() <= _DETAILS_FIELDS:
+        return ["reason.details must be an object with error_type and, optionally, http_status"]
+    problems = _text_problems("reason.details.error_type", details["error_type"], _ERROR_TYPE)
+    if "http_status" in details and not _is_http_error_status(details["http_status"]):
+        problems.append("reason.details.http_status must be an integer from 400 to 599")
+    return problems
+
+
+def _is_http_error_status(value: object) -> bool:
+    """Return True if ``value`` is an HTTP error status: an integer from 400 to 599 that is not a bool."""
+    return is_count(value) and value in _HTTP_STATUSES
 
 
 def _as_choice(value: object, choices: Collection[str]) -> str | None:
