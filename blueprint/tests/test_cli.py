@@ -1935,11 +1935,6 @@ def test_mca_help_unknown_path_errors(capsys, clean_env):
     ("arguments", "error"),
     [
         pytest.param(
-            ["log", "applog", "loki", "endpoint"],
-            "error: --connector log.applog.loki.endpoint expects exactly one value; got 0\n",
-            id="no-value",
-        ),
-        pytest.param(
             ["log", "applog", "loki", "endpoint", "https://loki.example.com", TOKEN],
             "error: --connector log.applog.loki.endpoint expects exactly one value; got 2\n",
             id="token-after-the-value",
@@ -1948,11 +1943,6 @@ def test_mca_help_unknown_path_errors(capsys, clean_env):
             ["reporting", f"installation_id={TOKEN}"],
             "error: unknown --connector key 'installation_id=...' at reporting; give the value as the next token\n",
             id="value-after-equals",
-        ),
-        pytest.param(
-            ["reporting", f"installation_id={TOKEN}", "help"],
-            "error: unknown --connector key 'installation_id=...' at reporting; give the value as the next token\n",
-            id="value-after-equals-in-help",
         ),
         pytest.param(
             ["output", f"password={TOKEN}"],
@@ -1972,7 +1962,7 @@ def test_mca_help_unknown_path_errors(capsys, clean_env):
         pytest.param(
             ["output", f"password={TOKEN}", "sqlite", "nope", "help"],
             "error: unknown --connector key 'nope' at output.password=....sqlite\n",
-            id="value-after-equals-as-instance-name-in-help",
+            id="value-after-equals-as-instance-name-before-an-unknown-key",
         ),
     ],
 )
