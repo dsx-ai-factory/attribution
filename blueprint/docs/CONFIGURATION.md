@@ -881,7 +881,10 @@ To read them:
   command pushes every 60 seconds by default. Query it with
   `last_over_time(...[<period>])`, with a period longer than the push interval
   during a run and longer than the time between runs after it, or set
-  `OTEL_METRIC_EXPORT_INTERVAL` below `30000`.
+  `OTEL_METRIC_EXPORT_INTERVAL` below `30000`. A receiver can keep showing a
+  gauge of an earlier run for its staleness period, such as 5 minutes in
+  Prometheus; a sample older than the `last_started` of its configuration
+  belongs to an earlier run.
 - Like every counter, `attribution_passes_total` has no sample before the first
   pass of a series ends, so `increase()` does not see that pass. Use the
   `last_finished` gauges for the latest outcome.
@@ -946,22 +949,11 @@ and no point in a push; it is not shown as 0:
   events, and gives a reason as `null` when it is not measured, as
   [Unmeasured counts](./operational_status.md#unmeasured-counts) says.
 
-A receiver of pushed metrics may keep showing a value of an earlier run for
-its staleness period, 5 minutes by default in Prometheus. A sample older than
-the `attribution_pass_last_started_timestamp_seconds` of its configuration
-belongs to an earlier run.
-
 For example, discovery returns ten executions. Four are attributed, one of
 them a training job that failed, one gets no valid result, and the sixth is
 being collected: `discovered` is 10, `started` 6,
 `finished{outcome="attributed"}` 4, `finished{outcome="failed"}` 1 and
 `remaining` 5.
-
-The [`attribution.kafka.consumer.skipped`](#kafka-input-consumer-metrics)
-counter counts `filtered` and `malformed` records by topic, partition and
-consumer group across the process. Use it for rates;
-`attribution.discovery.skipped_events` gives the four reasons of the last pass
-only.
 
 To read them with the pass metrics:
 
