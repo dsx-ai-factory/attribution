@@ -943,7 +943,8 @@ and no point in a push; it is not shown as 0:
 - `attribution.discovery.skipped` has no value until the pass ends, nor for a
   reason that its `pass_finished` record does not count: the record has no
   `skipped` for an execution context adapter that counts no skipped events,
-  and gives each reason as `null` when discovery raised or did not complete.
+  and gives a reason as `null` when it is not measured, as
+  [Unmeasured counts](./operational_status.md#unmeasured-counts) says.
 
 A receiver of pushed metrics may keep showing a value of an earlier run for
 its staleness period, 5 minutes by default in Prometheus. A sample older than
