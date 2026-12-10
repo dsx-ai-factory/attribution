@@ -11,7 +11,6 @@ import pytest
 from attribution_blueprint import cli, operational_metrics
 from attribution_blueprint.operational_metrics import PassMetrics, RetainedGauge
 from attribution_blueprint.operations import is_label
-from attribution_blueprint.reporting import SkipCountingAdapter
 
 from .test_orchestrator import _make_ctx
 from .test_reporting import (
@@ -340,7 +339,6 @@ def test_a_pass_shows_counts_of_0_and_none_of_an_earlier_passes_values_under_the
         return discoveries(*args)
 
     settings = {
-        "eca.__class__": SkipCountingAdapter,
         "eca.discover_by_time_range.side_effect": discover,
         "eca.last_discovery_stats": SKIPS,
     }
@@ -367,7 +365,6 @@ def test_a_pass_shows_each_reason_of_the_events_that_its_discovery_skipped_with_
 ):
     section = '[reporting]\ninstallation_id = "skips"'
     settings = {
-        "eca.__class__": SkipCountingAdapter,
         "eca.last_discovery_stats": SKIPS,
         # The discovery of q raises, so its pass_finished record gives each skip reason as null, and q shows none.
         "eca.discover_by_time_range.side_effect": [[_make_ctx("1")], RuntimeError("sacct failed")],
