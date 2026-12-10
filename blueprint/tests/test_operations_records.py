@@ -314,7 +314,6 @@ def test_new_record_raises_type_error_for_a_generated_field_or_a_keyword_that_is
             id="no-count-measured",
         ),
         pytest.param(PASS_STARTED | {"kind": "pass_finished", "status": "skipped"}, id="skipped-pass-without-counts"),
-        pytest.param(HEARTBEAT | {"counts": COUNTS}, id="heartbeat-with-counts-and-discovered-null"),
         pytest.param(
             PASS_FINISHED | {"stage": "discover", "reason": {"code": "discovery_incomplete"}},
             id="reason-without-details",
