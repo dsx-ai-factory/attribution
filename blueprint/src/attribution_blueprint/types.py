@@ -54,6 +54,10 @@ class ExecutionContext(TypedDict):
     # Per-Pod scheduler placement with source provenance. Kueue populates
     # this from live Pods and durable PlacementRecords when available.
     pod_placements: NotRequired[list[dict]]
+    # The job's addresses (such as pod or node IPs) mapped to their nodes, sent
+    # as the workload's `address_nodes`. Log connectors with an `ip_field` merge
+    # into it during collection; None marks an address seen on several nodes.
+    address_nodes: NotRequired[dict[str, str | None]]
     # True only when every scheduler-required Kubernetes watch continuously
     # covered this reconstructed attempt's full time interval.
     history_complete: NotRequired[bool]

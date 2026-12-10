@@ -30,7 +30,7 @@ from app.attributor import (
 from app.exceptions import ResponseModel
 from app.util import HashableModel, to_zoneinfo
 
-# Legacy V1 `workload.type` values that name a scheduler. 
+# Legacy V1 `workload.type` values that name a scheduler.
 _V1_TYPE_TO_SCHEDULER: dict[WorkloadTypeEnum, Scheduler] = {
     WorkloadTypeEnum.SLURM: Scheduler.SLURM,
     WorkloadTypeEnum.KUEUE: Scheduler.KUEUE,
@@ -97,7 +97,7 @@ class AttributorInfoV1(HashableModel):
             timezone=to_zoneinfo(w.job_start_time),
             node_to_ranks=node_to_ranks,
         )
-        # V1 has no `workload.scheduler` wire field so derive the scheduler from the 
+        # V1 has no `workload.scheduler` wire field so derive the scheduler from the
         # legacy `type` here.
         scheduler = _V1_TYPE_TO_SCHEDULER.get(w.type)
         if scheduler is not None:
