@@ -125,7 +125,7 @@ def _parse_size(value: int | str) -> int:
         size = int(float(number) * _SIZE_SUFFIXES[suffix])
     else:
         raise TypeError(f"size must be int or str, got {type(value).__name__}")
-    # `_tail_bytes` would keep the whole body for 0 (`raw[-0:]`) and cut its head for a negative cap.
+    # `_tail_bytes` would keep no bytes for 0 and fail for a negative cap.
     if size <= 0:
         raise ValueError(f"size must be positive, got {value!r}")
     return size
