@@ -22,6 +22,7 @@ from opentelemetry import metrics
 from opentelemetry.metrics import CallbackOptions, Observation
 
 from attribution_blueprint.exceptions import MCAError
+from attribution_blueprint.observer import NO_REPORTING, PassObserver
 from attribution_blueprint.operations import (
     LABEL_RULE,
     Component,
@@ -270,29 +271,50 @@ class RecordLogs:
             log.close()
 
 
-def start_pass(settings: ReportingSettings | None, logs: RecordLogs, config_name: str | None) -> None:
-    """Report that a pass started, if reporting is on, as its first record: ``seq`` 0 and a new ``pass_id``.
+def _config_label(config_name: str | None) -> str | None:
+    """Return ``config_name`` as the ``config`` of the records of its pass, or None when they carry no config.
 
     ``config_name`` is None without a configuration file. A name that is not a label is left out with a warning.
     """
-    if settings is None:
-        return
-    fields: dict[str, object] = {
-        "installation_id": settings.installation_id,
-        "component": Component.BLUEPRINT,
-        "path": settings.path,
-        "seq": 0,
-    }
     if is_label(config_name):
-        fields["config"] = config_name
-    elif config_name is not None:
+        return config_name
+    if config_name is not None:
         logger.warning(
             f"the configuration file name without .toml is not {LABEL_RULE}, "
             "so the operational records of its pass carry no config"
         )
-    log = logs.get(settings.log_file)
-    log.add_config(config_name)
-    try:
-        log.write(new_record(Kind.PASS_STARTED, status="started", pass_id=uuid.uuid4().hex, **fields))
-    except Exception as error:  # the boundary between reporting and the pass: reporting never stops attribution
-        log.drop(error)  # logs the error class only, since a traceback can show a rejected value
+    return None
+
+
+class PassReporter:
+    """Report one pass in operational status records, as the orchestrator tells it: its start."""
+
+    def __init__(self, settings: ReportingSettings, log: RecordLog, config_name: str | None) -> None:
+        self._settings = settings
+        self._log = log
+        log.add_config(config_name)
+        self._config = _config_label(config_name)
+
+    def pass_started(self) -> None:
+        """Report that the pass started, as its first record: ``seq`` 0 and a new ``pass_id``."""
+        try:
+            record = new_record(
+                Kind.PASS_STARTED,
+                installation_id=self._settings.installation_id,
+                component=Component.BLUEPRINT,
+                path=self._settings.path,
+                status="started",
+                pass_id=uuid.uuid4().hex,
+                seq=0,
+                config=self._config,
+            )
+            self._log.write(record)
+        except Exception as error:  # the boundary between reporting and the pass: reporting never stops attribution
+            self._log.drop(error)  # logs the error class only, since a traceback can show a rejected value
+
+
+def pass_observer(settings: ReportingSettings | None, logs: RecordLogs, config_name: str | None) -> PassObserver:
+    """Return the observer that reports a pass of the configuration ``config_name``, or NO_REPORTING if it is off."""
+    if settings is None:
+        return NO_REPORTING
+    return PassReporter(settings, logs.get(settings.log_file), config_name)
