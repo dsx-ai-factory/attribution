@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
@@ -18,7 +18,7 @@ class DiscoveryResult:
     """
 
     contexts: list[ExecutionContext]
-    incomplete: bool = False
+    incomplete: bool = field(default=False, kw_only=True)
 
 
 class ExecutionContextAdapter(Protocol):

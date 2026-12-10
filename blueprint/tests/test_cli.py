@@ -9,6 +9,7 @@ from loguru import logger
 
 from attribution_blueprint import cli
 from attribution_blueprint.connectors.attribution import AttributionConnector
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.connectors.outputs.sqlite import SQLiteOutput
 from attribution_blueprint.connectors.outputs.stdout import StdoutOutput
 
@@ -564,13 +565,13 @@ def test_cli_recognises_new_runtime_eca_registered_at_runtime(patched_pipeline, 
             self.marker = marker
 
         def discover(self):
-            return []
+            return DiscoveryResult([])
 
         def discover_by_ids(self, ids):
-            return []
+            return DiscoveryResult([])
 
         def discover_by_time_range(self, since, until, nodelist):
-            return []
+            return DiscoveryResult([])
 
     name = "dummy_runtime_eca"
     old_schema = mca.SCHEMA
@@ -618,10 +619,10 @@ def test_non_slurm_eca_does_not_require_slurm_runtime(patched_pipeline, clean_en
             self.marker = marker
 
         def discover_by_ids(self, ids):
-            return []
+            return DiscoveryResult([])
 
         def discover_by_time_range(self, since, until, nodelist):
-            return []
+            return DiscoveryResult([])
 
     name = "dummy_cli_eca"
     old_schema = mca.SCHEMA

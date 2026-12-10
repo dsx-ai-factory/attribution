@@ -444,8 +444,8 @@ causes the reason names, refer to
 `discover()`, `discover_by_ids()` and `discover_by_time_range()` return a
 `DiscoveryResult` from `attribution_blueprint.connectors.execution_contexts`
 instead of a list: the contexts are in `contexts`, and `incomplete` is `True`
-when discovery did not complete. No adapter has `discovery_incomplete` any
-more, including Kafka; after a pass, read
+when discovery did not complete. No Blueprint adapter has
+`discovery_incomplete` any more; after a pass, read
 `AttributionOrchestrator.last_discovery_incomplete` instead. Update an adapter
 registered outside Blueprint to return `DiscoveryResult(contexts,
 incomplete=...)`. A pass with an adapter that still returns a list fails at

@@ -113,8 +113,7 @@ The CLI prints these summaries and conflict totals for each run and across
 multiple configuration files. After completed discovery, a configuration with
 attempted contexts but no successful output exits 1; partial success or no
 discovered contexts exits zero. If the discovery of any adapter is incomplete,
-which the orchestrator gives as `last_discovery_incomplete`, the CLI exits 1
-even when some contexts succeeded. Scheduling systems that need
+the CLI exits 1 even when some contexts succeeded. Scheduling systems that need
 to detect partial conflicts must inspect the summaries; a zero exit code alone
 does not mean every context was attributed. With `--strict`, the CLI also
 exits nonzero when any attributed context's `evidence_status` is not
