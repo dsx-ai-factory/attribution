@@ -940,9 +940,10 @@ and no point in a push; it is not shown as 0:
   returned are still processed.
 - `oldest_remaining_age` also has no value when nothing remains, and after the
   `pass_finished` record of the pass.
-- `attribution.discovery.skipped` has no value until the pass ends, nor when
-  its `pass_finished` record has no `skipped`: for an execution context adapter
-  that counts no skipped events, or when discovery raised or did not complete.
+- `attribution.discovery.skipped` has no value until the pass ends, nor for a
+  reason that its `pass_finished` record does not count: the record has no
+  `skipped` for an execution context adapter that counts no skipped events,
+  and gives each reason as `null` when discovery raised or did not complete.
 
 A receiver of pushed metrics may keep showing a value of an earlier run for
 its staleness period, 5 minutes by default in Prometheus. A sample older than

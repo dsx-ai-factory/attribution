@@ -366,8 +366,13 @@ def test_a_pass_shows_each_reason_of_the_events_that_its_discovery_skipped_with_
     cli_env, metric_points, tmp_path, mocker
 ):
     section = '[reporting]\ninstallation_id = "skips"'
-    settings = {"eca.__class__": SkipCountingAdapter, "eca.last_discovery_stats": SKIPS}
-    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, settings).argv)
+    settings = {
+        "eca.__class__": SkipCountingAdapter,
+        "eca.last_discovery_stats": SKIPS,
+        # The discovery of q raises, so its pass_finished record gives each skip reason as null, and q shows none.
+        "eca.discover_by_time_range.side_effect": [[_make_ctx("1")], RuntimeError("sacct failed")],
+    }
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW, "q": WINDOW}, section, settings).argv)
 
     shown = {point.attributes["reason"]: point.value for point in metric_points(SKIPPED, installation="skips")}
     assert shown == {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": 4}
