@@ -448,10 +448,8 @@ default text encoding could not decode a pod's `kubectl logs` output or error
 text. The Blueprint orchestrator then recorded the collection as `error` with
 no observations from any pod of the context.
 
-`collect()` now decodes that text as UTF-8, with U+FFFD in place of bytes that
-are not valid UTF-8, as
+`collect()` now decodes that text as UTF-8, as
 [Kubectl Pod Logs](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/CONFIGURATION.md#kubectl-pod-logs)
-describes. Where Python's default text encoding is not UTF-8, text that it
-decoded without an error before can now differ. When `max_bytes_per_pod` cuts
-a character, including in a log that is valid UTF-8, the kept log now leaves
-it out instead of starting with a U+FFFD for each of its remaining bytes.
+describes, and no longer raises `UnicodeDecodeError`. Where Python's default
+text encoding is not UTF-8, text that it decoded without an error before can
+now differ.
