@@ -21,6 +21,7 @@ from attribution_blueprint.connectors.logs import LogConnector
 from attribution_blueprint.connectors.metrics import MetricsConnector
 from attribution_blueprint.connectors.outputs import OutputConnector
 from attribution_blueprint.exceptions import PartialCollectionError
+from attribution_blueprint.observer import NO_REPORTING, PassObserver
 from attribution_blueprint.result import ConnectorReport, IngestionReport, enrich_attribution_result, service_outcome
 from attribution_blueprint.taxonomy import taxonomy_for_service_value
 
@@ -101,6 +102,7 @@ class AttributionOrchestrator:
         outputs: list[OutputConnector],
         dump_observations_dir: Path | None = None,
         gpus_per_node: int | None = None,
+        observer: PassObserver = NO_REPORTING,
     ):
         self.execution_context_adapters = execution_context_adapters
         self.log_connectors = log_connectors
@@ -109,6 +111,7 @@ class AttributionOrchestrator:
         self.outputs = outputs
         self.dump_observations_dir = dump_observations_dir
         self.gpus_per_node = gpus_per_node
+        self.observer = observer
         # Per-run counters surfaced via `last_run_stats` so callers can decide
         # whether to exit non-zero. `succeeded` counts contexts whose verdict
         # reached at least one output sink. `conflicted` counts contexts rejected
@@ -124,6 +127,7 @@ class AttributionOrchestrator:
         until: datetime | None = None,
         nodelist: list[str] | None = None,
     ) -> list[dict]:
+        self.observer.pass_started()
         contexts = []
         for eca in self.execution_context_adapters:
             if ids is not None:
