@@ -346,7 +346,7 @@ def test_a_pod_with_no_previous_container_logs_info_not_a_warning(mocker):
     ]
 
 
-def test_the_first_failed_pod_read_beside_a_read_one_is_kept_without_tracebacks(mocker):
+def test_the_first_failed_pod_read_beside_a_read_one_is_kept_without_its_traceback_or_cause(mocker):
     _stub_logs(mocker, {_POD_1: "rank=1\n"}, errors={_POD_0: _FORBIDDEN, "train-abc-trainer-0-2": _NOT_FOUND})
     conn = KubectlLogsConnector()
 
@@ -355,7 +355,7 @@ def test_the_first_failed_pod_read_beside_a_read_one_is_kept_without_tracebacks(
 
     failure = conn.first_failure
     assert type(failure) is KubectlLogsPermissionError
-    assert (failure.__traceback__, failure.__cause__.__traceback__) == (None, None)
+    assert (failure.__traceback__, failure.__cause__, failure.__context__) == (None, None, None)
 
 
 def test_an_empty_read_beside_a_failed_one_reports_partial_without_observations(mocker):

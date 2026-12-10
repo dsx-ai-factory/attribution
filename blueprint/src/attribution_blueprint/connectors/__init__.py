@@ -21,10 +21,12 @@ def request_failure_reason(error: RequestException) -> str:
 
 
 def without_tracebacks(error: Exception | None) -> Exception | None:
-    """Drop the traceback of an error kept after ``collect()``, and of each error it chains or holds in ``args``.
+    """Drop the errors that an error kept after ``collect()`` chains, and the traceback of each error it reaches.
 
     A traceback holds the frames that the error passed through, and each frame its caller, so a kept error would
-    also keep those frames' locals, such as the observations of that collection, until it is replaced.
+    also keep those frames' locals, such as the observations of that collection, until it is replaced. A chained
+    error can hold a tool's whole output, such as the stdout and stderr of a failed ``kubectl logs``. An error held
+    in ``args`` stays, without its traceback.
 
     Args:
         error: The error to keep, or None.
@@ -40,4 +42,6 @@ def without_tracebacks(error: Exception | None) -> Exception | None:
             seen.add(id(item))
             item.__traceback__ = None
             pending.extend((item.__cause__, item.__context__, *item.args))
+    if error is not None:
+        error.__cause__ = error.__context__ = None
     return error

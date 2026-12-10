@@ -130,8 +130,8 @@ class VictoriaLogsConnector:
 
         Each call first resets ``truncated`` and ``first_failure``. ``_query_window`` sets ``truncated`` when a query
         may have left entries in its window unread, such as at the page limit or when a later page failed.
-        ``_collect_queries`` sets ``first_failure`` to the error, without its traceback, of the first query that
-        failed while another query answered. A later page that fails sets only ``truncated``.
+        ``_collect_queries`` sets ``first_failure`` to the error, without its traceback or chain, of the first query
+        that failed while another query answered. A later page that fails sets only ``truncated``.
 
         Args:
             context: Workload identity, nodes, cluster and collection interval.

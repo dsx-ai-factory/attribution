@@ -150,8 +150,8 @@ class PromQLMetricsConnector:
         observations. Time-validation, context-cluster and sample-conversion exceptions propagate.
 
         Each call first resets ``not_queried`` and ``first_failure``. It then sets ``not_queried`` when the context
-        has no nodes, so no query runs, and ``first_failure`` to the error, without its traceback, of the first query
-        that failed while another query answered.
+        has no nodes, so no query runs, and ``first_failure`` to the error, without its traceback or chain, of the
+        first query that failed while another query answered.
         """
         self.not_queried, self.first_failure = False, None
         # Drop empty strings: `re.escape("")` is `""`, which would render the

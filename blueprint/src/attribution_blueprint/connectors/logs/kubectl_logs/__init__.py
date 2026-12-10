@@ -217,7 +217,7 @@ class KubectlLogsConnector:
         Each call first resets ``not_queried``, ``truncated`` and ``first_failure``. It then sets
         ``not_queried`` when the context has no pods or no namespace, so no pod is read; ``truncated``
         when it cuts a log to `max_bytes_per_pod`; and ``first_failure`` to the error, without its
-        traceback, of the first pod read that failed when another pod's read succeeded.
+        traceback or chain, of the first pod read that failed when another pod's read succeeded.
 
         Raises:
             PartialCollectionError: When a pod's output exceeds `max_bytes_per_pod`,

@@ -111,8 +111,8 @@ class LokiConnector:
 
         Each call first resets ``truncated`` and ``first_failure``. It then sets ``truncated`` when a query may have
         left entries in its window unread: at the page limit, at a timestamp tie, or when a later page failed. It
-        sets ``first_failure`` to the error, without its traceback, of the first query that failed while another
-        query answered. A later page that fails sets only ``truncated``.
+        sets ``first_failure`` to the error, without its traceback or chain, of the first query that failed while
+        another query answered. A later page that fails sets only ``truncated``.
 
         Raises:
             MCAError: Every configured query template is missing an argument, so no query ran.
