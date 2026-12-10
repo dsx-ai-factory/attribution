@@ -5,7 +5,8 @@
 
 The connector shells to `kubectl logs <pod> ...` for each pod listed on the
 ExecutionContext's `pod_names` field. Tests stub `subprocess.run` and inspect
-the resulting argv plus the emitted Observations.
+the resulting argv plus the emitted Observations. Tests of output decoding run
+a stand-in kubectl script instead, since a stub returns text already decoded.
 """
 
 from __future__ import annotations
@@ -595,14 +596,18 @@ def test_truncates_large_bodies_to_last_n_bytes_and_reports_partial(mocker):
     # survives. The byte-length assertion above is the load-bearing check.
 
 
-def test_a_configured_cap_of_one_byte_keeps_the_last_byte(mocker):
-    _stub_logs(mocker, {"train-abc-trainer-0-0": "rank=1"})
+@pytest.mark.parametrize(
+    ("log", "kept"),
+    [pytest.param("rank=1", ["1"], id="last-byte"), pytest.param("rank=█", [], id="cut-character-adds-no-observation")],
+)
+def test_a_configured_cap_of_one_byte_keeps_the_last_byte_unless_it_cuts_a_character(mocker, log, kept):
+    _stub_logs(mocker, {"train-abc-trainer-0-0": log})
     conn = mca_registry.get_component("log", "kubectl_logs").build(
         {"max_bytes_per_pod": 1}, ctx={"framework": "log", "source": Source.APPLOG}
     )
     with pytest.raises(PartialCollectionError) as excinfo:
         conn.collect(_ctx(pod_names=["train-abc-trainer-0-0"]))
-    assert [_text(o) for o in excinfo.value.observations] == ["1"]
+    assert [_text(o) for o in excinfo.value.observations] == kept
 
 
 @pytest.mark.parametrize(

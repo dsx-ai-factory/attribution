@@ -255,11 +255,11 @@ class KubectlLogsConnector:
                 failure_types.add(type(error))
                 continue
             pods_read += 1
-            if not body:
-                continue
             if self._max_bytes is not None and len(body.encode("utf-8")) > self._max_bytes:
                 body = _tail_bytes(body, self._max_bytes)
                 issues[f"kept the last {self._max_bytes} bytes (max_bytes_per_pod)"] += 1
+            if not body:
+                continue
 
             entries = _ENTRIES_FOR_SOURCE[self._source](body, context, pod_nodes.get(pod))
             obs = log_observation(source=self._source, entries=entries, context=context)
