@@ -37,3 +37,10 @@ def test_title_action_only_runs_for_pull_request_target() -> None:
         "synchronize",
         "reopened",
     ]
+
+
+def test_tests_workflow_excludes_merge_queue_branches_from_push() -> None:
+    """Prevent duplicate push runs from cancelling merge_group runs."""
+    workflow = yaml.load((WORKFLOWS / "tests.yml").read_text(), Loader=yaml.BaseLoader)
+    branches = workflow["on"]["push"]["branches"]
+    assert branches == ["**", "!gh-readonly-queue/**"]

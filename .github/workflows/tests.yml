@@ -16,6 +16,7 @@ on:
     # CI from this workflow.
     branches:
       - "**"
+      - "!gh-readonly-queue/**"
   workflow_dispatch:
 
 concurrency:
