@@ -74,6 +74,7 @@ def test_max_bytes_reads_tail(tmp_path):
     conn = LocalFileLogConnector(log_path_templates=["{std_out}"], max_bytes_per_file=100)
 
     obs = conn.collect(_ctx(tmp_path, str(log)))
+    assert conn.truncated
     body = _text(obs[0])
     assert len(body) == 100
     assert body.endswith(tail)
@@ -108,9 +109,11 @@ def test_max_bytes_smaller_than_file_reads_all(tmp_path):
     log = tmp_path / "small.log"
     log.write_text("short content")
     conn = LocalFileLogConnector(log_path_templates=["{std_out}"], max_bytes_per_file=1024)
+    conn.truncated = True
 
     obs = conn.collect(_ctx(tmp_path, str(log)))
     assert _text(obs[0]) == "short content"
+    assert not conn.truncated
 
 
 def test_empty_template_returns_empty(tmp_path):
