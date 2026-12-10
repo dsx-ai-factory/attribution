@@ -650,3 +650,29 @@ def test_bare_no_cuda_runtime_message_is_still_attributed(request, event_manager
     attributor, _ = _ingest_applog_line(request, event_manager, "No CUDA runtime is found")
 
     assert "No CUDA runtime is found" in attributor.attribute().symptoms
+
+
+@pytest.mark.parametrize(
+    ("mapping", "expected_node"),
+    [
+        pytest.param({"192.0.2.24": "gpu-n02"}, "gpu-n02", id="worker_address_resolves"),
+        # Nothing names the writer, so the line stays on the node whose log held it.
+        pytest.param({}, "gpu-n01", id="unresolved_address_keeps_the_collector_node"),
+    ],
+)
+def test_ray_forwarded_worker_error_blames_the_node_that_wrote_it(
+    app_tst_bldr, simple_job_factory, mapping, expected_node
+):
+    job_info = simple_job_factory(nodes=["gpu-n01", "gpu-n02"])
+    # The driver on gpu-n01 logs the worker's line, so the collector stores it under gpu-n01.
+    line = "(TrainWorker pid=4321, ip=192.0.2.24) AttributeError: 'Transformer' object has no attribute 'layers'"
+    entries = [{"body": line, "resources": [{"kind": "node", "hostname": "gpu-n01"}]}]
+    with hostname_mapping(mapping):
+        result = app_tst_bldr(job_info, entries=entries)
+    rows = result.event_stream.query_raw(
+        "SELECT e.payload FROM events e JOIN event_types et ON e.event_type = et.id "
+        "JOIN rules r ON e.source_rule = r.id "
+        "WHERE et.name = 'Attribution.node.bad' AND r.name = 'AttributeTypeError'",
+        [],
+    )
+    assert [json.loads(payload)["node"] for (payload,) in rows] == [expected_node]
