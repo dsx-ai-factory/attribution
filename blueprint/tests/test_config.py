@@ -81,8 +81,8 @@ def test_static_eca_loaded_from_toml(tmp_path):
     assert eca._attempt_id == "0"
     assert eca._nodes == ["example-node-003", "example-node-005"]
     assert eca._state == "FAILED"
-    assert eca.discover()[0]["gpu_count"] == 6
-    assert eca.discover()[0]["timezone"] == "America/Los_Angeles"
+    assert eca.discover().contexts[0]["gpu_count"] == 6
+    assert eca.discover().contexts[0]["timezone"] == "America/Los_Angeles"
 
 
 def test_static_eca_missing_fields_raises(tmp_path):
@@ -138,7 +138,7 @@ def test_static_eca_contexts_path_loaded_from_toml(tmp_path):
     )
 
     cfg = load_config(p)
-    ctxs = cfg.execution_context_adapters[0].discover()
+    ctxs = cfg.execution_context_adapters[0].discover().contexts
 
     assert [ctx["id"] for ctx in ctxs] == ["workload-context-0001", "workload-context-0002"]
     assert ctxs[0]["scheduler"] == "static"
@@ -191,7 +191,7 @@ def test_static_eca_attempt_id_from_toml(tmp_path):
         '[output.console]\ncomponent = "stdout"\n'
     )
     cfg = load_config(p)
-    ctx = cfg.execution_context_adapters[0].discover()[0]
+    ctx = cfg.execution_context_adapters[0].discover().contexts[0]
     assert ctx["attempt_id"] == "1"
 
 
@@ -702,7 +702,7 @@ def test_static_eca_workload_framework_from_toml(tmp_path):
     )
     cfg = load_config(p)
     eca = cfg.execution_context_adapters[0]
-    ctx = eca.discover()[0]
+    ctx = eca.discover().contexts[0]
     assert ctx["workload_framework"] == "megatron"
 
 

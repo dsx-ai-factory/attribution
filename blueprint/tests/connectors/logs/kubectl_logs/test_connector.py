@@ -20,6 +20,7 @@ from loguru import logger
 from nvidia_attribution_client import IngestSummaryV2, ObservationResponseV2
 
 from attribution_blueprint import mca_registry
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.connectors.logs.kubectl_logs import (
     KubectlLogsConnectionError,
     KubectlLogsConnector,
@@ -432,7 +433,7 @@ def test_pod_read_outcomes_reach_the_connector_report_and_evidence_status(mocker
     )
     attribution.get_attribution.return_value = {"verdict": {}}
     eca = MagicMock()
-    eca.discover_by_ids.return_value = [_ctx()]
+    eca.discover_by_ids.return_value = DiscoveryResult([_ctx()])
     orchestrator = AttributionOrchestrator(
         execution_context_adapters=[eca],
         log_connectors=[KubectlLogsConnector(previous=True)],

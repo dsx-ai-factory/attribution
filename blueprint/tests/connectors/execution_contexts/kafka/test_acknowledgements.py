@@ -260,7 +260,6 @@ def test_commit_failure_closes_intake_and_preserves_the_error(stream):
         adapter.ack(first)
     assert error.value.__cause__ is not None
     assert consumer.closed
-    assert adapter.discovery_incomplete
     assert adapter.last_discovery_stats["commit_failed_partitions"] == 1
     with pytest.raises(InvalidReceiptError):
         adapter.ack(second)

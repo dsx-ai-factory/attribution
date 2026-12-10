@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
@@ -9,20 +10,28 @@ from attribution_blueprint import mca_registry as _registry
 from attribution_blueprint.types import ExecutionContext
 
 
+@dataclass(frozen=True)
+class DiscoveryResult:
+    """The execution contexts that one discovery call found, and whether it completed.
+
+    ``incomplete`` is True when discovery did not complete, such as after a failed query, so other contexts may exist.
+    """
+
+    contexts: list[ExecutionContext]
+    incomplete: bool = False
+
+
 class ExecutionContextAdapter(Protocol):
-    # True when the last discovery did not complete cleanly, such as after a failed query.
-    discovery_incomplete: bool
+    def discover(self) -> DiscoveryResult: ...
 
-    def discover(self) -> list[ExecutionContext]: ...
-
-    def discover_by_ids(self, ids: list[str]) -> list[ExecutionContext]: ...
+    def discover_by_ids(self, ids: list[str]) -> DiscoveryResult: ...
 
     def discover_by_time_range(
         self,
         start: datetime,
         end: datetime,
         nodelist: list[str] | None = None,
-    ) -> list[ExecutionContext]: ...
+    ) -> DiscoveryResult: ...
 
 
 class InvalidReceiptError(ValueError):
@@ -92,6 +101,7 @@ if "eca" not in _registry._FRAMEWORKS:
 __all__ = [
     "AcknowledgingExecutionContextAdapter",
     "AcknowledgingExecutionContextSource",
+    "DiscoveryResult",
     "ExecutionContextAdapter",
     "ExecutionContextDelivery",
     "InvalidReceiptError",

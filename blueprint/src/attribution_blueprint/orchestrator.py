@@ -123,6 +123,8 @@ class AttributionOrchestrator:
         # a verdict, and `failed` those that ended without one, other than conflicts.
         self.last_run_stats: dict[str, int] = dict.fromkeys(_RUN_STATS, 0)
         self.last_run_summaries: list[dict[str, str]] = []
+        # `last_discovery_incomplete` is True when the discovery of any adapter did not complete.
+        self.last_discovery_incomplete = False
 
     def analyze(
         self,
@@ -134,11 +136,13 @@ class AttributionOrchestrator:
     ) -> list[dict]:
         """Run one pass, and tell the observer when it starts and when it ends.
 
-        ``last_run_stats`` and ``last_run_summaries`` start empty for each pass. The observer learns of any exception
-        that ends the pass, such as an error, a KeyboardInterrupt or a SystemExit, before the caller does.
+        ``last_run_stats`` and ``last_run_summaries`` start empty, and ``last_discovery_incomplete`` False, for each
+        pass. The observer learns of any exception that ends the pass, such as an error, a KeyboardInterrupt or a
+        SystemExit, before the caller does.
         """
         self.last_run_stats = dict.fromkeys(_RUN_STATS, 0)
         self.last_run_summaries = []
+        self.last_discovery_incomplete = False
         try:
             self.observer.pass_started()
             results = self._run_pass(ids=ids, since=since, until=until, nodelist=nodelist)
@@ -157,13 +161,17 @@ class AttributionOrchestrator:
         nodelist: list[str] | None,
     ) -> list[dict]:
         contexts = []
+        incomplete = False
         for eca in self.execution_context_adapters:
             if ids is not None:
-                contexts.extend(eca.discover_by_ids(ids))
+                discovery = eca.discover_by_ids(ids)
             elif since is None and until is None and nodelist is None:
-                contexts.extend(eca.discover())
+                discovery = eca.discover()
             else:
-                contexts.extend(eca.discover_by_time_range(since, until, nodelist))
+                discovery = eca.discover_by_time_range(since, until, nodelist)
+            contexts.extend(discovery.contexts)
+            incomplete = incomplete or discovery.incomplete
+        self.last_discovery_incomplete = incomplete
 
         collectors = [*self.log_connectors, *self.metrics_connectors]
         results: list[dict] = []
@@ -172,7 +180,7 @@ class AttributionOrchestrator:
         # including in attributor creation or info building — keeps the batch
         # moving.
         self.last_run_stats["attempted"] = len(contexts)
-        self.observer.discovered(self.last_run_stats)
+        self.observer.discovered(self.last_run_stats, incomplete=incomplete)
         try:
             for ctx in contexts:
                 self.last_run_stats["started"] += 1

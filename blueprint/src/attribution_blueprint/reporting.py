@@ -465,7 +465,6 @@ class PassReporter:
         self._config = _config_label(config_name)
         self._pass_id: str | None = None
         self._metrics = PassMetrics(installation=settings.installation_id, config=self._config)
-        self._adapters = adapters
         self._counting = [adapter for adapter in adapters if isinstance(adapter, SkipCountingAdapter)]
         self._seq = 0
         self._clock = _StageClock(Stage.DISCOVER)
@@ -501,9 +500,8 @@ class PassReporter:
         self._metrics.skipped()
 
     @_contained
-    def discovered(self, stats: Mapping[str, int]) -> None:
+    def discovered(self, stats: Mapping[str, int], *, incomplete: bool) -> None:
         """Note how many executions discovery returned, or that it did not complete, which is progress; then beat."""
-        incomplete = any(adapter.discovery_incomplete for adapter in self._adapters)
         self._discovered = None if incomplete else stats["attempted"]
         self._stats = stats
         self._progressed()
@@ -658,8 +656,8 @@ def pass_observer(
 ) -> PassObserver:
     """Return the observer that reports a pass of the configuration ``config_name``, or NO_REPORTING if it is off.
 
-    ``adapters`` are the execution context adapters of the pass, which say whether its discovery completed. An
-    observer that reports is for one pass only, so each pass gets its own.
+    ``adapters`` are the execution context adapters of the pass, whose skipped events it reports. An observer that
+    reports is for one pass only, so each pass gets its own.
     """
     if settings is None:
         return NO_REPORTING
