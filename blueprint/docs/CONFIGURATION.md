@@ -944,14 +944,12 @@ defines them. They are not the values of the `reason` label of
 
 Blueprint takes the values from the counts of the records. Right after its
 `pass_started` record, a pass shows `started`, `finished` and `succeeded` at 0
-and none of an earlier pass's values. When the pass progresses, the gauges
-show its counts then, as its next heartbeats carry them. Right after its
+and none of an earlier pass's values. When the pass progresses, as
+[Liveness and progress](./operational_status.md#liveness-and-progress) defines
+it, the gauges show its counts then, as its next heartbeats carry them, and
+`last_progress` shows the `progress_at` of those heartbeats. Right after its
 `pass_finished` record, they show the `counts` and `skipped_events` of that
-record. The pass progresses when discovery returns, when an execution enters a
-stage (`collect`, `attribute` or `output`), and when an execution finishes.
-`last_progress` is the `progress_at` of its heartbeats: writing a heartbeat or
-exporting metrics does not move it, so a pass that keeps running without
-advancing keeps the same `last_progress`.
+record.
 
 A value that Blueprint cannot measure has no series on the scrape endpoint
 and no point in a push; it is not shown as 0:
