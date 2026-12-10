@@ -222,9 +222,7 @@ The statuses mean:
 - `pass_started`:
   - `started`: a pass started.
 - `heartbeat`:
-  - `running`: a pass is still running. A heartbeat shows that the pass is
-    alive, not that it advanced: its `progress_at` says when the pass last
-    advanced.
+  - `running`: a pass is still running.
 - `context_started`:
   - `started`: processing of an execution began.
 - `context_finished`:
@@ -283,16 +281,13 @@ of it by less than one millisecond for each stage given.
   `output` if it reached them.
 - In a `pass_finished` record, `stage_ms` covers the whole pass, each moment
   in the stage that a heartbeat would report then, as
-  [Liveness and progress](#liveness-and-progress) gives it: `discover` until
-  the first execution starts, then the stages of the executions, and `output`
-  while the pass closes its outputs, which can flush them. The pass closes its
+  [Liveness and progress](#liveness-and-progress) gives it. The pass closes its
   outputs after its last execution, even when it had none, but not when it
   stops during discovery, because discovery raised an exception, such as an
   error or an interrupt. A `skipped` record has no `stage_ms`.
 
 Closing the outputs does not change the `stage` of a `pass_finished` record:
-it stays the stage where the pass stopped. A `heartbeat` record written while
-the outputs close has the stage `output`.
+it stays the stage where the pass stopped.
 
 ## Counts
 
@@ -505,10 +500,6 @@ Read the heartbeats of a pass against its `progress_at`:
   stopped without reporting how the pass ended, or it cannot report the pass,
   such as when its records cannot be written. It does not mean that the pass
   succeeded.
-
-A process that SIGTERM or SIGKILL ends, or that stops with the loss of its
-host, leaves the `pass_started` record and the heartbeats of its pass without
-a `pass_finished` record.
 
 ### Runs that Blueprint cannot report
 
