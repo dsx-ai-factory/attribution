@@ -44,6 +44,8 @@ def _iana_timezone_key(value: object, field: str) -> str:
 
 
 class StaticExecutionContextAdapter:
+    discovery_incomplete = False
+
     def __init__(
         self,
         *,
