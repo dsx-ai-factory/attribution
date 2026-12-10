@@ -205,8 +205,6 @@ class _KindFields(NamedTuple):
 # In the order that OperationalRecord declares them, which is the order of the problems about missing fields.
 _REQUIRED = tuple(key for key in OperationalRecord.__annotations__ if key in OperationalRecord.__required_keys__)
 _OPTIONAL = ("path",)  # the fields that every record can also have
-# pass_started, context_started, context_finished and pass_finished records identify their pass, and context_started
-# and context_finished records also their execution.
 _FIELDS_BY_KIND: dict[str, _KindFields] = {
     **{kind.value: _KindFields() for kind in Kind},
     Kind.PASS_STARTED.value: _KindFields(required=("pass_id", "seq"), optional=("config",)),
