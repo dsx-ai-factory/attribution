@@ -1613,6 +1613,21 @@
           "framework": {
             "type": "string",
             "title": "Framework"
+          },
+          "address_nodes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address Nodes",
+            "description": "IP addresses mapped to node names. Rules that find an IP in a log line, such as the `ip=` of a Ray prefix or an NCCL peer address, use it to name that IP's node. Keys must be IPv4 or IPv6 addresses and values non-empty; a value need not be in `nodes`. Hostnames declared in `resources` are not looked up in it."
           }
         },
         "type": "object",
