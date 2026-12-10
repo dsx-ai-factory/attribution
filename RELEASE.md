@@ -50,7 +50,7 @@ migration steps.
 ## Release artifacts
 
 For the initial process, a component tag on a reviewed merge commit on a
-release branch is the release. Each tag gets a GitHub Release page carrying
+release branch is the release. Each stable tag gets a GitHub Release page carrying
 that component's `CHANGELOG.md` section. The process does not currently publish packages,
 prebuilt container images, or Helm charts.
 
@@ -163,7 +163,7 @@ and it may lag the release branch until the stable release.
    so the changelogs and generated files describe what the branch releases, not
    later work on the default branch. For each releasing component, change its
    version literal in its `__init__.py` and add its `CHANGELOG.md` section;
-   `uv run .ci/release.py shortlog <component>` prints a skeleton. Release every
+   `uv run .ci/release/cli.py shortlog <component>` prints a skeleton. Release every
    component that changed, as the [cascade](#release-bundles) requires. Include
    the regenerated client files that the
    [pre-commit hook](CONTRIBUTING.md#install-the-pre-commit-hook) asks you to
@@ -229,13 +229,13 @@ changed and did not decrease. The Service depends on the Library, and the
 Blueprint depends on both. A component's latest tag is its highest tag on any
 branch, up to its literal.
 
-On every pull request, the `Release checks` workflow runs `.ci/release.py
-status` and `.ci/release.py check` against the pull request's target branch.
+On every pull request, the `Release checks` workflow runs `.ci/release/cli.py
+status` and `.ci/release/cli.py check` against the pull request's target branch.
 Status reports each component's literal, latest tags, distance since them, and
 pull requests merged since. The check reports every rule outcome and fails on
 any violation. On a push to a branch other than the default branch, the workflow
 runs only the CI tooling tests. To run the check locally, use
-`uv run .ci/release.py check --base origin/<target>`, adding `--light` for a
+`uv run .ci/release/cli.py check --base origin/<target>`, adding `--light` for a
 pull request into the default branch.
 
 A pull request into a release branch gets the full check:
@@ -280,3 +280,7 @@ the tags as tagged. A tag already at the commit is reported as done. After a
 rule violation or a build-version failure, nothing is tagged, and the job tags a
 literal only in the push that changed it; ask the maintainers before you try
 again.
+
+The `release-pages` job then creates the Release page of each stable tag at
+that commit. If it fails, the tags stay; re-run that job, which skips the pages
+that already exist.
