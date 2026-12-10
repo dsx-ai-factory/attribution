@@ -6,7 +6,7 @@
 The connector shells to `kubectl logs <pod> ...` for each pod listed on the
 ExecutionContext's `pod_names` field. Tests stub `subprocess.run` and inspect
 the resulting argv plus the emitted Observations. Tests of output decoding run
-a stand-in kubectl script instead, since a stub returns text already decoded.
+a stand-in kubectl script instead, so kubectl's bytes pass through subprocess.run.
 """
 
 from __future__ import annotations
