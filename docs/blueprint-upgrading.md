@@ -443,15 +443,8 @@ causes the reason names, refer to
 ## Output write references
 
 `SQLiteOutput.write()` and `KafkaOutput.write()` now return a reference to the
-result they wrote, a `SQLiteOutputReference` or a `KafkaOutputReference`,
-instead of `None`. `StdoutOutput.write()` still returns `None`. The
-`OutputConnector` protocol's `write()` now returns `OutputReference | None`, so
-an output that returns `None` needs no change, and code that ignores the return
-value is unaffected.
-
-`KafkaDeliveryUncertainError` is also a `DeliveryUncertainError`, and so a
-`BlueprintComponentError`, and it has a `reference` attribute. Code that catches
-`BlueprintComponentError` around a Kafka output's `write()` or `close()` now
-also catches an uncertain delivery. Its `error.type` value in the connector
-metrics is `KafkaDeliveryUncertainError`. For details, refer to
+result they wrote instead of `None`. `KafkaDeliveryUncertainError` is now also
+a `DeliveryUncertainError` and a `BlueprintComponentError`, so code that
+catches `BlueprintComponentError` around a Kafka output's `write()` or
+`close()` now also catches an uncertain delivery. For details, refer to
 [Write references](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/output_schema.md#write-references).

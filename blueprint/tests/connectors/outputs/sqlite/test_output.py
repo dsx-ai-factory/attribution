@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from attribution_blueprint.connectors.outputs.sqlite import SCHEMA_VERSION, SQLiteOutput, SQLiteOutputReference
+from attribution_blueprint.connectors.outputs.sqlite import SCHEMA_VERSION, SQLiteOutput
 
 
 def _make_context(
@@ -206,8 +206,8 @@ def test_indexes_exist(tmp_path):
     assert "idx_run_outcome" in names
 
 
-def test_duplicate_started_at_appends_both_verdicts(tmp_path, mocker):
-    """Two writes with the same started_at must preserve both audit rows."""
+def test_duplicate_started_at_appends_both_verdicts_and_returns_their_references(tmp_path, mocker):
+    """Two writes with the same started_at must preserve both audit rows, and each returns its own row's IDs."""
     db = tmp_path / "out.db"
     out = SQLiteOutput(str(db))
     # Pin _now() so the two writes collide on started_at.
@@ -215,37 +215,21 @@ def test_duplicate_started_at_appends_both_verdicts(tmp_path, mocker):
         "attribution_blueprint.connectors.outputs.sqlite._now",
         return_value="2026-05-01T00:00:00+00:00",
     )
-    out.write(_make_context(), {"verdict": {"attribution_outcome": "Fail User"}})
-    out.write(_make_context(), {"verdict": {"attribution_outcome": "Fail InfraHW"}})
-    out.close()
-
-    conn = _connect(db)
-    try:
-        run_count = conn.execute("SELECT COUNT(*) FROM attribution_run").fetchone()[0]
-        outcomes = [r[0] for r in conn.execute("SELECT outcome FROM attribution_run ORDER BY started_at")]
-    finally:
-        conn.close()
-    assert run_count == 2
-    assert outcomes == ["Fail User", "Fail InfraHW"]
-
-
-def test_each_write_returns_the_reference_of_the_rows_it_stored(tmp_path, mocker):
-    """A started_at collision stores the second run under a new ID, and its write returns that ID."""
-    db = tmp_path / "out.db"
-    out = SQLiteOutput(str(db))
-    mocker.patch("attribution_blueprint.connectors.outputs.sqlite._now", return_value="2026-05-01T00:00:00+00:00")
     first = out.write(_make_context(), {"verdict": {"attribution_outcome": "Fail User"}})
     second = out.write(_make_context(), {"verdict": {"attribution_outcome": "Fail InfraHW"}})
     out.close()
 
     conn = _connect(db)
     try:
-        rows = conn.execute("SELECT id, execution_context_id FROM attribution_run ORDER BY started_at").fetchall()
+        rows = conn.execute(
+            "SELECT id, execution_context_id, outcome FROM attribution_run ORDER BY started_at"
+        ).fetchall()
     finally:
         conn.close()
-    (first_run, first_context), (second_run, second_context) = rows
-    assert first == SQLiteOutputReference(first_run, execution_context_id=first_context)
-    assert second == SQLiteOutputReference(second_run, execution_context_id=second_context)
+    assert rows == [
+        (first.id, first.execution_context_id, "Fail User"),
+        (second.id, second.execution_context_id, "Fail InfraHW"),
+    ]
 
 
 @pytest.mark.parametrize(

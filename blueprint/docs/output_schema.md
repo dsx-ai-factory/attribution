@@ -294,24 +294,18 @@ a subclass with those fields.
 | Output component | `write()` returns |
 | --- | --- |
 | `stdout` | `None`. |
-| `sqlite` | `SQLiteOutputReference`: `id` is the `attribution_run.id` of the stored row, and `execution_context_id` is its `execution_context.id`. The write returns it after the transaction commits. |
-| `kafka` | `KafkaOutputReference`: `id` is the CloudEvent `id`, and `topic`, `partition` and `offset` are the record's position from the delivery report that acknowledged it. |
+| `sqlite` | `SQLiteOutputReference`: `id` is the `attribution_run.id` of the stored row, and `execution_context_id` is its `execution_context.id`. |
+| `kafka` | `KafkaOutputReference`: `id` is the CloudEvent `id`, `topic` is the configured topic, and `partition` and `offset` come from the delivery report that acknowledged the record. Either is `None` when the report does not give it, and the record then cannot be found by its position. |
 
-A write that raises returns no reference. An output raises
-`DeliveryUncertainError` when it cannot tell whether its destination stored the
-result. Its `reference` identifies the result that the write tried to deliver,
-or is `None` when the error is not about one result. Of the bundled outputs,
-only `kafka` raises it, as `KafkaDeliveryUncertainError`, a subclass of both
-`DeliveryUncertainError` and `KafkaOutputError`. For a write that gets no
-delivery report or a `_MSG_TIMED_OUT` report, the error's `reference` is an
-`OutputReference` with only the CloudEvent `id`, because no position was
-acknowledged. For the error that `close()` raises when records are still
-pending, `reference` is `None`.
+An output raises `DeliveryUncertainError` when it cannot tell whether its
+destination stored the result. Its `reference` identifies that result, or is
+`None` when the error is not about one result. `KafkaDeliveryUncertainError`
+is a `DeliveryUncertainError`. For the uncertain Kafka cases in
+[Delivery behavior](#delivery-behavior), a write's error carries an
+`OutputReference` with only the CloudEvent `id`, and the error from `close()`
+carries `None`.
 
-`OutputReference`, `DeliveryUncertainError` and the `OutputConnector` protocol
-are in `attribution_blueprint.connectors.outputs`. `SQLiteOutputReference` is
-in `attribution_blueprint.connectors.outputs.sqlite`, and
-`KafkaOutputReference` and `KafkaDeliveryUncertainError` are in
-`attribution_blueprint.connectors.outputs.kafka`. The protocol's `write()`
-returns `OutputReference | None`, so an output that returns `None` still
-satisfies it. The Blueprint orchestrator does not use the returned reference.
+`OutputReference` and `DeliveryUncertainError` are in
+`attribution_blueprint.connectors.outputs`, and each output's reference class
+is in its own package. The Blueprint orchestrator does not use the returned
+reference.

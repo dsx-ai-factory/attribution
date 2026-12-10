@@ -52,9 +52,12 @@ class KafkaProducer(Protocol):
 
 @dataclass(frozen=True)
 class KafkaOutputReference(OutputReference):
-    """The CloudEvent id, and the record's position from the delivery report that acknowledged it."""
+    """The CloudEvent id, the configured topic, and the partition and offset from the report that acknowledged it.
 
-    topic: str | None
+    partition or offset is None when the report does not give it; the record then cannot be found by its position.
+    """
+
+    topic: str
     partition: int | None
     offset: int | None
 
@@ -166,7 +169,7 @@ class KafkaOutput:
                     )
                 raise KafkaOutputError(f"output.kafka delivery failed: {error}")
             return KafkaOutputReference(
-                event["id"], topic=message.topic(), partition=message.partition(), offset=message.offset()
+                event["id"], topic=self._topic, partition=message.partition(), offset=message.offset()
             )
 
     def close(self) -> None:

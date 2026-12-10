@@ -26,13 +26,11 @@ from attribution_blueprint.exceptions import BlueprintComponentError, MCAError
 from ....test_telemetry import points
 
 FIXTURE = Path(__file__).parents[3] / "fixtures" / "kafka_attribution_result.json"
-EVENT_ID = "6f1b0a52-3c3e-4f7e-9a51-0d2b8c4e7a10"
-NEXT_EVENT_ID = "9c2d4e61-7a8b-4c5d-8e9f-1a2b3c4d5e6f"
 
 
-def delivered(topic, offset):
+def delivered(offset):
     """Stand in for the native Message that the client passes to a delivery report, on partition 1."""
-    return SimpleNamespace(topic=lambda: topic, partition=lambda: 1, offset=lambda: offset)
+    return SimpleNamespace(partition=lambda: 1, offset=lambda: offset)
 
 
 def delivery_error(code):
@@ -61,7 +59,7 @@ class FakeProducer:
         if self.deliver:
             for topic, record in self.queued:
                 self.messages.append((topic, record))
-                record["on_delivery"](self.error, delivered(topic, len(self.messages) - 1))
+                record["on_delivery"](self.error, delivered(len(self.messages) - 1))
             self.queued.clear()
         return len(self.queued)
 
@@ -126,10 +124,11 @@ def test_result_matches_rfc_and_waits_for_delivery(rfc, context, attribution):
     assert attribution == original
 
 
-def test_an_acknowledged_write_returns_the_event_id_and_the_reported_position(mocker, context, attribution):
-    mocker.patch("attribution_blueprint.connectors.outputs.kafka.connector.uuid4", return_value=UUID(EVENT_ID))
-    reference = KafkaOutput(producer=FakeProducer(), topic="results").write(context, attribution)
-    assert reference == KafkaOutputReference(EVENT_ID, topic="results", partition=1, offset=0)
+def test_an_acknowledged_write_returns_the_event_id_and_the_reported_position(context, attribution):
+    producer = FakeProducer()
+    reference = KafkaOutput(producer=producer, topic="results").write(context, attribution)
+    [(_, record)] = producer.messages
+    assert reference == KafkaOutputReference(json.loads(record["value"])["id"], topic="results", partition=1, offset=0)
 
 
 @pytest.mark.parametrize(
@@ -291,46 +290,26 @@ def test_late_report_cannot_acknowledge_next_record(context, attribution):
 @pytest.mark.parametrize(
     "code,deliver", [("_MSG_TIMED_OUT", True), (None, False)], ids=["message-timed-out", "no-report"]
 )
-def test_an_uncertain_write_raises_delivery_uncertain_error_with_its_event_id(
-    code, deliver, mocker, context, attribution
-):
-    mocker.patch("attribution_blueprint.connectors.outputs.kafka.connector.uuid4", return_value=UUID(EVENT_ID))
-    output = KafkaOutput(producer=FakeProducer(delivery_error(code), deliver), topic="results")
-    with pytest.raises(DeliveryUncertainError) as caught:
-        output.write(context, attribution)
-    assert caught.value.reference == OutputReference(EVENT_ID)
+def test_an_uncertain_write_raises_delivery_uncertain_error_with_its_event_id(code, deliver, context, attribution):
+    """A caller that catches BlueprintComponentError also catches an uncertain delivery."""
+    producer = FakeProducer(delivery_error(code), deliver)
+    with pytest.raises(BlueprintComponentError) as caught:
+        KafkaOutput(producer=producer, topic="results").write(context, attribution)
+    [(_, record)] = producer.messages or producer.queued
+    assert isinstance(caught.value, DeliveryUncertainError)
+    assert caught.value.reference == OutputReference(json.loads(record["value"])["id"])
 
 
-def test_an_uncertain_write_is_caught_as_a_blueprint_component_error(context, attribution):
-    """One except clause catches every Blueprint component error, an uncertain Kafka delivery included."""
-    output = KafkaOutput(producer=FakeProducer(deliver=False), topic="results")
-    with pytest.raises(BlueprintComponentError, match="unconfirmed"):
-        output.write(context, attribution)
-
-
-def test_a_write_after_an_uncertain_one_returns_the_reference_of_its_own_record(mocker, context, attribution):
+def test_a_write_after_an_uncertain_one_returns_the_reference_of_its_own_record(context, attribution):
     """The earlier record's late delivery report, in the same flush, does not become this write's reference."""
-    mocker.patch(
-        "attribution_blueprint.connectors.outputs.kafka.connector.uuid4",
-        side_effect=[UUID(EVENT_ID), UUID(NEXT_EVENT_ID)],
-    )
     producer = FakeProducer(deliver=False)
     output = KafkaOutput(producer=producer, topic="results")
     with pytest.raises(DeliveryUncertainError):
         output.write(context, attribution)
     producer.deliver = True
     reference = output.write(context, attribution)
-    assert reference == KafkaOutputReference(NEXT_EVENT_ID, topic="results", partition=1, offset=1)
-
-
-def test_close_with_records_pending_raises_delivery_uncertain_error_without_a_reference(context, attribution):
-    producer = FakeProducer(deliver=False)
-    output = KafkaOutput(producer=producer, topic="results")
-    with pytest.raises(DeliveryUncertainError):
-        output.write(context, attribution)
-    with pytest.raises(DeliveryUncertainError, match="pending") as caught:
-        output.close()
-    assert caught.value.reference is None
+    _, (_, record) = producer.messages
+    assert reference == KafkaOutputReference(json.loads(record["value"])["id"], topic="results", partition=1, offset=1)
 
 
 @pytest.mark.parametrize("operation", ["produce", "flush"])
@@ -383,8 +362,9 @@ def test_close_is_idempotent_and_prevents_reuse(pending, context, attribution):
     if pending:
         with pytest.raises(KafkaOutputError):
             output.write(context, attribution)
-        with pytest.raises(KafkaDeliveryUncertainError, match="pending"):
+        with pytest.raises(KafkaDeliveryUncertainError, match="pending") as caught:
             output.close()
+        assert caught.value.reference is None
     else:
         output.close()
     flushes = len(producer.flushes)
