@@ -504,6 +504,7 @@ class PassReporter:
         self._progressed()
         self._clock.enter(stage)
 
+    @_contained
     def _progressed(self) -> None:
         """Note that the pass progressed now: show its counts in its metrics."""
         self._metrics.progressed(self._pass_counts(self._stats))
