@@ -26,7 +26,7 @@ from collections.abc import Container, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from release_git import ReleaseError, changes_beyond_release_edits, default_repo, git
+from release.git import ReleaseError, changes_beyond_release_edits, default_repo, git
 
 PICK_TRAILER = re.compile(
     r"^\(cherry picked from commit ([0-9a-f]{40})\)$", re.MULTILINE
