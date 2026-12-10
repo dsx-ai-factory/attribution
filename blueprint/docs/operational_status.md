@@ -303,10 +303,7 @@ that it did not complete, which the command also checks for its exit code.
 
 | The pass | Status | Stage | Reason code | Counts | Exit code |
 | --- | --- | --- | --- | --- | --- |
-| Discovery completed and returned no executions, such as when no job matches the job IDs or time window, or, for Slurm, Kueue or KAI, when neither is set | `no_work` | None | None | Every count, all `0` | `0` |
-| At least one result reached an output, every result reached an output, and no execution failed | `succeeded` | None | None | Every count | `0` |
-| At least one result reached an output, and an execution failed or a result reached no output | `partial` | None | `contexts_failed` or `no_output_accepted` | Every count | `0` |
-| Executions started, and no result reached an output | `failed` | None | `contexts_failed`, `no_output_accepted` or `session_conflict` | Every count | `1` |
+| Discovery completed, and no exception ended the pass | `no_work`, `succeeded`, `partial` or `failed`, chosen from the counts as [How a pass ends](#how-a-pass-ends) says | None | As [How a pass ends](#how-a-pass-ends) gives for the status | Every count, all `0` for `no_work` | `1` for `failed`, otherwise `0` |
 | An execution context adapter reported that discovery did not complete | `failed` | `discover` | `discovery_incomplete` | `discovered` is `null` | `1` |
 | The pass raised an error, such as when discovery failed | `failed` | The stage reached: `discover` when discovery raised it | `missing_file`, `permission_denied`, `timeout` or `exception`, with the error's class name | `discovered` is `null` when discovery raised the error or did not complete | `1` |
 | `SystemExit`, or another exception that is neither an error nor an interrupt, ended the pass | `failed` | The stage reached | `exception`, with the exception's class name | `discovered` is `null` when discovery had not returned or did not complete | The exception ends the command, as it does with reporting off |
@@ -326,10 +323,11 @@ discovery completed. With more than one configuration, when none fails and
 their discovery returned executions, the command then logs one more such line
 with the totals of its passes, which maps to no single pass.
 
-Without job IDs or a time window, the Slurm, Kueue and KAI execution context
-adapters run no `sacct` command and no Kubernetes API query: discovery returns
-no executions, and the pass is `no_work`. That `no_work` says nothing about
-the jobs of the cluster.
+When no job matches the job IDs or time window, discovery returns no
+executions, and the pass is `no_work`. Without job IDs or a time window, the
+Slurm, Kueue and KAI execution context adapters run no `sacct` command and no
+Kubernetes API query: discovery also returns no executions, and the pass is
+`no_work`. That `no_work` says nothing about the jobs of the cluster.
 
 An interrupt stops the execution in processing, and so does any other
 exception that the pass does not handle for each execution on its own, such
