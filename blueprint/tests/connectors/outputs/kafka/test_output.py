@@ -244,27 +244,41 @@ def test_new_emit_gets_new_id_and_preserves_string_attempt(context, attribution)
 
 
 @pytest.mark.parametrize(
-    "code,deliver,error_type,match",
+    "code,deliver,error_type,match,uncertain",
     [
-        ("TOPIC_AUTHORIZATION_FAILED", True, "KafkaOutputError", "delivery failed: .*TOPIC_AUTHORIZATION_FAILED"),
-        ("_MSG_TIMED_OUT", True, "KafkaDeliveryUncertainError", "uncertain: .*_MSG_TIMED_OUT"),
-        (None, False, "KafkaDeliveryUncertainError", "delivery unconfirmed"),
+        (
+            "TOPIC_AUTHORIZATION_FAILED",
+            True,
+            "KafkaOutputError",
+            "delivery failed: .*TOPIC_AUTHORIZATION_FAILED",
+            False,
+        ),
+        ("_MSG_TIMED_OUT", True, "KafkaDeliveryUncertainError", "uncertain: .*_MSG_TIMED_OUT", True),
+        (None, False, "KafkaDeliveryUncertainError", "delivery unconfirmed", True),
     ],
     ids=["broker-error", "message-timed-out", "no-report"],
 )
 def test_the_delivery_report_decides_whether_a_write_failed_or_is_uncertain(
-    code, deliver, error_type, match, reader, context, attribution
+    code, deliver, error_type, match, uncertain, reader, context, attribution
 ):
-    output = KafkaOutput(producer=FakeProducer(delivery_error(code), deliver), topic="results")
+    """An uncertain write raises DeliveryUncertainError, which a caller catching BlueprintComponentError catches."""
+    producer = FakeProducer(delivery_error(code), deliver)
+    output = KafkaOutput(producer=producer, topic="results")
     labels = {"connector": "kafka", "operation": "produce", "error.type": error_type}
 
     def errors():
         return sum(point.value for point in points(reader, "kafka", "errors") if point.attributes == labels)
 
     before = errors()
-    with pytest.raises(KafkaOutputError, match=match):
+    with pytest.raises(KafkaOutputError, match=match) as caught:
         output.write(context, attribution)
     assert errors() == before + 1
+    error = caught.value
+    [(_, record)] = producer.messages or producer.queued
+    reference = OutputReference(json.loads(record["value"])["id"])
+    assert isinstance(error, DeliveryUncertainError) is uncertain
+    assert isinstance(error, BlueprintComponentError) is uncertain
+    assert getattr(error, "reference", None) == (reference if uncertain else None)
 
 
 def test_late_report_cannot_acknowledge_next_record(context, attribution):
@@ -285,19 +299,6 @@ def test_late_report_cannot_acknowledge_next_record(context, attribution):
     producer.flush = flush_old
     with pytest.raises(KafkaOutputError, match="unconfirmed"):
         output.write(context, attribution)
-
-
-@pytest.mark.parametrize(
-    "code,deliver", [("_MSG_TIMED_OUT", True), (None, False)], ids=["message-timed-out", "no-report"]
-)
-def test_an_uncertain_write_raises_delivery_uncertain_error_with_its_event_id(code, deliver, context, attribution):
-    """A caller that catches BlueprintComponentError also catches an uncertain delivery."""
-    producer = FakeProducer(delivery_error(code), deliver)
-    with pytest.raises(BlueprintComponentError) as caught:
-        KafkaOutput(producer=producer, topic="results").write(context, attribution)
-    [(_, record)] = producer.messages or producer.queued
-    assert isinstance(caught.value, DeliveryUncertainError)
-    assert caught.value.reference == OutputReference(json.loads(record["value"])["id"])
 
 
 def test_a_write_after_an_uncertain_one_returns_the_reference_of_its_own_record(context, attribution):
