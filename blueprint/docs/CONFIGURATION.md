@@ -907,7 +907,7 @@ every pass.
 | `attribution.contexts.started` | Gauge | `{context}` | `installation`, `config` | Executions whose processing began |
 | `attribution.contexts.finished` | Gauge | `{context}` | `installation`, `config`, `outcome` | Executions whose processing ended, by outcome: `attributed`, `failed` or `conflicted` |
 | `attribution.contexts.succeeded` | Gauge | `{context}` | `installation`, `config` | Attributed executions whose result at least one output accepted |
-| `attribution.contexts.remaining` | Gauge | `{context}` | `installation`, `config` | `discovered` minus the executions that finished: those waiting and any in processing. Once the pass ends, the executions that it left unfinished, such as one that an interrupt stopped, which counts in `started` and never in `finished` |
+| `attribution.contexts.remaining` | Gauge | `{context}` | `installation`, `config` | `discovered` minus the executions that finished: those waiting and any in processing |
 | `attribution.contexts.oldest_remaining_age` | Gauge | `s` | `installation`, `config` | Seconds since discovery returned the executions that remain, measured at each collection |
 | `attribution.discovery.skipped_events` | Gauge | `{event}` | `installation`, `config`, `reason` | Events that the discovery of the pass read and did not return on purpose, by reason, as its `pass_finished` record gives them |
 
