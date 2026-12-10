@@ -452,10 +452,8 @@ status:
   error in `attribution.connector.errors` with the `operation`
   `delete_attributor`.
 
-Execution records also do not report these:
-
-- An output that fails to close after the last execution. Blueprint logs a
-  warning.
+Execution records also do not report an output that fails to close after the
+last execution; Blueprint logs a warning.
 
 An error that the pass does not handle for each execution on its own, such as
 one raised while it builds the summary of a result, an interrupt such as
