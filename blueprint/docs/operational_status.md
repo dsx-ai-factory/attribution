@@ -277,12 +277,10 @@ reason that it does not give as a count that records accept is `null`, as
 | `redeliveries` | Events, neither `filtered` nor `malformed`, whose `source` and `id` an earlier such event of the same discovery had. |
 | `superseded` | Earlier events of a workload attempt that a later event of the same discovery replaced. |
 
-`filtered` and `malformed` are the values of the `reason` label of the
+[Signals that reporting reuses](./CONFIGURATION.md#signals-that-reporting-reuses)
+compares these counts with the
 [`attribution.kafka.consumer.skipped`](./CONFIGURATION.md#kafka-input-consumer-metrics)
-metric, which counts the same events by topic and partition. That metric is
-a counter that adds up the events of every pass of the process, while
-`skipped_events` gives those of one pass. `redeliveries` and `superseded` have
-no metric.
+metric. `redeliveries` and `superseded` have no metric.
 
 Items that other execution context adapters leave out of discovery are not
 counted; one that can hide work makes discovery incomplete instead.
