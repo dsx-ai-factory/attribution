@@ -223,11 +223,8 @@ The statuses mean:
 - `context_started`:
   - `started`: processing of an execution began.
 - `context_finished`:
-  - `attributed`: a valid result was obtained for the execution, whether or
-    not an output accepted it.
-  - `failed`: processing ended without a valid result, and no other session
-    already existed for the execution.
-  - `conflicted`: another session already existed for the execution.
+  [What execution records cover](#what-execution-records-cover) gives the
+  meaning, stage and reason code of each status.
 - `evidence`: when more than one status fits, the record has the first one in
   this list.
   - `collection_failed`: the connector raised an error that does not make the
@@ -459,17 +456,13 @@ Execution records also do not report these:
 
 - An output that fails to close after the last execution. Blueprint logs a
   warning.
-- An error that the pass does not handle for each execution on its own, such
-  as one raised while it builds the summary of a result. It ends the pass,
-  and the `pass_finished` record reports it. The execution in processing
-  keeps its `context_started` record without a `context_finished` record, and
-  counts in `started` only.
 
-An interrupt, such as Ctrl-C, or a process that SIGTERM or SIGKILL ends,
-leaves the execution in processing with its `context_started` record and no
-`context_finished` record. After an interrupt, the `pass_finished` record
-has the status `interrupted` and the stage that the pass reached. SIGTERM and
-SIGKILL leave no `pass_finished` record.
+An error that the pass does not handle for each execution on its own, such as
+one raised while it builds the summary of a result, an interrupt such as
+Ctrl-C, and SIGTERM or SIGKILL leave the execution in processing with its
+`context_started` record and no `context_finished` record;
+[How Blueprint ends a pass](#how-blueprint-ends-a-pass) gives the
+`pass_finished` record of each.
 
 ## Examples
 
