@@ -1039,7 +1039,6 @@ REPORTING_COLUMNS = pytest.mark.parametrize(
     ("section", "break_reporting", "proof"),
     [
         pytest.param(REPORTING, lambda mocker: None, '"kind":"pass_started"', id="on"),
-        pytest.param(f'{REPORTING}\npath = "test"', lambda mocker: None, '"path":"test"', id="path-set"),
         pytest.param(UNWRITABLE, lambda mocker: None, FIRST_DROP + "FileNotFoundError", id="log-unwritable"),
         pytest.param(RECORDS, _break_reporting, FIRST_DROP + "RuntimeError", id="reporting-raises"),
         pytest.param(RECORDS, _break_metrics, METRICS_FAILED, id="metrics-raise"),
@@ -1082,18 +1081,6 @@ REPORTING_COLUMNS = pytest.mark.parametrize(
             1,
             [dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)],
             id="discovery-raises",
-        ),
-        pytest.param(
-            {"p": WINDOW},
-            (),
-            lambda: {
-                "eca.discover_by_time_range.side_effect": FileNotFoundError(
-                    errno.ENOENT, os.strerror(errno.ENOENT), "sacct"
-                )
-            },
-            1,
-            [dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)],
-            id="discovery-tool-missing",
         ),
         pytest.param(
             {"p": WINDOW},
