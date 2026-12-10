@@ -61,7 +61,9 @@ evidence and ingestion records say, and
 [Liveness and progress](#liveness-and-progress) what the heartbeats tell.
 With metrics on, Blueprint also counts each `pass_finished` record in
 `attribution.passes`, labelled with its status, reason code and stage, as
-[Pass metrics](./CONFIGURATION.md#pass-metrics) describes.
+[Pass metrics](./CONFIGURATION.md#pass-metrics) describes, and each `evidence`
+and `ingestion` record, as [Evidence metrics](./CONFIGURATION.md#evidence-metrics)
+describes.
 
 ## Record fields
 

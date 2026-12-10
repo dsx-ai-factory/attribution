@@ -521,7 +521,7 @@ class PassReporter:
         if report["observation_count"] > 0:
             self._execution.unsent.append((report["source"], report["observation_count"]))
         status, reason = evidence_outcome(collector, report, error)
-        self._emit(
+        record = self._emit(
             Kind.EVIDENCE,
             status,
             execution=self._execution.identity,
@@ -529,6 +529,7 @@ class PassReporter:
             counts={EvidenceCount.OBSERVATIONS_COLLECTED: report["observation_count"]},
             reason=reason,
         )
+        self._metrics.collected(record)
 
     @_contained
     def entered(self, stage: Stage) -> None:
@@ -547,9 +548,10 @@ class PassReporter:
             return
         self._execution.unsent.remove((report["source"], report["attempted"]))
         status, counts = ingestion_outcome(report)
-        self._emit(
+        record = self._emit(
             Kind.INGESTION, status, execution=self._execution.identity, evidence_source=report["source"], counts=counts
         )
+        self._metrics.ingested(record)
 
     @_contained
     def context_finished(self, outcome: Count, error: Exception | None = None) -> None:
@@ -671,7 +673,8 @@ class PassReporter:
     def _not_sent(self, execution: ExecutionIdentity, source: str, collected: int) -> None:
         """Report that the ``collected`` observations of ``source`` were never sent, so every other count is 0."""
         counts = dict.fromkeys(EvidenceCount, 0) | {EvidenceCount.OBSERVATIONS_COLLECTED: collected}
-        self._emit(Kind.INGESTION, "not_sent", execution=execution, evidence_source=source, counts=counts)
+        record = self._emit(Kind.INGESTION, "not_sent", execution=execution, evidence_source=source, counts=counts)
+        self._metrics.ingested(record)
 
     def _finish(self, status: str, **fields: object) -> None:
         stage_ms, duration_ms = self._clock.stop()

@@ -5,8 +5,8 @@
 
 Blueprint records them only when reporting is on (``[reporting] installation_id``); they reach a backend only when a
 metrics export is on. The instruments are process-global, as every OpenTelemetry instrument is. Their labels are
-limited to installation, config, status, reason, outcome and stage, whose values are labels or documented codes, with
-config, reason and stage empty when the records carry none, so identifiers stay in the records.
+limited to installation, config, evidence_source, status, reason, outcome and stage, whose values are labels or
+documented codes, with config, reason and stage empty when the records carry none, so identifiers stay in the records.
 """
 
 import threading
@@ -17,7 +17,15 @@ from time import monotonic
 from opentelemetry import metrics
 from opentelemetry.metrics import CallbackOptions, Observation
 
-from attribution_blueprint.operations import STATUSES_BY_KIND, Count, Kind, OperationalRecord, SkippedEventReason, Stage
+from attribution_blueprint.operations import (
+    STATUSES_BY_KIND,
+    Count,
+    EvidenceCount,
+    Kind,
+    OperationalRecord,
+    SkippedEventReason,
+    Stage,
+)
 
 # The outcomes of an execution whose processing ended, as its counts name them.
 _OUTCOMES = tuple(sorted(STATUSES_BY_KIND[Kind.CONTEXT_FINISHED]))
@@ -27,6 +35,18 @@ _NOTHING_STARTED = {Count.DISCOVERED: None, Count.STARTED: 0, Count.SUCCEEDED: 0
 # seconds to minutes, and writing a result takes milliseconds.
 _STAGE_SECONDS = (0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600)
 _MS_PER_SECOND = 10**3
+# The outcome label of the observations and of the entries of an ingestion record, and the count that gives it.
+_OBSERVATION_OUTCOMES = (
+    ("invalid", EvidenceCount.OBSERVATIONS_INVALID),
+    ("rejected", EvidenceCount.OBSERVATIONS_REJECTED),
+    ("duplicate", EvidenceCount.OBSERVATIONS_DUPLICATE),
+    ("uncertain", EvidenceCount.OBSERVATIONS_UNCERTAIN),
+)
+_ENTRY_OUTCOMES = (
+    ("accepted", EvidenceCount.ENTRIES_ACCEPTED),
+    ("filtered", EvidenceCount.ENTRIES_FILTERED),
+    ("dropped", EvidenceCount.ENTRIES_DROPPED),
+)
 
 _meter = metrics.get_meter("attribution_blueprint")
 
@@ -139,10 +159,41 @@ _stage_duration = _meter.create_histogram(
     description="Seconds of one stage visit: the discovery of a pass, or a stage that an execution entered.",
     explicit_bucket_boundaries_advisory=_STAGE_SECONDS,
 )
+_collections = _meter.create_counter(
+    "attribution.evidence.collections",
+    unit="{collection}",
+    description="Collections of an evidence source for an execution, by how their evidence record says they ended.",
+)
+_last_collected = RetainedGauge(
+    "attribution.evidence.last_collected.timestamp",
+    unit="s",
+    description="Unix time a collection of the evidence source last ended with this status.",
+)
+_ingestions = _meter.create_counter(
+    "attribution.evidence.ingestions",
+    unit="{ingestion}",
+    description="Ingestions of an evidence source's observations for an execution, by their ingestion record's status.",
+)
+_last_ingested = RetainedGauge(
+    "attribution.evidence.last_ingested.timestamp",
+    unit="s",
+    description="Unix time an ingestion of the evidence source's observations last ended with this status.",
+)
+_observations = _meter.create_counter(
+    "attribution.evidence.observations",
+    unit="{observation}",
+    description="Observations that an evidence source collected, by what became of them.",
+)
+_entries = _meter.create_counter(
+    "attribution.evidence.entries",
+    unit="{entry}",
+    description="Entries of the observations that the Attribution Service answered, by what it did with them.",
+)
 
 
 class PassMetrics:
-    """Export one pass's start, progress, stages and end, with the values of its records.
+    """Export one pass's start, progress, stages and end, and the collection and ingestion of each evidence source of
+    its executions, with the values of its records.
 
     A pass whose configuration never ran is counted by ``skipped`` instead.
     """
@@ -194,6 +245,29 @@ class PassMetrics:
         self._time_stage(Stage.DISCOVER, record["stage_ms"][Stage.DISCOVER])
         self._show_stage(None)
 
+    def collected(self, record: OperationalRecord) -> None:
+        """Count a collection by how its evidence ``record`` says it ended, and set when one last ended so."""
+        labels = {**self._labels, "evidence_source": record["evidence_source"], "status": record["status"]}
+        reason = record.get("reason")
+        _collections.add(1, {**labels, "reason": "" if reason is None else reason["code"]})
+        _last_collected.set(time.time(), labels)
+
+    def ingested(self, record: OperationalRecord) -> None:
+        """Count an ingestion, and its observations and entries by outcome, as its ingestion ``record`` gives them.
+
+        It also sets when one last ended with the record's status. An entry count that is null adds nothing.
+        """
+        source = {**self._labels, "evidence_source": record["evidence_source"]}
+        labels = {**source, "status": record["status"]}
+        _ingestions.add(1, labels)
+        _last_ingested.set(time.time(), labels)
+        counts = record["counts"]
+        for outcome, count in _observation_outcomes(record["status"], counts).items():
+            _observations.add(count, {**source, "outcome": outcome})
+        for outcome, name in _ENTRY_OUTCOMES:
+            if counts[name] is not None:
+                _entries.add(counts[name], {**source, "outcome": outcome})
+
     def skipped(self) -> None:
         """Count the pass of a configuration that never ran. It sets no time, since the pass never started."""
         _passes.add(1, {**self._labels, "status": "skipped", "reason": "", "stage": ""})
@@ -239,3 +313,12 @@ class PassMetrics:
     def _time_stage(self, stage: str, ms: int) -> None:
         """Record one visit of ``stage`` that lasted ``ms`` milliseconds."""
         _stage_duration.record(ms / _MS_PER_SECOND, {**self._labels, "stage": stage})
+
+
+def _observation_outcomes(status: str, counts: Mapping[str, int | None]) -> dict[str, int]:
+    """Split the observations of an ingestion record by what became of them, so that they add up to those collected."""
+    collected = counts[EvidenceCount.OBSERVATIONS_COLLECTED]
+    if status == "not_sent":
+        return {"not_sent": collected}
+    outcomes = {outcome: counts[name] for outcome, name in _OBSERVATION_OUTCOMES}
+    return {"answered": collected - sum(outcomes.values()), **outcomes}
