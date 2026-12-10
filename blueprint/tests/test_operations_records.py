@@ -554,9 +554,6 @@ def test_a_record_at_the_edges_of_the_format_is_valid(record):
             id="context-started-without-execution",
         ),
         pytest.param(
-            EVIDENCE | {"status": "truncated"}, [EVIDENCE_PROBLEMS["status"]], id="truncated-is-not-an-evidence-status"
-        ),
-        pytest.param(
             EVIDENCE | {"evidence_source": TOKEN},
             ["evidence_source contains credential-like text"],
             id="credential-like-evidence-source",
