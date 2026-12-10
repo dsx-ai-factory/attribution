@@ -26,6 +26,7 @@ def dropin_package():
         textwrap.dedent(
             """
             from attribution_blueprint import mca_registry as _registry
+            from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
             from attribution_blueprint.exceptions import MCAError
             from attribution_blueprint.mca_registry import _PARAM
 
@@ -35,10 +36,10 @@ def dropin_package():
                     self._marker = marker
 
                 def discover_by_ids(self, ids):
-                    return []
+                    return DiscoveryResult([])
 
                 def discover_by_time_range(self, since, until, nodelist):
-                    return []
+                    return DiscoveryResult([])
 
 
             def _build(spec, ctx):
