@@ -824,19 +824,10 @@ On the built-in scrape endpoint they are `attribution_passes_total`,
 `attribution_pass_last_started_timestamp_seconds` and
 `attribution_pass_last_finished_timestamp_seconds`.
 
-On the built-in scrape endpoint, series of one metric can have different label
-names, such as when only some configurations of one command have a `config`.
-From Prometheus exporter 0.61b0 on, the endpoint gives the label an empty value
-on the series that lack it, which Prometheus treats as absent. Before 0.61b0,
-it cannot expose such series: exporters from 0.51b0 to 0.60b0 repeat the
-metric family, which neither the Prometheus text format nor OpenMetrics
-allows, and 0.51b0 also gives them wrong label values. With those versions,
-use configuration file names that are labels. The push is not affected.
-
 | Label | Value |
 | --- | --- |
 | `installation` | The `installation_id` of the records |
-| `config` | The `config` of the records. Left out when the records have none: without a configuration file, or when its name is not a label |
+| `config` | The `config` of the records, or empty when the records have none: without a configuration file, or when its name is not a label. Prometheus treats an empty label as absent |
 | `status` | The status of the `pass_finished` record: `succeeded`, `partial`, `failed`, `interrupted` or `no_work`, as [How a pass ends](./operational_status.md#how-a-pass-ends) defines them |
 | `reason` | The [reason code](./operational_status.md#reason-codes) of the `pass_finished` record, or `none` when it has none |
 | `stage` | The stage of the `pass_finished` record: `discover`, `collect`, `attribute` or `output`, or `none` when it has none |
