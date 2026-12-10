@@ -461,12 +461,11 @@ and `last_run_summaries` to an empty list, when a pass starts. After a pass
 that raised before discovery returned, they used to keep the values of the
 pass before; now they are `0` and empty.
 
-## Evidence records
+## Log and metrics connectors declare not_queried, truncated and first_failure
 
-With `[reporting]` set, Blueprint also writes an `evidence` record for each
-evidence source of each execution, as
-[What evidence records cover](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/operational_status.md#what-evidence-records-cover)
-describes. A log or metrics connector registered outside Blueprint must set
+A log or metrics connector registered outside Blueprint must set
 `not_queried`, `truncated` and `first_failure`, which the `LogConnector` and
-`MetricsConnector` protocols declare. Without them, Blueprint drops and counts
-the record of a partial or empty collection by that connector.
+`MetricsConnector` protocols declare. Without them, with `[reporting]` set,
+Blueprint drops and counts the
+[`evidence` record](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/operational_status.md#what-evidence-records-cover)
+of each partial or empty collection by that connector.

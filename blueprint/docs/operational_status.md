@@ -16,7 +16,7 @@ This page defines the record format. Its values and code are in
   sources.
 - `Stage`, `Count` and `ReasonCode` name the stages, counts and reason codes,
   and `Reason` is the type of a reason. `EvidenceCount` names the counts of
-  `evidence` and `ingestion` records, and `SkippedEventReason` the reasons in
+  `evidence` records, and `SkippedEventReason` the reasons in
   `skipped_events`.
 - `STATUSES_BY_KIND` gives the statuses of each kind.
 - `OperationalRecord` is the type of a record, and `ExecutionIdentity` the
@@ -85,7 +85,7 @@ The fields that a record requires and allows depend on its kind. Refer to
 | `stage` | A stage of a pass. Refer to [Stages](#stages), to [Liveness and progress](#liveness-and-progress) for the stage of a `heartbeat` record, to [How a pass ends](#how-a-pass-ends) for the stage of a `pass_finished` record, and to [What execution records cover](#what-execution-records-cover) for the stage of a `context_finished` record. |
 | `stage_ms` | Milliseconds spent in each stage, by name. Refer to [Stage durations](#stage-durations). |
 | `progress_at` | When the pass last progressed, by the producer's clock. Refer to [Liveness and progress](#liveness-and-progress). |
-| `counts` | Counts by name, each `null` when the producer could not measure it: of the executions of the pass, as [Counts](#counts) gives, and in `evidence` and `ingestion` records of observations and entries, as [Evidence and ingestion counts](#evidence-and-ingestion-counts) gives. |
+| `counts` | Counts by name, each `null` when the producer could not measure it: of the executions of the pass, as [Counts](#counts) gives, and in `evidence` records of observations, as [Evidence counts](#evidence-counts) gives. |
 | `skipped_events` | Counts of the events that the discovery of the pass read and did not return on purpose, by reason, each `null` when the producer could not measure it. Refer to [Skipped events](#skipped-events). |
 | `duration_ms` | In a `pass_finished` record, milliseconds from the start of the pass, which its `pass_started` record marks, to its end. In a `context_finished` record, milliseconds from the start of processing of the execution, which its `context_started` record marks, to its end. Measured with a monotonic clock, so a change of the wall clock does not change it. |
 | `reason` | Why the record has its status: `code`, a [reason code](#reason-codes), and, for an error, `details`, whose `error_type` is the error's class name, and whose optional `http_status` is the HTTP error status of the source's response, when the error carries that response. A reason has no field for the error's message. |
@@ -157,7 +157,6 @@ each required field that is missing.
 | `context_started` | `pass_id`, `seq`, `execution` | `config` |
 | `context_finished` | `pass_id`, `seq`, `execution`, `stage`, `stage_ms`, `duration_ms` | `config`, `reason` |
 | `evidence` | `pass_id`, `seq`, `execution`, `evidence_source`, `counts` | `config`, `reason` |
-| `ingestion` | `pass_id`, `seq`, `execution`, `evidence_source`, `counts` | `config` |
 | `delivery` | None | None |
 | `pass_finished` | `pass_id`, `seq` | `config`, `stage`, `stage_ms`, `counts`, `skipped_events`, `duration_ms`, `reason` |
 | `probe` | None | None |
@@ -190,9 +189,9 @@ each required field that is missing.
     `hourly` for `hourly.toml`. It is absent when the pass runs without a
     configuration file, or when the name is not a label or contains
     credential-like text.
-- `context_started`, `context_finished`, `evidence` and `ingestion` records
-  also identify their execution with `execution`, whose values are copied
-  unchanged from the execution context:
+- `context_started`, `context_finished` and `evidence` records also identify
+  their execution with `execution`, whose values are copied unchanged from the
+  execution context:
   - `context_id` is the context's `id`, which every context has.
   - `scheduler`, `job_id`, `attempt_id` and `cluster` are the context's
     values of the same names, such as `slurm`, a Slurm job ID and its SLUID.
@@ -205,7 +204,7 @@ each required field that is missing.
   that is not an identifier, is absent, not `null`. A context whose `id` is
   not an identifier gets no record of its execution: each is dropped and
   counted, as any record that cannot be built.
-- `evidence` and `ingestion` records also name their evidence source with
+- `evidence` records also name their evidence source with
   `evidence_source`: the `source` of its connector report in the
   `connector_reports` of the stored result. A configuration has at most one
   connector for each evidence source, so it also names the connector.
@@ -225,7 +224,6 @@ not by `observed_at`.
 | `context_started` | Processing of an execution began. | `started` |
 | `context_finished` | Processing of an execution ended. | `attributed`, `failed`, `conflicted` |
 | `evidence` | One evidence source of an execution finished collecting. | `ok`, `empty`, `partial`, `collection_failed` |
-| `ingestion` | The Attribution Service answered, or was never sent, the observations of one evidence source of an execution. | `accepted`, `partial`, `failed`, `none_accepted`, `not_sent` |
 | `delivery` | An output finished a write, or monitoring checked a stored result. | `acknowledged`, `verified`, `failed`, `uncertain` |
 | `pass_finished` | A pass ended, including when it failed, or a configuration never ran. | `succeeded`, `partial`, `failed`, `interrupted`, `no_work`, `skipped` |
 | `probe` | Monitoring checked a component. | `ok`, `failed`, `unreachable` |
@@ -242,7 +240,7 @@ The statuses mean:
   [What execution records cover](#what-execution-records-cover) gives the
   meaning, stage and reason code of each status.
 - `evidence`: what the connector's collection returned or raised, not what
-  the Attribution Service did with it, which `ingestion` says.
+  the Attribution Service did with it.
   [What evidence records cover](#what-evidence-records-cover) gives the
   reason code of each status.
   - `ok`: the connector returned at least one observation and raised no
@@ -256,20 +254,6 @@ The statuses mean:
     it asked for, such as when one of its queries failed.
   - `collection_failed`: the connector raised another error, so it returned
     no observation.
-- `ingestion`:
-  - `accepted`: every observation was sent, none was invalid, rejected or
-    uncertain, and the Service accepted entries from each observation that it
-    did not already hold.
-  - `partial`: the Service accepted entries from at least one observation, and
-    at least one other observation was invalid, rejected or uncertain, or was
-    answered with no entry accepted.
-  - `failed`: the Service accepted no entry, and at least one observation was
-    invalid, rejected or uncertain.
-  - `none_accepted`: the Service answered or already held every observation,
-    and accepted no entry.
-  - `not_sent`: processing of the execution ended before Blueprint sent the
-    observations, such as when its Attribution Service session could not be
-    opened.
 - `delivery`:
   - `acknowledged`: the output accepted the write.
   - `verified`: a read-back found the result stored.
@@ -338,27 +322,16 @@ the record is written, such as one that an interrupt stopped, counts in
 With metrics on, the
 [progress metrics](./CONFIGURATION.md#progress-metrics) show these counts.
 
-## Evidence and ingestion counts
+## Evidence counts
 
-The counts of `evidence` and `ingestion` records count observations and
-entries, not the records that a source returned: an **observation** is what a
-connector returns for the Attribution Service, the entries of one evidence
-source of one execution, or of one pod or file, and an **entry** is one log
-line or metric sample in it.
+The counts of `evidence` records count observations, not the records that a
+source returned: an **observation** is what a connector returns for the
+Attribution Service, the log lines or metric samples of one evidence source of
+one execution, or of one pod or file.
 
 | Count | Meaning |
 | --- | --- |
 | `observations_collected` | Observations that the connector returned. |
-| `observations_invalid` | Observations that failed Blueprint's own validation and were not sent. |
-| `observations_rejected` | Observations that the Service rejected with an HTTP 4xx status other than a duplicate 409. |
-| `observations_duplicate` | Observations that the Service answered with a duplicate 409: it already held an identical observation. |
-| `observations_uncertain` | Observations whose send failed without a 4xx answer, such as after an HTTP 5xx status or a timeout, so whether the Service holds them is unknown. |
-| `entries_accepted` | Entries that the Service accepted. |
-| `entries_filtered` | Entries that the Service dropped with its `pre_filtered` reason. |
-| `entries_dropped` | Entries that the Service dropped for any other reason that it gave. |
-
-An `evidence` record has `observations_collected` only, and an `ingestion`
-record every count.
 
 ## Skipped events
 
@@ -425,7 +398,7 @@ counts no skipped events, such as Slurm, Kueue or KAI, has no `skipped_events`.
 | `unavailable` | An evidence source could not be reached, or answered that it could not serve the request. |
 | `configuration` | A connector cannot run its queries with the values that its settings and the execution give, such as when none of its query templates renders. |
 | `truncated` | A connector may have left data that it asked for unread, such as at a page limit or a size cap. |
-| `not_queried` | A connector ran no query, because the execution gave it nothing to query, such as no nodes or no pods. |
+| `not_queried` | A connector ran no query, because the execution or the connector's settings gave it nothing to query, such as an execution with no nodes or no pods, or an empty `queries` setting of `loki` or `victorialogs`. |
 
 In a `context_finished` record, `exception`, `missing_file`,
 `permission_denied` and `timeout` name an error that processing of the
@@ -555,8 +528,9 @@ The code of an error is the first of these that matches:
 
 The `LogConnector` and `MetricsConnector` protocols declare `not_queried`,
 `truncated` and `first_failure`, which describe the connector's last
-`collect()`; the `collect` docstrings of the bundled connectors say when they
-set them. Records that a connector skips or cuts without reporting it, as
+`collect()`. The bundled connectors say when they set them, in the docstring
+of `collect` or in their constructor. Records that a connector skips or cuts
+without reporting it, as
 [Missing signals and data gaps](../ATTRIBUTION_GUIDE.md#missing-signals-and-data-gaps)
 lists, do not change the status.
 

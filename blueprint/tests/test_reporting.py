@@ -24,16 +24,13 @@ from unittest.mock import DEFAULT, MagicMock, call
 import pytest
 import requests
 from loguru import logger
-from urllib3.exceptions import MaxRetryError, NameResolutionError, NewConnectionError, ReadTimeoutError
+from urllib3.exceptions import MaxRetryError, NewConnectionError, ReadTimeoutError
 
 from attribution_blueprint import cli, observer, reporting
 from attribution_blueprint.connectors.attribution import AttributorConflictError
-from attribution_blueprint.connectors.auth import TokenAuth
 from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.connectors.execution_contexts.slurm import SlurmExecutionContextAdapter
 from attribution_blueprint.connectors.logs.kubectl_logs import KubectlLogsConnectionError
-from attribution_blueprint.connectors.logs.loki import LokiConnector
-from attribution_blueprint.connectors.metrics.promql import PromQLMetricsConnector
 from attribution_blueprint.exceptions import MCAError, PartialCollectionError
 from attribution_blueprint.mca import build_config
 from attribution_blueprint.operations import OperationalRecord, Stage
@@ -733,8 +730,7 @@ class _StubbedRun:
             }
         )
         self.passes: list[AttributionOrchestrator] = []
-        # A test can replace or add to the connectors, with real connectors or children of the stubs.
-        self.log_connectors: list = [self.stubs.collector]
+        # A test can add metrics connectors, as children of the stubs.
         self.metrics_connectors: list = []
         mocker.patch.object(cli, "build_config", side_effect=self.build_config)
         mocker.patch.object(cli, "AttributionOrchestrator", side_effect=self.orchestrator)
@@ -743,7 +739,7 @@ class _StubbedRun:
         return dataclasses.replace(
             build_config(merged),
             execution_context_adapters=[self.stubs.eca],
-            log_connectors=list(self.log_connectors),
+            log_connectors=[self.stubs.collector],
             metrics_connectors=list(self.metrics_connectors),
             attribution=self.stubs.attribution,
             outputs=[self.stubs.output],
@@ -1925,11 +1921,6 @@ def test_a_heartbeat_while_the_outputs_close_after_an_interrupt_reports_the_outp
             ("unavailable", "ConnectionError", None),
             id="connection-refused",
         ),
-        pytest.param(
-            _connection_error(NameResolutionError("loki.example", None, OSError("not known"))),
-            ("unavailable", "ConnectionError", None),
-            id="name-lookup-failed",
-        ),
         pytest.param(requests.ConnectTimeout(), ("timeout", "ConnectTimeout", None), id="connect-timeout"),
         pytest.param(
             _connection_error(ReadTimeoutError(None, "/", "read timed out")),
@@ -2048,38 +2039,3 @@ def test_the_evidence_record_of_a_connector_without_the_attributes_of_its_protoc
     assert _of_kind(tmp_path / "records.jsonl", "evidence") == []
     assert FIRST_DROP + "AttributeError (config: p)" in cli_env.warnings
     assert cli_env.warnings[-1] == "operational reporting dropped records: 1 (config: p)"
-
-
-LOKI_QUERY = {"source": Source.APPLOG, "query_kwargs": {}, "templates": {Source.APPLOG: ['{{job="a"}}']}}
-
-
-@pytest.mark.parametrize(
-    ("connectors", "data"),
-    [
-        pytest.param(
-            lambda: ([LokiConnector(endpoint="https://loki.example", auth=TokenAuth("t"), **LOKI_QUERY)], []),
-            {"resultType": "streams", "result": [{"stream": {}, "values": [["1777595400000000000", "line"]]}]},
-            id="loki",
-        ),
-        pytest.param(
-            lambda: ([], [PromQLMetricsConnector(endpoint="https://prom.example", cluster="c")]),
-            {
-                "resultType": "matrix",
-                "result": [{"metric": {"net_host_name": "node-1-1"}, "values": [[1777595400, "1"]]}],
-            },
-            id="promql",
-        ),
-    ],
-)
-def test_an_answer_that_warns_that_it_holds_only_part_of_the_data_gives_an_ok_evidence_record(
-    cli_env, tmp_path, mocker, connectors, data
-):
-    answer = {"status": "success", "data": data, "warnings": ["partial response: a store did not answer"]}
-    mocker.patch("requests.Session.post", return_value=mocker.Mock(**{"json.return_value": answer}))
-    run = _StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, RECORDS, {})
-    run.log_connectors, run.metrics_connectors = connectors()
-
-    assert cli.main(run.argv) == 0
-
-    [evidence] = _of_kind(tmp_path / "records.jsonl", "evidence")
-    assert (evidence["status"], evidence.get("reason")) == ("ok", None)
