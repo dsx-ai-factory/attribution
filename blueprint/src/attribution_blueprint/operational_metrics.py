@@ -25,8 +25,8 @@ from attribution_blueprint.operations import SKIP_REASONS, STATUSES_BY_KIND, Cou
 NO_VALUE = "none"
 # The outcomes of an execution whose processing ended, as its counts name them.
 _OUTCOMES = tuple(sorted(STATUSES_BY_KIND[Kind.CONTEXT_FINISHED]))
-# The counts of a pass before its first execution starts; discovered is unavailable until discovery returns.
-_NOTHING_STARTED = {Count.STARTED: 0, Count.SUCCEEDED: 0, **dict.fromkeys(_OUTCOMES, 0)}
+# The counts of a pass before its first execution starts; discovered is None until discovery returns.
+_NOTHING_STARTED = {Count.DISCOVERED: None, Count.STARTED: 0, Count.SUCCEEDED: 0, **dict.fromkeys(_OUTCOMES, 0)}
 
 _meter = metrics.get_meter("attribution_blueprint")
 
@@ -171,7 +171,7 @@ class PassMetrics:
         self._show_counts(_NOTHING_STARTED)
 
     @_contained
-    def progressed(self, counts: Mapping[str, int]) -> None:
+    def progressed(self, counts: Mapping[str, int | None]) -> None:
         """Show the counts of the pass when it progressed, as its records count them."""
         self._show_counts(counts)
 
@@ -196,29 +196,31 @@ class PassMetrics:
         """Count the pass of a configuration that never ran. It sets no time, since the pass never started."""
         _passes.add(1, {**self._labels, "status": "skipped", "reason": NO_VALUE, "stage": NO_VALUE})
 
-    def _show_counts(self, counts: Mapping[str, int]) -> None:
-        """Show the pass's counts, and its remaining work and the age of that work when ``counts`` has discovered."""
+    def _show_counts(self, counts: Mapping[str, int | None]) -> None:
+        """Show the pass's counts, and its remaining work and the age of that work when ``discovered`` is measured."""
         _started.set(counts[Count.STARTED], self._labels)
         _succeeded.set(counts[Count.SUCCEEDED], self._labels)
         for outcome in _OUTCOMES:
             _finished.set(counts[outcome], {**self._labels, "outcome": outcome})
-        if Count.DISCOVERED not in counts:  # unavailable: discovery has not returned, raised or did not complete
+        discovered = counts[Count.DISCOVERED]
+        if discovered is None:  # not measured: discovery has not returned, raised or did not complete
             return
         if self._discovered_at is None:  # the first counts with discovered are those of the moment discovery returned
             self._discovered_at = monotonic()
-        remaining = counts[Count.DISCOVERED] - sum(counts[outcome] for outcome in _OUTCOMES)
-        _discovered.set(counts[Count.DISCOVERED], self._labels)
+        remaining = discovered - sum(counts[outcome] for outcome in _OUTCOMES)
+        _discovered.set(discovered, self._labels)
         _remaining.set(remaining, self._labels)
         if remaining > 0:
             _oldest.set(self._discovered_at, self._labels)
         else:
             _oldest.clear(self._labels)
 
-    def _show_skipped(self, skipped: Mapping[str, int] | None) -> None:
-        """Show the events that discovery skipped by reason, or none when ``skipped`` is None."""
+    def _show_skipped(self, skipped: Mapping[str, int | None] | None) -> None:
+        """Show the events that discovery skipped by reason, or none when ``skipped`` or the reason's count is None."""
         for reason in SKIP_REASONS:
             labels = {**self._labels, "reason": reason}
-            if skipped is None:
+            count = None if skipped is None else skipped[reason]
+            if count is None:
                 _skipped.clear(labels)
             else:
-                _skipped.set(skipped[reason], labels)
+                _skipped.set(count, labels)
