@@ -11,10 +11,11 @@ from typing import Optional
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # .ci/ is not a package
-import release  # noqa: E402
-import release_git  # noqa: E402
-import release_rules  # noqa: E402
-import release_tag  # noqa: E402
+from release import cli as release  # noqa: E402
+from release import git as release_git  # noqa: E402
+from release import pages as release_pages  # noqa: E402
+from release import rules as release_rules  # noqa: E402
+from release import tag as release_tag  # noqa: E402
 
 WORKTREE = Path(__file__).resolve().parents[2]
 
@@ -661,6 +662,27 @@ def test_prepare_writes_nothing_without_a_component_change(
     repo.commit("docs: reword")
     assert _prepare(repo, "rc") == 0
     assert release_git.git(repo.path, "status", "--porcelain") == ""
+
+
+def test_only_stable_tags_at_head_get_a_page_with_their_changelog_section(
+    repo: Repo,
+) -> None:
+    repo.write(
+        "service/attribution-lib/CHANGELOG.md",
+        "# Changelog\n\n## [0.5.0] - 2026-01-02\n\nnew\n\n## [0.4.0] - 2026-01-01\n\nold\n",
+    )
+    repo.write("blueprint/CHANGELOG.md", "# Changelog\n\n## [0.2.0]\n\nfirst\n")
+    repo.commit("release")
+    repo.tag("attribution-lib-v0.5.0")
+    repo.tag("service-app-v2.0.0-rc.1")
+    repo.tag("blueprint-v0.2.0")
+
+    pages = release_pages.stable_pages_at_head(repo.path)
+
+    assert [(p.tag, p.notes, p.latest) for p in pages] == [
+        ("attribution-lib-v0.5.0", "new", False),
+        ("blueprint-v0.2.0", "first", True),
+    ]
 
 
 @dataclass

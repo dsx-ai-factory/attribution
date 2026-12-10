@@ -3,7 +3,7 @@
 
 """Write the version literals and CHANGELOG.md sections of a release PR from the commit titles.
 
-The rules are listed under `prepare` in the docstring of `release.py`.
+The rules are listed under `prepare` in the docstring of `cli.py`.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from pathlib import Path
 
 from packaging.version import Version
 
-from release_git import (
+from .git import (
     COMPONENTS,
     LITERAL_PREFIX,
     LITERAL_RE,
@@ -25,7 +25,7 @@ from release_git import (
     parse_version,
     since_tag,
 )
-from release_rules import ComponentStatus, releasing_components
+from .rules import ComponentStatus, releasing_components
 
 
 class Level(StrEnum):
