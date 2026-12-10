@@ -494,8 +494,7 @@ Read the heartbeats of a pass against its `progress_at`:
 - Neither a `pass_finished` record nor a heartbeat arrives for well over
   `heartbeat_seconds`, plus the delay of your log collection: the process
   stopped without reporting how the pass ended, or it cannot report the pass,
-  such as when its records cannot be written. It does not mean that the pass
-  succeeded.
+  such as when its records cannot be written.
 
 ### Runs that Blueprint cannot report
 
@@ -587,9 +586,7 @@ seconds in `collect` and 4.18 seconds in `attribute`:
 Three minutes after its start, the same pass is attributing its sixth
 execution, which entered the `attribute` stage at `progress_at`. Discovery
 returned 10 executions: 4 results reached an output, 1 execution failed, 1 is
-in processing and 4 are waiting. Its `seq` is 15: before it, the pass wrote
-`pass_started`, a heartbeat when discovery returned, one each minute, 6
-`context_started` records and 5 `context_finished` records:
+in processing and 4 are waiting:
 
 ```json
 {
