@@ -1156,7 +1156,7 @@ def test_kueue_eca_rejects_static_runtime_flags(patched_pipeline, clean_env):
 
 def test_kueue_selection_alone_runs_discover_loopback(patched_pipeline, clean_env):
     """`--connector eca kueue` with no runtime params hits KueueExecutionContextAdapter.discover()
-    (which is documented to return []), so analyze() runs with all-None kwargs and exits 0."""
+    (which returns no contexts), so analyze() runs with all-None kwargs and exits 0."""
     patched_pipeline.return_value.last_run_stats = {"attempted": 0, "succeeded": 0}
     rc = cli.main(["--connector", "eca", "kueue"])
     assert rc == 0
