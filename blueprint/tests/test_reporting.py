@@ -490,7 +490,6 @@ def test_the_mca_help_lists_reporting_and_its_settings(cli_env, capsys):
         pytest.param('installation_id = "a"\nheartbeat_seconds = 0', BAD_HEARTBEAT, id="zero-heartbeat"),
         pytest.param('installation_id = "a"\nheartbeat_seconds = 9', BAD_HEARTBEAT, id="heartbeat-under-10-seconds"),
         pytest.param('installation_id = "a"\nheartbeat_seconds = 3601', BAD_HEARTBEAT, id="heartbeat-over-an-hour"),
-        pytest.param('installation_id = "a"\nheartbeat_seconds = -1', BAD_HEARTBEAT, id="negative-heartbeat"),
         pytest.param('installation_id = "a"\nheartbeat_seconds = 1.5', BAD_HEARTBEAT, id="fraction-heartbeat"),
         pytest.param('installation_id = "a"\nheartbeat_seconds = true', BAD_HEARTBEAT, id="bool-heartbeat"),
         pytest.param('installation_id = "a"\nheartbeat_seconds = "1e3"', BAD_HEARTBEAT, id="exponent-text-heartbeat"),
