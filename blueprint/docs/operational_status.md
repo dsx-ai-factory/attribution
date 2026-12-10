@@ -230,7 +230,7 @@ not by `observed_at`.
 | `context_started` | Processing of an execution began. | `started` |
 | `context_finished` | Processing of an execution ended. | `attributed`, `failed`, `conflicted` |
 | `evidence` | One evidence source of an execution finished collecting. | `ok`, `empty`, `partial`, `collection_failed` |
-| `ingestion` | The Attribution Service answered, or was never sent, the observations of one evidence source of an execution. | `accepted`, `partial`, `failed`, `none_accepted`, `not_sent` |
+| `ingestion` | Blueprint finished sending, or never sent, the observations of one evidence source of an execution to the Attribution Service. | `accepted`, `partial`, `failed`, `none_accepted`, `not_sent` |
 | `delivery` | An output finished a write, or monitoring checked a stored result. | `acknowledged`, `verified`, `failed`, `uncertain` |
 | `pass_finished` | A pass ended, including when it failed, or a configuration never ran. | `succeeded`, `partial`, `failed`, `interrupted`, `no_work`, `skipped` |
 | `probe` | Monitoring checked a component. | `ok`, `failed`, `unreachable` |
@@ -270,8 +270,8 @@ The statuses mean:
   - `partial`: the Service accepted entries from at least one observation, and
     at least one other observation was invalid, rejected or uncertain, or was
     answered with no entry accepted.
-  - `failed`: the Service accepted no entry, and at least one observation was
-    invalid, rejected or uncertain.
+  - `failed`: the Service accepted no entry from the observations that it
+    answered, and at least one observation was invalid, rejected or uncertain.
   - `none_accepted`: the Service answered or already held every observation,
     and accepted no entry.
   - `not_sent`: processing of the execution ended before Blueprint sent the
@@ -584,9 +584,10 @@ at least one observation after its `evidence` record:
   record, which says why, when processing of the execution ended before
   Blueprint sent them. Each count but `observations_collected` is then `0`.
 
-An interrupt, such as Ctrl-C, leaves no `ingestion` record for observations
-that Blueprint had not sent, since the execution gets no `context_finished`
-record.
+A source whose observations Blueprint had not finished sending gets no
+`ingestion` record when the execution gets no `context_finished` record;
+[What execution records cover](#what-execution-records-cover) lists when that
+happens.
 
 | Ingestion report status | Record status |
 | --- | --- |
