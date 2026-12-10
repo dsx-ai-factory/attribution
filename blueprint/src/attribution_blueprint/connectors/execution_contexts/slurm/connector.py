@@ -404,7 +404,6 @@ def _split_rows(stdout: str) -> list[str]:
     rows: list[str] = []
     for line in stdout.removesuffix("\n").split("\n"):
         field_count = rows[-1].count("|") + 1 if rows else 0
-        # A row with no more fields than the fields before StdOut is part of another row, so no line is added to it.
         continues_row = (
             _FIELDS_BEFORE_STD_OUT < field_count < _FIELD_COUNT and field_count + line.count("|") <= _FIELD_COUNT
         )

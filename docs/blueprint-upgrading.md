@@ -172,25 +172,16 @@ one whose `sacct` query failed do not run, as after any configuration that
 exits 1.
 
 When `sacct` returns rows that the Slurm adapter cannot read, such as a row
-with an empty `SLUID` (Slurm before 25.11) or with a time that is not ISO 8601,
-the adapter now marks discovery incomplete. Steps such as `.batch` and
-`.extern` are still skipped and do not mark it. The command attributes the rows
-it can read, then exits with code 1, and in a run of more than one
-configuration the configurations after it do not run. Before, the adapter
-skipped each such row, so a pass whose rows were all skipped exited 0.
-
-One warning per discovery replaces the per-row warnings for these rows, which
-logged the row's text, times or job ID. It gives only the number of rows
-skipped for each reason, for example
-`sacct: skipped 2 row(s) that could not be read: 2 with no SLUID (needs Slurm 25.11 or later)`.
-A row with no `Start`, or with no `End` in a state other than `RUNNING`, such
-as a pending job's, is still skipped with a warning of its own, which now says
-`no Start or End`.
-
-A newline in `StdOut`, `StdErr` or the job name splits a row across lines of
-the `sacct` output. The adapter now joins the lines of such a row back
-together. Before, a job name was cut at its first line break, and a row with a
-line break in `StdOut` or `StdErr` was lost.
+with an empty `SLUID` (Slurm before 25.11) or a time that is not ISO 8601,
+discovery is now marked incomplete: the command attributes the rows it can
+read, then exits with code 1. Before, these rows were skipped without changing
+the exit code. One warning,
+`sacct: skipped <n> row(s) that could not be read: ...`, replaces their
+per-row warnings, and the warning for a row with no `Start` or `End` now says
+`no Start or End`. The adapter now joins back a row that a newline in
+`StdOut`, `StdErr` or the job name splits across lines. For each reason and
+what to do, refer to
+[Some sacct rows cannot be read](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/SCHEDULER_REQUIREMENTS.md#some-sacct-rows-cannot-be-read).
 
 ## Service rejections and ingestion report counts
 
