@@ -81,7 +81,7 @@ class ReasonCode(StrEnum):
     SESSION_CONFLICT = "session_conflict"
 
 
-# The names of the counts in skipped: the events that the discovery of a pass read and did not return on purpose,
+# The names of the counts in skipped_events: the events that the discovery of a pass read and did not return on purpose,
 # because event_types does not select their type (filtered), they are not valid events (malformed), an earlier event
 # that is neither had the same source and id (redeliveries), or a later event of the same workload attempt replaced
 # them (superseded). filtered and malformed are the values of the Kafka execution context adapter's SkipReason.
@@ -143,7 +143,7 @@ class OperationalRecord(TypedDict):
     config: NotRequired[str]
     stage: NotRequired[str]
     counts: NotRequired[dict[str, int | None]]
-    skipped: NotRequired[dict[str, int | None]]
+    skipped_events: NotRequired[dict[str, int | None]]
     duration_ms: NotRequired[int]
     reason: NotRequired[Reason]
 
@@ -188,7 +188,7 @@ _FIELDS_BY_KIND: dict[str, _KindFields] = {
     **{kind.value: _KindFields() for kind in Kind},
     Kind.PASS_STARTED.value: _KindFields(required=("pass_id", "seq"), optional=("config",)),
     Kind.PASS_FINISHED.value: _KindFields(
-        required=("pass_id", "seq"), optional=("config", "stage", "counts", "skipped", "duration_ms", "reason")
+        required=("pass_id", "seq"), optional=("config", "stage", "counts", "skipped_events", "duration_ms", "reason")
     ),
 }
 _REQUIRED_BY_KIND = {kind: _REQUIRED + fields.required for kind, fields in _FIELDS_BY_KIND.items()}
@@ -239,7 +239,7 @@ def new_record(
     config: str | None = None,
     stage: Stage | None = None,
     counts: dict[str, int | None] | None = None,
-    skipped: dict[str, int | None] | None = None,
+    skipped_events: dict[str, int | None] | None = None,
     duration_ms: int | None = None,
     reason: Reason | None = None,
 ) -> OperationalRecord:
@@ -248,9 +248,9 @@ def new_record(
     ``schema_version`` and ``record_id`` are generated, and ``observed_at`` is
     the current time unless it is given. ``path`` has no default, so an
     unlabeled run is never reported as production. An optional field that is
-    None is left out, and a None count in ``counts`` or ``skipped`` is kept,
-    as null. Giving ``schema_version``, ``record_id`` or a keyword that is not
-    a field raises TypeError.
+    None is left out, and a None count in ``counts`` or ``skipped_events`` is
+    kept, as null. Giving ``schema_version``, ``record_id`` or a keyword that
+    is not a field raises TypeError.
     """
     record: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
@@ -269,7 +269,7 @@ def new_record(
         "config": config,
         "stage": stage,
         "counts": counts,
-        "skipped": skipped,
+        "skipped_events": skipped_events,
         "duration_ms": duration_ms,
         "reason": reason,
     }
@@ -358,12 +358,12 @@ def _text_problems(key: str, value: object, pattern: re.Pattern[str]) -> list[st
 
 
 def _pass_end_problems(record: dict[str, object]) -> list[str]:
-    """Return the problems of the ``counts``, ``skipped`` and ``reason`` of ``record``."""
+    """Return the problems of the ``counts``, ``skipped_events`` and ``reason`` of ``record``."""
     problems: list[str] = []
     if "counts" in record:
         problems += _measured_counts_problems("counts", record["counts"], _COUNTS)
-    if "skipped" in record:
-        problems += _measured_counts_problems("skipped", record["skipped"], SKIP_REASONS)
+    if "skipped_events" in record:
+        problems += _measured_counts_problems("skipped_events", record["skipped_events"], SKIP_REASONS)
     if "reason" in record:
         problems += _reason_problems(record["reason"])
     return problems

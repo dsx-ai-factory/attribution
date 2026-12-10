@@ -147,7 +147,7 @@ class SkipCountingAdapter:
 
     Once a discovery returns, ``last_discovery_stats`` counts the events of each of
     ``attribution_blueprint.operations.SKIP_REASONS`` that it read and did not return. A subclass sets it; operational
-    reporting gives these counts as ``skipped`` in the pass's ``pass_finished`` record.
+    reporting gives these counts as ``skipped_events`` in the pass's ``pass_finished`` record.
     """
 
     last_discovery_stats: Mapping[str, int]
