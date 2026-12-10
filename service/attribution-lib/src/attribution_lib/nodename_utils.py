@@ -168,6 +168,14 @@ def is_ipv4(ip: str) -> bool:
     return True
 
 
+def canonical_ip(value: str) -> str | None:
+    """Return *value* in canonical IP form, such as ``2001:db8::1``, or None if it is not an IP address."""
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return None
+
+
 def is_ipv6(ip: str) -> bool:
     """
     Check if the given string is an IPv6 address.

@@ -14,6 +14,7 @@ from attribution_lib.exceptions import (
     InvalidRankError,
     JobInfoDuplicateFieldError,
     JobInfoIncompleteEndTimeError,
+    JobInfoInvalidAddressNodesError,
     JobInfoInvalidTimeLimitError,
     JobInfoNodeNameCollisionError,
     JobInfoRankOnMultipleNodesError,
@@ -25,6 +26,7 @@ from attribution_lib.exceptions import (
 )
 from attribution_lib.execution_cancellation import ExecutionCancellation
 from attribution_lib.hostlist import parse_hostlist
+from attribution_lib.nodename_utils import canonical_ip
 from attribution_lib.observation import Context as ObservationContext
 from attribution_lib.observation.inbound import (
     Format as ObservationFormat,
@@ -178,6 +180,9 @@ class JobInfo(NamedTuple):
     # observations scoped to non-job cluster resources, where rules can consume
     # it through normal event, scrub, and cascade processing. Remove this field then.
     cluster_incident_context: Optional[ClusterIncidentContext] = None
+    # Canonical IP addresses that log lines name, such as Ray prefixes and NCCL peers, mapped to
+    # lowercase node names. A node may be outside `nodes`, because a peer can run on another job's node.
+    address_nodes: dict[str, str] | None = None
 
     @property
     def attributed_cancellation(self) -> Optional[ExecutionCancellation]:
@@ -299,6 +304,40 @@ class JobInfo(NamedTuple):
             return self.verify_node(actual_node)
         raise UnidentifiableNodeError(line)
 
+    def get_hostname(self, ip_or_hostname: str) -> str:
+        """Return the node that ``address_nodes`` maps an IP to, else resolve with :func:`utils.get_hostname`.
+
+        Args:
+            ip_or_hostname: An IP address or a hostname from a log line.
+
+        Returns:
+            The node name, a normalized hostname, or the IP if nothing maps it.
+        """
+        if self.address_nodes is not None and (ip := canonical_ip(ip_or_hostname)) is not None:
+            if (node := self.address_nodes.get(ip)) is not None:
+                return node
+        return utils.get_hostname(ip_or_hostname)
+
+    def ray_emitter_node(self, line: str) -> Optional[str]:
+        """Return the job node of the Ray process that wrote this line, or None.
+
+        Ray's prefix names the process by IP address. If :meth:`get_hostname`
+        resolves that address to a job node, the line belongs to that node.
+
+        Args:
+            line: One application-log line.
+
+        Returns:
+            The job node, or None if the line has no Ray prefix or the address is
+            not a job node.
+        """
+        if (ip := utils.ray_prefix_ip(line)) is None:
+            return None
+        try:
+            return self.verify_node(self.get_hostname(ip))
+        except UnknownNodeError:
+            return None
+
     def applog_extract_node(self, line: str) -> str:
         """Try to get a valid node out of this applog line, or raise an error.
 
@@ -418,6 +457,7 @@ class JobInfoBuilder:
     _last_tflops_time: Optional[datetime] = None
     _num_gpus: Optional[int] = None
     _job_script_content: Optional[str] = None
+    _address_nodes: dict[str, str] | None = None
     _node_to_ranks: dict[str, list[int]]
     _framework: str
     _source_name: str
@@ -640,6 +680,25 @@ class JobInfoBuilder:
         self._job_script_content = in_job_script_content
         return self
 
+    def address_nodes(self, in_address_nodes: Mapping[str, str]) -> "JobInfoBuilder":
+        """Set the map from IP addresses to node names, storing IPs in canonical form and names in lowercase.
+
+        Raises:
+            JobInfoInvalidAddressNodesError: If a key is not an IP address, a node name is empty, or two
+                spellings of one IP name different nodes.
+        """
+        if self._address_nodes is not None:
+            raise JobInfoDuplicateFieldError("address_nodes")
+        validated: dict[str, str] = {}
+        for address, node in in_address_nodes.items():
+            ip = canonical_ip(address)
+            name = node.strip().lower()
+            if ip is None or not name or validated.get(ip, name) != name:
+                raise JobInfoInvalidAddressNodesError(address, node)
+            validated[ip] = name
+        self._address_nodes = validated
+        return self
+
     def build(self) -> JobInfo:
         if self._interest_start_time is None:
             self._interest_start_time = self._job_start_time
@@ -706,4 +765,5 @@ class JobInfoBuilder:
             l_context=context,
             job_script_content=self._job_script_content,
             node_from_rank=node_from_rank,
+            address_nodes=self._address_nodes,
         )

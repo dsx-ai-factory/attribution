@@ -341,6 +341,22 @@ class TestIgnoredHostnamePatterns:
         assert "192.0.2.1" in node_attr.attributions
         assert "Connection closed" in node_attr.attributions["192.0.2.1"].attributions
 
+    def test_peer_ip_in_the_jobs_address_map_names_its_node(self, closed_peer_job, app_tst_bldr):
+        job_info = closed_peer_job._replace(address_nodes={"192.0.2.1": "compute-node-003"})
+        test_applog_data = [
+            make_applog_entry(
+                body="NCCL WARN Net : Connection closed by remote peer 192.0.2.1<37046>",
+                timestamp_ns=1700005000000000000,
+                hostname="test-node",
+            ),
+        ]
+
+        result = app_tst_bldr(job_info, entries=test_applog_data)
+        node_attr = JobNodeAttributions.from_event_stream(result.event_stream, job_info)
+
+        assert "192.0.2.1" not in node_attr.attributions
+        assert "Connection closed" in node_attr.attributions["compute-node-003"].attributions
+
 
 class TestNcclWatchdogAccumulator:
     """Test NcclWatchdogAccumulator fires correctly on watchdog and stack trace lines."""
