@@ -155,6 +155,9 @@ def test_reference_page_status_meanings_match_the_statuses_of_each_kind():
 
     documented = {kind: set(re.findall(r"^  - `(\w+)`:", meanings, flags=re.M)) for kind, meanings in kinds}
     documented["pass_finished"] = set(_documented_values("## How a pass ends", None))  # the list links to it
+    documented["context_finished"] = set(
+        re.findall(r"^\| [^|]+ \| `(\w+)` \|", _section("## What execution records cover"), flags=re.M)
+    )
 
     assert documented == {kind: set(statuses) for kind, statuses in STATUSES_BY_KIND.items()}
 
