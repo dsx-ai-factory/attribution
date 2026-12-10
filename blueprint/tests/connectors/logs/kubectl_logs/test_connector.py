@@ -615,13 +615,17 @@ def test_truncates_large_bodies_to_last_n_bytes_and_reports_partial(mocker):
 @pytest.mark.parametrize(
     ("cap", "log", "kept"),
     [
-        pytest.param(1, "rank=1", ["1"], id="last-byte"),
-        # The 3-byte cap cuts the 4-byte character after its first byte.
-        pytest.param(3, "rank=\U0001f600", [], id="cut-character-adds-no-observation"),
+        pytest.param(1, b"rank=1", ["1"], id="last-byte"),
+        # The 3-byte cap cuts the 4-byte character after its first byte, the 1-byte cap after its third.
+        pytest.param(3, "rank=\U0001f600".encode(), [], id="cut-character-adds-no-observation"),
+        pytest.param(1, "rank=\U0001f600".encode(), [], id="character-cut-after-its-third-byte"),
+        # The kept bytes continue no character, or one that is not valid UTF-8.
+        pytest.param(1, b"A\x80", ["\ufffd"], id="byte-after-ascii-is-replaced"),
+        pytest.param(3, b"\xe2\x82AB", ["\ufffdAB"], id="byte-of-incomplete-sequence-is-replaced"),
     ],
 )
 def test_a_configured_cap_keeps_the_last_bytes_without_the_rest_of_a_cut_character(mocker, cap, log, kept):
-    _stub_logs(mocker, {"train-abc-trainer-0-0": log})
+    mocker.patch("subprocess.run", return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout=log))
     conn = mca_registry.get_component("log", "kubectl_logs").build(
         {"max_bytes_per_pod": cap}, ctx={"framework": "log", "source": Source.APPLOG}
     )

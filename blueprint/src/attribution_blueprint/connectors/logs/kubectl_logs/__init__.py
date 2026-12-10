@@ -166,12 +166,14 @@ def _tail_bytes(raw: bytes, cap: int) -> bytes:
     a training log, so tailing is the right truncation direction. The
     rest of a UTF-8 character that the cut splits is left out too.
     """
-    tail = raw[-cap:]
-    # A UTF-8 character continues with at most 3 bytes of the form 0b10xxxxxx.
-    start = 0
-    while start < min(3, len(tail)) and tail[start] & 0xC0 == 0x80:
-        start += 1
-    return tail[start:]
+    cut = len(raw) - cap
+    # A UTF-8 character has at most 4 bytes, so a character that the cut splits starts in the 3 bytes before it.
+    for start in range(max(0, cut - 3), cut):
+        # Decoded and encoded again, the bytes at `start` stay the same only when they are a valid character.
+        char = raw[start : start + 4].decode("utf-8", errors="replace")[0].encode("utf-8")
+        if start + len(char) > cut and raw.startswith(char, start):
+            return raw[start + len(char) :]
+    return raw[cut:]
 
 
 class KubectlLogsConnector:
