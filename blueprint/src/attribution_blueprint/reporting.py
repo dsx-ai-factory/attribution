@@ -16,13 +16,13 @@ from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from io import FileIO
-from typing import Protocol
 
 from loguru import logger
 from opentelemetry import metrics
 from opentelemetry.metrics import CallbackOptions, Observation
 
 from attribution_blueprint.exceptions import MCAError
+from attribution_blueprint.observer import NO_REPORTING, PassObserver
 from attribution_blueprint.operations import (
     LABEL_RULE,
     Component,
@@ -284,24 +284,6 @@ def _config_label(config_name: str | None) -> str | None:
             "so the operational records of its pass carry no config"
         )
     return None
-
-
-class PassObserver(Protocol):
-    """Told about a pass while the orchestrator runs it. It must not change the pass, or raise."""
-
-    def pass_started(self) -> None:
-        """The pass started; it discovers its work next."""
-        ...
-
-
-class _NoReporting:
-    """The observer of a pass when reporting is off."""
-
-    def pass_started(self) -> None:
-        """Do nothing."""
-
-
-NO_REPORTING: PassObserver = _NoReporting()
 
 
 class PassReporter:

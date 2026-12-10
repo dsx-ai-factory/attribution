@@ -20,7 +20,7 @@ from unittest.mock import DEFAULT, MagicMock
 import pytest
 from loguru import logger
 
-from attribution_blueprint import cli, reporting
+from attribution_blueprint import cli, observer, reporting
 from attribution_blueprint.connectors.attribution import AttributorConflictError
 from attribution_blueprint.connectors.execution_contexts.slurm import SlurmExecutionContextAdapter
 from attribution_blueprint.mca import build_config
@@ -612,7 +612,7 @@ def test_reporting_off_writes_no_record_and_logs_nothing_about_reporting(cli_env
 
     assert '"kind":' not in capsys.readouterr().err
     assert not cli_env.mention("operational")
-    assert orchestrator.call_args.kwargs["observer"] is reporting.NO_REPORTING
+    assert orchestrator.call_args.kwargs["observer"] is observer.NO_REPORTING
 
 
 @pytest.mark.parametrize(

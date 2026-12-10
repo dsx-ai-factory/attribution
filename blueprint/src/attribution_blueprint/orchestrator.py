@@ -21,7 +21,7 @@ from attribution_blueprint.connectors.logs import LogConnector
 from attribution_blueprint.connectors.metrics import MetricsConnector
 from attribution_blueprint.connectors.outputs import OutputConnector
 from attribution_blueprint.exceptions import PartialCollectionError
-from attribution_blueprint.reporting import NO_REPORTING, PassObserver
+from attribution_blueprint.observer import NO_REPORTING, PassObserver
 from attribution_blueprint.result import ConnectorReport, IngestionReport, enrich_attribution_result, service_outcome
 from attribution_blueprint.taxonomy import taxonomy_for_service_value
 
