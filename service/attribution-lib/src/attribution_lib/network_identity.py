@@ -4,6 +4,7 @@
 """Read logged source hostnames and GID mappings without checking allocation."""
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from ipaddress import ip_address
 
@@ -51,7 +52,9 @@ class NetworkSourceIdentity:
         return self.log_hostname if self.log_hostname is not None else self.mapped_hostname
 
 
-def network_source_identity(line: str, *, prefix_hostname: str | None = None) -> NetworkSourceIdentity:
+def network_source_identity(
+    line: str, *, prefix_hostname: str | None = None, resolve: Callable[[str], str] = get_hostname
+) -> NetworkSourceIdentity:
     """Collect explicit NCCL source and local-GID mapping evidence without I/O.
 
     Rank and allocation are deliberately absent. A CUDA device index or an
@@ -63,6 +66,8 @@ def network_source_identity(line: str, *, prefix_hostname: str | None = None) ->
         prefix_hostname: A caller-verified hostname, accepted only if it is
             explicitly present as the leading hostname prefix. This never
             substitutes a node obtained from an implicit rank zero.
+        resolve: Maps the local GID's IP address to a node name. Rules pass
+            ``ctx.job_info.get_hostname`` so the job's ``address_nodes`` applies.
     Returns:
         Source evidence retaining both names when they disagree.
     """
@@ -83,5 +88,5 @@ def network_source_identity(line: str, *, prefix_hostname: str | None = None) ->
         except ValueError:
             pass
         if local_ip is not None:
-            mapped = normalize_network_hostname(get_hostname(local_ip))
+            mapped = normalize_network_hostname(resolve(local_ip))
     return NetworkSourceIdentity(observed, local_ip, mapped)
