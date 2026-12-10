@@ -15,6 +15,10 @@
 #   SyslogLustreError                     -- pick_one: exact EINTR -> interesting;
 #       otherwise try_all(bad + pick_one(evicted/default)), carrying the demotion
 #       map on fatal Lustre events.
+#   SyslogNvErr                           -- pick_one: non-fatal NV_ERR_*
+#       variants (non-multicast NV_ERR_OBJECT_NOT_FOUND,
+#       NV_ERR_INSUFFICIENT_PERMISSIONS, NV_ERR_BUFFER_TOO_SMALL at journal.c,
+#       NV_ERR_INVALID_STATE at osapi.c) -> interesting; all other NV_ERR_* -> bad.
 #   SyslogFmLostConnectionToGpu           -- try_all: unconditional bad + an
 #       OPTIONAL FM_parser tracking event gated on a gpuGUID being present.
 #   ImexLostConnection                    -- attributes to a CAPTURED node, so it
@@ -293,3 +297,108 @@ symptom = "System-out of memory"
 expect  = "interesting"
 line    = "Out of memory: Killed process 999 (python) total-vm:200kB, UID:999"
 symptom = "OOM kill (other)"
+
+
+# --- SyslogNvErr: classify NV_ERR_<CODE> [@ <file:line>] -------------------------
+# file_line is an OPTIONAL capture, so the template and `when` clause guard it;
+# main does NOT strip, so the trailing space is preserved when absent
+# (symptom = f"{error_code} {file_line or ''}").
+# Non-fatal NV_ERR_* variants are emitted directly as interesting context; all
+# other NV_ERR_* messages remain failure evidence.
+[[extractor]]
+name     = "SyslogNvErr"
+match_re = '\[(?P<error_code>NV_ERR_[A-Z_]+)\](?:.*?@ (?P<file_line>[\w\.]+))?'
+
+[extractor.emit]
+type = "pick_one"
+
+# NV_ERR_OBJECT_NOT_FOUND is failure evidence only from mem_multicast_fabric.c.
+[[extractor.emit.branches]]
+when         = 'error_code == "NV_ERR_OBJECT_NOT_FOUND" and (file_line or "") != "mem_multicast_fabric.c"'
+type         = "interesting_node"
+symptom      = "{error_code} {file_line if file_line else ''}"
+derived_rule = "NV_ERR_"
+
+# Insufficient-permissions telemetry is non-fatal regardless of source file.
+[[extractor.emit.branches]]
+when         = 'error_code == "NV_ERR_INSUFFICIENT_PERMISSIONS"'
+type         = "interesting_node"
+symptom      = "{error_code} {file_line if file_line else ''}"
+derived_rule = "NV_ERR_"
+
+# NV_ERR_BUFFER_TOO_SMALL at journal.c is rcdbDumpSystemInfo / prbEncNestedStart
+# failing to encode a debug dump during CUDA process teardown, not a live GPU or
+# driver fault. Other NV_ERR_BUFFER_TOO_SMALL files remain bad.
+[[extractor.emit.branches]]
+when         = 'error_code == "NV_ERR_BUFFER_TOO_SMALL" and (file_line or "") == "journal.c"'
+type         = "interesting_node"
+symptom      = "{error_code} {file_line if file_line else ''}"
+derived_rule = "NV_ERR_"
+
+# Non-fatal osapi.c invalid-state telemetry; other source files remain bad.
+[[extractor.emit.branches]]
+when         = 'error_code == "NV_ERR_INVALID_STATE" and (file_line or "") == "osapi.c"'
+type         = "interesting_node"
+symptom      = "{error_code} {file_line if file_line else ''}"
+derived_rule = "NV_ERR_"
+
+[extractor.emit.default]
+type         = "bad_node"
+symptom      = "{error_code} {file_line if file_line else ''}"
+derived_rule = "NV_ERR_"
+
+# non-multicast NV_ERR_OBJECT_NOT_FOUND -> interesting
+[[extractor.cases]]
+expect  = "interesting"
+line    = "NVRM: nvAssertOkFailedNoLog: Assertion failed: Requested object not found [NV_ERR_OBJECT_NOT_FOUND] (0x00000057) returned from status @ mem_mgr_gm107.c:283"
+symptom = "NV_ERR_OBJECT_NOT_FOUND mem_mgr_gm107.c"
+[[extractor.cases]]
+expect  = "interesting"
+line    = "NVRM: nvCheckOkFailedNoLog: Check failed: Requested object not found [NV_ERR_OBJECT_NOT_FOUND] (0x00000057) returned from status"
+symptom = "NV_ERR_OBJECT_NOT_FOUND "
+# NV_ERR_INSUFFICIENT_PERMISSIONS -> interesting (with or without filename)
+[[extractor.cases]]
+expect  = "interesting"
+line    = "NVRM: nvCheckOkFailedNoLog: Check failed: Insufficient permissions [NV_ERR_INSUFFICIENT_PERMISSIONS] (0x00000018) returned from status @ kern_profiler_v2_ctrl.c:142"
+symptom = "NV_ERR_INSUFFICIENT_PERMISSIONS kern_profiler_v2_ctrl.c"
+[[extractor.cases]]
+expect  = "interesting"
+line    = "NVRM: nvCheckOkFailedNoLog: Check failed: Insufficient permissions [NV_ERR_INSUFFICIENT_PERMISSIONS] (0x00000018) returned from status"
+symptom = "NV_ERR_INSUFFICIENT_PERMISSIONS "
+# NV_ERR_BUFFER_TOO_SMALL at journal.c -> interesting
+[[extractor.cases]]
+expect  = "interesting"
+line    = "NVRM: nvCheckOkFailedNoLog: Check failed: Buffer too small [NV_ERR_BUFFER_TOO_SMALL] (0x00000002) returned from status @ journal.c:1184"
+symptom = "NV_ERR_BUFFER_TOO_SMALL journal.c"
+# NV_ERR_INVALID_STATE at osapi.c -> interesting
+[[extractor.cases]]
+expect  = "interesting"
+line    = "NVRM: nvCheckOkFailedNoLog: Check failed: Invalid state [NV_ERR_INVALID_STATE] (0x00000040) returned from status @ osapi.c:210"
+symptom = "NV_ERR_INVALID_STATE osapi.c"
+# multicast NV_ERR_OBJECT_NOT_FOUND and all other NV_ERR_* -> bad.
+[[extractor.cases]]
+expect  = "bad"
+line    = "NVRM: nvCheckOkFailedNoLog: Check failed: Requested object not found [NV_ERR_OBJECT_NOT_FOUND] (0x00000057) returned from status @ mem_multicast_fabric.c:3039"
+symptom = "NV_ERR_OBJECT_NOT_FOUND mem_multicast_fabric.c"
+[[extractor.cases]]
+expect  = "bad"
+line    = "NVRM: nvCheckOkFailedNoLog: Check failed: Ran out of a critical resource, other than memory [NV_ERR_INSUFFICIENT_RESOURCES] (0x0000001A) returned from status @ mem_multicast_fabric.c:2917"
+symptom = "NV_ERR_INSUFFICIENT_RESOURCES mem_multicast_fabric.c"
+[[extractor.cases]]
+expect  = "bad"
+line    = "NVRM: nvCheckOkFailedNoLog: Check failed [NV_ERR_INSUFFICIENT_PERMISSIONS_FATAL] (0x00000018) returned from status @ kern_profiler_v2_ctrl.c:142"
+symptom = "NV_ERR_INSUFFICIENT_PERMISSIONS_FATAL kern_profiler_v2_ctrl.c"
+[[extractor.cases]]
+expect  = "bad"
+line    = "NVRM: nvCheckOkFailedNoLog: Check failed: Buffer too small [NV_ERR_BUFFER_TOO_SMALL] (0x00000002) returned from status @ mem_multicast_fabric.c:100"
+symptom = "NV_ERR_BUFFER_TOO_SMALL mem_multicast_fabric.c"
+[[extractor.cases]]
+expect  = "bad"
+line    = "NVRM: nvCheckOkFailedNoLog: Check failed: Invalid state [NV_ERR_INVALID_STATE] (0x00000040) returned from status @ nv_gpu_ops.c:512"
+symptom = "NV_ERR_INVALID_STATE nv_gpu_ops.c"
+# Absent-file_line branch: main does NOT strip, so the trailing space survives
+# (SyslogNvErr fidelity: symptom = f"{error_code} {file_line or ''}").
+[[extractor.cases]]
+expect  = "bad"
+line    = "NVRM: nvCheckOkFailedNoLog: Check failed [NV_ERR_INVALID_STATE] (0x0000001A) returned from status"
+symptom = "NV_ERR_INVALID_STATE "
