@@ -1,9 +1,16 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+import tempfile
 from types import SimpleNamespace
 
 import pytest
+from kubernetes import client as kubernetes_client
+from kubernetes.client.exceptions import ApiException
+from kubernetes.dynamic import DynamicClient
+from kubernetes.dynamic.exceptions import ResourceNotFoundError, ResourceNotUniqueError
+from loguru import logger
 
 from attribution_blueprint.kubernetes.client import (
     KubernetesClient,
@@ -26,9 +33,11 @@ class _FakeDynamic:
     `.resources.get(**kwargs)` records a `"discover"` call and either
     returns a canned resource or raises `discovery_error`; `.get(resource,
     **kwargs)` records a `"get"` call and either returns the canned
-    payload or raises `error`. Real discovery caching/preferred-version
-    resolution is the upstream library's job, not something this fake
-    needs to reproduce — `KubernetesClient` no longer does either itself.
+    payload or raises `error`. `.invalidate_cache()` records a `"reload"`
+    call, then sets the attributes in `after_reload`, standing in for what
+    the server serves once discovery is reloaded. Real discovery
+    caching/preferred-version resolution is the upstream library's job, not
+    something this fake needs to reproduce.
     """
 
     def __init__(
@@ -37,11 +46,13 @@ class _FakeDynamic:
         error: Exception | None = None,
         discovery_error: Exception | None = None,
         resource=None,
+        after_reload: dict | None = None,
     ):
         self.result = {"items": []} if result is None else result
         self.error = error
         self.discovery_error = discovery_error
         self.resource = resource if resource is not None else SimpleNamespace(name="fake-resource")
+        self.after_reload = after_reload or {}
         self.calls: list[dict] = []
         self.resources = self
 
@@ -56,6 +67,11 @@ class _FakeDynamic:
             raise self.error
         return self.result
 
+    def invalidate_cache(self):
+        self.calls.append({"op": "reload"})
+        for name, value in self.after_reload.items():
+            setattr(self, name, value)
+
 
 def _stub_call(
     client: KubernetesClient,
@@ -63,10 +79,17 @@ def _stub_call(
     error: Exception | None = None,
     discovery_error: Exception | None = None,
     resource=None,
+    after_reload: dict | None = None,
 ):
-    fake = _FakeDynamic(result=result, error=error, discovery_error=discovery_error, resource=resource)
+    fake = _FakeDynamic(
+        result=result, error=error, discovery_error=discovery_error, resource=resource, after_reload=after_reload
+    )
     client._api = fake
     return fake.calls
+
+
+def _ops(calls: list[dict]) -> list[str]:
+    return [call["op"] for call in calls]
 
 
 def test_get_one_uses_discovered_resource_namespace_and_timeout():
@@ -139,11 +162,12 @@ _NOT_FOUND = '{"kind":"Status","status":"Failure","reason":"NotFound","details":
 def test_a_404_naming_the_object_marks_it_missing(body):
     """The API's NotFound status for a named object means the object is gone, whether its body is text or bytes."""
     client = _client()
-    _stub_call(client, error=_FakeApiException(404, "Not Found", body))
+    calls = _stub_call(client, error=_FakeApiException(404, "Not Found", body))
 
     with pytest.raises(KubernetesClientError) as excinfo:
         client.get_one("Pod", "p", namespace="ns")
     assert excinfo.value.object_missing is True
+    assert _ops(calls) == ["discover", "get"]
 
 
 @pytest.mark.parametrize(
@@ -161,14 +185,148 @@ def test_a_404_naming_the_object_marks_it_missing(body):
     ],
 )
 def test_a_404_that_does_not_name_the_object_is_not_a_missing_object(body):
-    """A path the server does not serve, such as an API removed after discovery, is not a deleted object."""
+    """A 404 that still does not name the object after one reload of API discovery is not a deleted object."""
     client = _client()
-    _stub_call(client, error=_FakeApiException(404, "Not Found", body))
+    calls = _stub_call(client, error=_FakeApiException(404, "Not Found", body))
 
     with pytest.raises(KubernetesClientError) as excinfo:
         client.get_one("Pod", "p", namespace="ns")
     assert excinfo.value.status == 404
     assert excinfo.value.object_missing is False
+    assert _ops(calls) == ["discover", "get", "reload", "discover", "get"]
+
+
+@pytest.mark.parametrize(
+    ("failure", "ops"),
+    [
+        pytest.param({"error": _FakeApiException(403, "Forbidden")}, ["discover", "get"], id="403"),
+        pytest.param({"error": TimeoutError("connection timed out")}, ["discover", "get"], id="timeout"),
+        pytest.param({"discovery_error": ResourceNotFoundError("No matches found")}, ["discover"], id="discovery"),
+    ],
+)
+def test_a_failure_a_stale_discovery_cache_cannot_explain_does_not_reload_it(failure, ops):
+    client = _client()
+    calls = _stub_call(client, **failure)
+
+    with pytest.raises(KubernetesClientError):
+        client.get_one("Pod", "p", namespace="ns")
+    assert _ops(calls) == ops
+
+
+@pytest.mark.parametrize(
+    ("failure", "ops"),
+    [
+        pytest.param(
+            {"error": _FakeApiException(404, "Not Found", "404 page not found")},
+            ["discover", "get", "reload", "discover", "get", "discover", "get"],
+            id="unserved-path",
+        ),
+        pytest.param(
+            {"discovery_error": ResourceNotUniqueError("Multiple matches found for {'kind': 'Pod'}")},
+            ["discover", "reload", "discover", "discover"],
+            id="several-cached-versions",
+        ),
+    ],
+)
+def test_after_one_reload_a_later_failure_a_stale_discovery_cache_can_explain_is_not_retried(failure, ops):
+    """A reload refreshes every API version this client cached, so retrying a later such failure would repeat it."""
+    client = _client()
+    calls = _stub_call(client, **failure)
+
+    with pytest.raises(KubernetesClientError):
+        client.get_one("Pod", "p", namespace="ns")
+    with pytest.raises(KubernetesClientError):
+        client.get_one("Pod", "p", namespace="ns")
+    assert _ops(calls) == ops
+
+
+def test_a_kind_still_matched_at_several_versions_after_one_reload_fails_resource_discovery():
+    """The server serves the kind at several versions, so resolving it again after the reload fails the same way."""
+    client = _client()
+    calls = _stub_call(
+        client, discovery_error=ResourceNotUniqueError("Multiple matches found for {'kind': 'PodGroup'}")
+    )
+
+    with pytest.raises(KubernetesClientError) as excinfo:
+        client.get_one("PodGroup", "pg", namespace="ns", group="scheduling.run.ai")
+    assert str(excinfo.value) == (
+        "Kubernetes resource discovery failed for 'PodGroup': "
+        "ResourceNotUniqueError: Multiple matches found for {'kind': 'PodGroup'}"
+    )
+    assert excinfo.value.status is None
+    assert _ops(calls) == ["discover", "reload", "discover"]
+
+
+@pytest.fixture
+def logged():
+    """Messages logged at INFO and above, from a sink that no LOGURU_* variable changes."""
+    messages: list[str] = []
+    sink = logger.add(
+        lambda message: messages.append(f"{message.record['level'].name}: {message.record['message']}"),
+        level="INFO",
+        format="{message}",
+        filter=None,
+        colorize=False,
+        serialize=False,
+        backtrace=False,
+        diagnose=False,
+        enqueue=False,
+    )
+    yield messages
+    logger.remove(sink)
+
+
+@pytest.mark.parametrize(
+    ("failure", "status", "message"),
+    [
+        pytest.param(
+            {"error": _FakeApiException(404, "Not Found", "404 page not found")},
+            404,
+            "Kubernetes API query failed with status 404: Not Found",
+            id="unserved-path",
+        ),
+        pytest.param(
+            {"discovery_error": ResourceNotUniqueError("Multiple matches found for {'kind': 'Pod'}")},
+            None,
+            "Kubernetes resource discovery failed for 'Pod': "
+            "ResourceNotUniqueError: Multiple matches found for {'kind': 'Pod'}",
+            id="several-cached-versions",
+        ),
+    ],
+)
+def test_a_failed_reload_raises_the_first_error_and_logs_the_reload_failure(mocker, logged, failure, status, message):
+    """The caller gets the failure it gets without a reload."""
+    client = _client()
+    _stub_call(client, **failure)
+    mocker.patch.object(client._api, "invalidate_cache", side_effect=RuntimeError("Internal Server Error"))
+
+    with pytest.raises(KubernetesClientError) as excinfo:
+        client.get_one("Pod", "p", namespace="ns")
+    assert str(excinfo.value) == message
+    assert excinfo.value.status == status
+    assert excinfo.value.object_missing is False
+    assert logged == [
+        f"INFO: {message}; reloading API discovery for 'Pod' and retrying once",
+        "WARNING: Kubernetes API discovery reload for 'Pod' failed: RuntimeError: Internal Server Error",
+    ]
+
+
+def test_after_a_failed_reload_the_next_read_uses_a_new_client_that_reloads_again(mocker):
+    """A failed reload leaves the library's discovery cache half reset, and does not count as the client's reload."""
+    client = _client()
+    _stub_call(client, error=_FakeApiException(404, "Not Found", "404 page not found"))
+    mocker.patch.object(client._api, "invalidate_cache", side_effect=RuntimeError("Internal Server Error"))
+    rebuilt = _FakeDynamic(
+        result={"kind": "Pod"},
+        error=_FakeApiException(404, "Not Found", "404 page not found"),
+        after_reload={"error": None},
+    )
+    mocker.patch.object(client, "_build_client", return_value=rebuilt)
+    with pytest.raises(KubernetesClientError):
+        client.get_one("Pod", "p", namespace="ns")
+
+    assert client.get_one("Pod", "p", namespace="ns") == {"kind": "Pod"}
+    assert _ops(rebuilt.calls) == ["discover", "get", "reload", "discover", "get"]
 
 
 def test_get_one_raises_with_404_status():
@@ -354,3 +512,92 @@ def test_default_timeout_is_applied_to_discovery_api_calls(mocker):
     api_client.call_api("/apis", "GET", _request_timeout=None)
 
     call_api.assert_called_once_with("/apis", "GET", _request_timeout=7)
+
+
+def _stand_in_api_client(
+    served: dict[str, list[str]], objects: dict[str, dict], requests: list[str] | None = None
+) -> kubernetes_client.ApiClient:
+    """An API client answered by a stand-in server, for tests that run the client library's real API discovery.
+
+    `served` maps each kind to the `<group>/<version>` API versions that serve it, the last one preferred, under a
+    resource named after the kind in lower case plus "s"; `objects` maps paths to bodies. Any other path gets a 404
+    that does not name the object. Each requested path is appended to `requests`.
+    """
+    groups: dict[str, list[dict]] = {}
+    bodies = {
+        "/version": {"major": "1", "minor": "30"},
+        "/api/v1": {"kind": "APIResourceList", "resources": [{"name": "pods", "kind": "Pod", "namespaced": True}]},
+        **objects,
+    }
+    for kind, api_versions in served.items():
+        for api_version in api_versions:
+            group, version = api_version.split("/")
+            groups.setdefault(group, []).append({"groupVersion": api_version, "version": version})
+            resource_list = bodies.setdefault(f"/apis/{api_version}", {"kind": "APIResourceList", "resources": []})
+            resource_list["resources"].append({"name": f"{kind.lower()}s", "kind": kind, "namespaced": True})
+    bodies["/apis"] = {
+        "kind": "APIGroupList",
+        "groups": [
+            {"name": group, "versions": versions, "preferredVersion": versions[-1]}
+            for group, versions in groups.items()
+        ],
+    }
+
+    def call_api(path, *args, **kwargs):
+        if requests is not None:
+            requests.append(path)
+        if path not in bodies:
+            error = ApiException(status=404, reason="Not Found")
+            error.body = "404 page not found"
+            raise error
+        return SimpleNamespace(data=json.dumps(bodies[path]).encode())
+
+    api_client = kubernetes_client.ApiClient(kubernetes_client.Configuration())
+    api_client.call_api = call_api
+    return api_client
+
+
+@pytest.mark.parametrize(
+    ("cached", "expected_requests"),
+    [
+        pytest.param(
+            ["example.io/v1alpha1"],
+            [
+                "/apis/example.io/v1alpha1/namespaces/ns/widgets",
+                "/version",
+                "/apis",
+                "/apis/example.io/v1",
+                "/apis/example.io/v1/namespaces/ns/widgets",
+            ],
+            id="only-cached-version-removed",
+        ),
+        pytest.param(
+            ["example.io/v1alpha1", "example.io/v1"],
+            ["/version", "/apis", "/apis/example.io/v1", "/apis/example.io/v1/namespaces/ns/widgets"],
+            id="one-of-two-cached-versions-removed",
+        ),
+    ],
+)
+def test_a_later_client_whose_discovery_cache_file_lists_a_removed_version_reloads_it(
+    monkeypatch, tmp_path, cached, expected_requests
+):
+    """Runs the client library's own discovery cache, which a later client reads back from its file."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    # An earlier run caches Widget at each version in `cached` in the client library's discovery cache file.
+    resources = DynamicClient(_stand_in_api_client({"Widget": cached}, {})).resources
+    for api_version in cached:
+        resources.get(kind="Widget", api_version=api_version)
+    widgets = {"kind": "WidgetList", "items": [{"kind": "Widget", "apiVersion": "example.io/v1"}]}
+    requests: list[str] = []
+    client = KubernetesClient()
+    # Set directly: _build_client would count these requests in the process metrics that the telemetry tests read.
+    client._api = DynamicClient(
+        _stand_in_api_client(
+            {"Widget": ["example.io/v1"]}, {"/apis/example.io/v1/namespaces/ns/widgets": widgets}, requests
+        )
+    )
+
+    assert client.list("Widget", namespace="ns", group="example.io") == [
+        {"kind": "Widget", "apiVersion": "example.io/v1"}
+    ]
+    assert requests == expected_requests
