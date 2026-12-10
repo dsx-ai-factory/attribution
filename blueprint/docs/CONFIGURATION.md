@@ -756,20 +756,18 @@ Values that Blueprint accepts:
 - `log_file` is a string that is not empty. Leave it out to write to standard
   error. Blueprint does not check that it differs from the other files that
   it reads or writes. A record appended to a configuration file makes that
-  file invalid TOML: a later run of it stops Blueprint with exit code 2, and
-  when it does not run because an earlier configuration failed, it gets no
-  `skipped` record. To recover, remove the appended record lines from that
-  file, or restore it, and set `log_file` to a file that Blueprint does not
-  read.
+  file invalid TOML: a later run of it stops Blueprint with exit code 2. To
+  recover, remove the appended record lines from that file, or restore it, and
+  set `log_file` to a file that Blueprint does not read.
 - `path` or `log_file` without `installation_id` is invalid.
 
 An invalid value stops Blueprint with exit code 2 before the pass of that
 configuration starts. The message names the setting and does not repeat the
 value.
 
-When a configuration fails, the configurations after it in the same command
-do not run. Each of them whose own settings turn reporting on gets one
-`pass_finished` record with status `skipped`, as
+Each configuration that does not run because an earlier one failed, as the
+notes of [CLI Flags](#cli-flags) say, and whose own settings turn reporting on
+gets one `pass_finished` record with status `skipped`, as
 [How Blueprint ends a pass](./operational_status.md#how-blueprint-ends-a-pass)
 shows. Its settings come from the CLI, the environment and its TOML file, in
 the same order as when it runs. A configuration whose TOML file cannot be read
