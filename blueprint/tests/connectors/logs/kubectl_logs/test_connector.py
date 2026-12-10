@@ -13,14 +13,72 @@ from __future__ import annotations
 import json
 import subprocess
 from datetime import datetime, timezone
+from unittest.mock import MagicMock
 
 import pytest
+from loguru import logger
+from nvidia_attribution_client import IngestSummaryV2, ObservationResponseV2
 
 from attribution_blueprint import mca_registry
-from attribution_blueprint.connectors.logs.kubectl_logs import KubectlLogsConnector
-from attribution_blueprint.exceptions import MCAError
+from attribution_blueprint.connectors.logs.kubectl_logs import (
+    KubectlLogsConnectionError,
+    KubectlLogsConnector,
+    KubectlLogsPermissionError,
+    KubectlLogsRuntimeError,
+    KubectlLogsTimeoutError,
+)
+from attribution_blueprint.exceptions import BlueprintComponentError, MCAError, PartialCollectionError
 from attribution_blueprint.mca import build_config
+from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.types import Source
+
+_POD_0, _POD_1 = "train-abc-trainer-0-0", "train-abc-trainer-0-1"
+# kubectl can print a warning before its error, whose text names the user; the reason and warning must not copy it.
+_FORBIDDEN = subprocess.CalledProcessError(
+    1,
+    "kubectl",
+    stderr="Warning: example API warning\n"
+    'Error from server (Forbidden): pods "p" is forbidden: User "system:serviceaccount:ns:sa" cannot get '
+    'resource "pods/log" in API group "" in the namespace "kueue-demo"',
+)
+_NOT_FOUND = subprocess.CalledProcessError(1, "kubectl", stderr='Error from server (NotFound): pods "p" not found')
+_NOT_FOUND_KUBECTL_1_30 = subprocess.CalledProcessError(
+    1, "kubectl", stderr='error: error from server (NotFound): pods "p" not found in namespace "kueue-demo"'
+)
+_NOT_LOGGED_IN = subprocess.CalledProcessError(
+    1,
+    "kubectl",
+    stderr="E1207 12:00:00.000000   4242 memcache.go:265] couldn't get current server API group list: "
+    "the server has asked for the client to provide credentials\n"
+    "error: You must be logged in to the server (the server has asked for the client to provide credentials)",
+)
+_NO_PREVIOUS_CONTAINER = subprocess.CalledProcessError(
+    1,
+    "kubectl",
+    stderr="Warning: example API warning\n"
+    'Error from server (BadRequest): previous terminated container "trainer" in pod "p" not found\n',
+)
+_WAITING = subprocess.CalledProcessError(
+    1,
+    "kubectl",
+    stderr='Error from server (BadRequest): container "trainer" in pod "p" is waiting to start: ContainerCreating',
+)
+_UNREACHABLE = subprocess.CalledProcessError(
+    1,
+    "kubectl",
+    stderr="E1207 12:00:00.000000   4242 memcache.go:265] couldn't get current server API group list: "
+    'Get "https://192.0.2.10:6443/api?timeout=32s": dial tcp 192.0.2.10:6443: i/o timeout\n'
+    "Unable to connect to the server: dial tcp 192.0.2.10:6443: i/o timeout",
+)
+_TIMEOUT = subprocess.TimeoutExpired("kubectl", 5)
+# The built-in exception that each class of a failed read derives from, beside BlueprintComponentError, so that a
+# caller's `except PermissionError` and the like still catch it.
+_BUILT_IN = {
+    KubectlLogsPermissionError: PermissionError,
+    KubectlLogsConnectionError: ConnectionError,
+    KubectlLogsTimeoutError: TimeoutError,
+    KubectlLogsRuntimeError: RuntimeError,
+}
 
 
 def _text(observation: dict) -> str:
@@ -42,10 +100,10 @@ def _ctx(**extra) -> dict:
     return base
 
 
-def _stub_logs(mocker, by_pod: dict[str, str], *, errors: set[str] | None = None):
-    """Make `subprocess.run` return per-pod stdout, or raise for pods in
-    `errors`."""
-    errors = errors or set()
+def _stub_logs(mocker, by_pod: dict[str, str], *, errors: dict[str, Exception] | None = None):
+    """Make `subprocess.run` return per-pod stdout, or raise the pod's
+    exception from `errors`."""
+    errors = errors or {}
 
     def _side_effect(cmd, **_kwargs):
         # `kubectl logs <pod> [flags...]` - first positional after "logs"
@@ -56,7 +114,7 @@ def _stub_logs(mocker, by_pod: dict[str, str], *, errors: set[str] | None = None
         except (ValueError, IndexError):  # pragma: no cover - defensive
             pod = ""
         if pod in errors:
-            raise subprocess.CalledProcessError(returncode=1, cmd=cmd, stderr=f"pod {pod} not found")
+            raise errors[pod]
         return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=by_pod.get(pod, ""), stderr="")
 
     return mocker.patch("subprocess.run", side_effect=_side_effect)
@@ -98,19 +156,300 @@ def test_skips_empty_bodies(mocker):
     assert _text(obs[0]) == "rank=1\n"
 
 
-def test_continues_when_one_pod_errors(mocker):
-    """A `kubectl logs` failure on one pod (e.g. NotFound after gc) must
-    NOT abort the whole collection - the failing pod is warned-and-skipped
-    and the remaining pods still produce Observations."""
-    _stub_logs(
-        mocker,
-        {"train-abc-trainer-0-1": "rank=1 logs survived"},
-        errors={"train-abc-trainer-0-0"},
+@pytest.mark.parametrize(
+    ("error", "kind", "reason"),
+    [
+        pytest.param(
+            _FORBIDDEN,
+            KubectlLogsPermissionError,
+            "kubectl logs: permission denied (Forbidden) for 1 of 1 pods",
+            id="forbidden",
+        ),
+        pytest.param(
+            _NOT_LOGGED_IN,
+            KubectlLogsPermissionError,
+            "kubectl logs: permission denied (Unauthorized) for 1 of 1 pods",
+            id="not-logged-in",
+        ),
+        pytest.param(
+            subprocess.CalledProcessError(
+                1,
+                "kubectl",
+                stderr="example-plugin: no cached token for user@example.com\n"
+                "E1207 12:00:00.000000   4242 memcache.go:265] couldn't get current server API group list: "
+                'Get "https://192.0.2.10:6443/api?timeout=32s": getting credentials: exec: executable example-plugin '
+                "failed with exit code 1\n"
+                "Unable to connect to the server: getting credentials: exec: executable example-plugin failed with "
+                "exit code 1",
+            ),
+            KubectlLogsPermissionError,
+            "kubectl logs: unable to get credentials for 1 of 1 pods",
+            id="credential-plugin-failed",
+        ),
+        pytest.param(
+            subprocess.CalledProcessError(
+                1,
+                "kubectl",
+                stderr="E1207 12:00:00.000000   4242 memcache.go:265] couldn't get current server API group list: "
+                'Get "https://192.0.2.10:6443/api?timeout=32s": dial tcp 192.0.2.10:6443: connect: connection refused\n'
+                "The connection to the server 192.0.2.10:6443 was refused - did you specify the right host or port?",
+            ),
+            KubectlLogsConnectionError,
+            "kubectl logs: connection to the server refused for 1 of 1 pods",
+            id="connection-refused",
+        ),
+        pytest.param(
+            _UNREACHABLE,
+            KubectlLogsConnectionError,
+            "kubectl logs: unable to connect to the server for 1 of 1 pods",
+            id="unable-to-connect",
+        ),
+        pytest.param(
+            subprocess.CalledProcessError(
+                1,
+                "kubectl",
+                stderr="Error from server (ServiceUnavailable): the server is currently unable to handle the request",
+            ),
+            KubectlLogsConnectionError,
+            "kubectl logs: exited 1 (ServiceUnavailable) for 1 of 1 pods",
+            id="service-unavailable",
+        ),
+        pytest.param(
+            subprocess.CalledProcessError(
+                1, "kubectl", stderr="Error from server (TooManyRequests): the server has received too many requests"
+            ),
+            KubectlLogsConnectionError,
+            "kubectl logs: exited 1 (TooManyRequests) for 1 of 1 pods",
+            id="too-many-requests",
+        ),
+        pytest.param(
+            _NOT_FOUND, KubectlLogsRuntimeError, "kubectl logs: exited 1 (NotFound) for 1 of 1 pods", id="deleted-pod"
+        ),
+        pytest.param(
+            _NOT_FOUND_KUBECTL_1_30,
+            KubectlLogsRuntimeError,
+            "kubectl logs: exited 1 (NotFound) for 1 of 1 pods",
+            id="deleted-pod-kubectl-1.30",
+        ),
+        pytest.param(
+            _WAITING,
+            KubectlLogsRuntimeError,
+            "kubectl logs: exited 1 (BadRequest) for 1 of 1 pods",
+            id="container-waiting",
+        ),
+        pytest.param(
+            subprocess.CalledProcessError(1, "kubectl", stderr=f"Error from server ({'A' * 33}): x"),
+            KubectlLogsRuntimeError,
+            "kubectl logs: exited 1 for 1 of 1 pods",
+            id="reason-over-32-letters",
+        ),
+        pytest.param(
+            subprocess.CalledProcessError(1, "kubectl", stderr="Error from server (dial tcp 192.0.2.10:6443): x"),
+            KubectlLogsRuntimeError,
+            "kubectl logs: exited 1 for 1 of 1 pods",
+            id="reason-not-letters",
+        ),
+        pytest.param(
+            subprocess.CalledProcessError(
+                1,
+                "kubectl",
+                stderr="I1207 12:00:00.000000   4242 retry.go:1] last answers: Error from server (Forbidden); "
+                "error: You must be logged in to the server (x); "
+                "Unable to connect to the server: getting credentials: x; "
+                "The connection to the server x was refused; "
+                'Error from server (BadRequest): previous terminated container "c" in pod "p" not found',
+            ),
+            KubectlLogsRuntimeError,
+            "kubectl logs: exited 1 for 1 of 1 pods",
+            id="kubectl-texts-not-at-line-start",
+        ),
+        pytest.param(
+            subprocess.CalledProcessError(2, "kubectl", stderr=""),
+            KubectlLogsRuntimeError,
+            "kubectl logs: exited 2 for 1 of 1 pods",
+            id="exit-code-not-1",
+        ),
+        pytest.param(
+            _TIMEOUT, KubectlLogsTimeoutError, "kubectl logs: timed out after 5s for 1 of 1 pods", id="timeout"
+        ),
+    ],
+)
+def test_a_failed_read_of_the_only_pod_raises_the_error_type_of_its_cause(mocker, error, kind, reason):
+    """The reason names the cause without kubectl's error text."""
+    _stub_logs(mocker, {}, errors={_POD_0: error})
+
+    with pytest.raises(_BUILT_IN[kind]) as excinfo:
+        KubectlLogsConnector(timeout_seconds=5).collect(_ctx(pod_names=[_POD_0]))
+
+    assert type(excinfo.value) is kind
+    assert isinstance(excinfo.value, BlueprintComponentError)
+    assert str(excinfo.value) == reason
+
+
+@pytest.mark.parametrize(
+    ("error", "warning"),
+    [
+        pytest.param(
+            _FORBIDDEN,
+            "kubectl_logs: `kubectl logs train-abc-trainer-0-0 -n kueue-demo` permission denied (Forbidden)",
+            id="forbidden-names-the-user",
+        ),
+        pytest.param(
+            _UNREACHABLE,
+            "kubectl_logs: `kubectl logs train-abc-trainer-0-0 -n kueue-demo` unable to connect to the server",
+            id="unreachable-names-the-server",
+        ),
+    ],
+)
+def test_a_failed_pod_read_warns_with_its_cause_only(mocker, error, warning):
+    """kubectl's error text can name the user or the server, so the warning keeps only the cause."""
+    _stub_logs(mocker, {_POD_1: "rank=1\n"}, errors={_POD_0: error})
+    logged: list[str] = []
+    sink = logger.add(
+        lambda message: logged.append(message.record["message"]), level="WARNING", filter=None, enqueue=False
     )
-    conn = KubectlLogsConnector()
-    obs = conn.collect(_ctx())
-    assert len(obs) == 1
-    assert _text(obs[0]) == "rank=1 logs survived"
+    try:
+        with pytest.raises(PartialCollectionError):
+            KubectlLogsConnector().collect(_ctx())
+    finally:
+        logger.remove(sink)
+
+    assert logged == [warning]
+
+
+def test_a_pod_with_no_previous_container_is_read_with_no_logs(mocker):
+    """With `previous`, kubectl fails for a container that never restarted; that pod is no evidence, not a failure."""
+    _stub_logs(mocker, {_POD_1: "rank=1\n"}, errors={_POD_0: _NO_PREVIOUS_CONTAINER})
+
+    obs = KubectlLogsConnector(previous=True).collect(_ctx())
+
+    assert [_text(o) for o in obs] == ["rank=1\n"]
+
+
+def test_a_pod_with_no_previous_container_logs_info_not_a_warning(mocker):
+    """With `previous`, a container that never restarted is expected, so it is logged at info level, not warned."""
+    _stub_logs(mocker, {_POD_1: "rank=1\n"}, errors={_POD_0: _NO_PREVIOUS_CONTAINER})
+    logged: list[tuple[str, str]] = []
+    sink = logger.add(
+        lambda message: logged.append((message.record["level"].name, message.record["message"])),
+        level="INFO",
+        filter=None,
+        enqueue=False,
+    )
+    try:
+        KubectlLogsConnector(previous=True).collect(_ctx())
+    finally:
+        logger.remove(sink)
+
+    assert logged == [
+        ("INFO", "kubectl_logs: `kubectl logs train-abc-trainer-0-0 -n kueue-demo` found no previous container")
+    ]
+
+
+def test_an_empty_read_beside_a_failed_one_reports_partial_without_observations(mocker):
+    """An empty log is a successful read, so one failed pod makes the collection partial, not failed."""
+    _stub_logs(mocker, {_POD_1: ""}, errors={_POD_0: _NOT_FOUND})
+
+    with pytest.raises(PartialCollectionError) as excinfo:
+        KubectlLogsConnector().collect(_ctx())
+
+    assert excinfo.value.observations == []
+
+
+@pytest.mark.parametrize(
+    ("errors", "kind", "reason"),
+    [
+        pytest.param(
+            {_POD_0: _FORBIDDEN, _POD_1: _NOT_LOGGED_IN},
+            KubectlLogsPermissionError,
+            "kubectl logs: permission denied (Forbidden) for 1 of 2 pods; permission denied (Unauthorized) for 1 of 2 "
+            "pods",
+            id="causes-of-one-type",
+        ),
+        pytest.param(
+            {_POD_0: _FORBIDDEN, _POD_1: _TIMEOUT},
+            KubectlLogsRuntimeError,
+            "kubectl logs: permission denied (Forbidden) for 1 of 2 pods; timed out after 5s for 1 of 2 pods",
+            id="causes-of-different-types",
+        ),
+    ],
+)
+def test_every_pod_read_failing_raises_the_type_the_pods_share_else_runtime_error(mocker, errors, kind, reason):
+    """The error counts each cause and is not chained to one pod's error."""
+    _stub_logs(mocker, {}, errors=errors)
+
+    with pytest.raises(_BUILT_IN[kind]) as excinfo:
+        KubectlLogsConnector(timeout_seconds=5).collect(_ctx())
+
+    assert type(excinfo.value) is kind
+    assert isinstance(excinfo.value, BlueprintComponentError)
+    assert (str(excinfo.value), excinfo.value.__cause__) == (reason, None)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(FileNotFoundError(2, "No such file or directory", "kubectl"), id="missing"),
+        pytest.param(PermissionError(13, "Permission denied", "kubectl"), id="not-executable"),
+    ],
+)
+def test_a_kubectl_program_that_cannot_start_raises_its_error_at_the_first_pod(mocker, error):
+    """Starting kubectl is not a pod read, so its error ends the collection at the first pod."""
+    run = _stub_logs(mocker, {}, errors={_POD_0: error, _POD_1: error})
+
+    with pytest.raises(type(error)) as excinfo:
+        KubectlLogsConnector().collect(_ctx())
+
+    assert (excinfo.value, run.call_count) == (error, 1)
+
+
+@pytest.mark.parametrize(
+    ("errors", "report"),
+    [
+        pytest.param(
+            {_POD_0: _FORBIDDEN},
+            ("partial", "kubectl logs: permission denied (Forbidden) for 1 of 2 pods", 1, "partial"),
+            id="one-pod-forbidden",
+        ),
+        pytest.param(
+            {_POD_0: _FORBIDDEN, _POD_1: _FORBIDDEN},
+            ("error", "kubectl logs: permission denied (Forbidden) for 2 of 2 pods", 0, "none"),
+            id="every-pod-forbidden",
+        ),
+        pytest.param(
+            {_POD_0: _NO_PREVIOUS_CONTAINER, _POD_1: _NO_PREVIOUS_CONTAINER},
+            ("ok", "", 0, "none"),
+            id="every-pod-without-previous-container",
+        ),
+    ],
+)
+def test_pod_read_outcomes_reach_the_connector_report_and_evidence_status(mocker, errors, report):
+    _stub_logs(mocker, {_POD_1: "rank=1\n"}, errors=errors)
+    attribution = MagicMock()
+    attribution.create_attributor.return_value = "attributor-1"
+    attribution.ingest_observation.return_value = ObservationResponseV2(
+        observation_id=1, ingest=IngestSummaryV2(accepted=1, dropped={}), model_type="ObservationResponseV2"
+    )
+    attribution.get_attribution.return_value = {"verdict": {}}
+    eca = MagicMock()
+    eca.discover_by_ids.return_value = [_ctx()]
+    orchestrator = AttributionOrchestrator(
+        execution_context_adapters=[eca],
+        log_connectors=[KubectlLogsConnector(previous=True)],
+        metrics_connectors=[],
+        attribution=attribution,
+        outputs=[],
+    )
+
+    [result] = orchestrator.analyze(ids=["uid-1"])
+
+    [connector_report] = result["connector_reports"]
+    assert (
+        connector_report["status"],
+        connector_report["reason"],
+        connector_report["observation_count"],
+        result["evidence_status"],
+    ) == report
 
 
 def test_returns_empty_when_pod_names_absent(mocker):
@@ -174,15 +513,19 @@ def test_argv_passes_kubeconfig_and_context(mocker):
     assert "--context" in argv and "kind-kueue-demo" in argv
 
 
-def test_truncates_large_bodies_to_last_n_bytes(mocker):
+def test_truncates_large_bodies_to_last_n_bytes_and_reports_partial(mocker):
     """Multi-GB training logs would OOM the blueprint and dwarf any
     actually-useful symptom signal in the upload to the attribution
     service. Cap the per-pod body length, keeping the TAIL (where crash
-    symptoms typically land) - matches `local_file`'s discipline."""
+    symptoms typically land) - matches `local_file`'s discipline. The
+    dropped head makes the collection partial."""
     big = "noise\n" * 10000 + "CUDA error: device-side assert\nexit 42\n"
     _stub_logs(mocker, {"train-abc-trainer-0-0": big})
     conn = KubectlLogsConnector(max_bytes_per_pod=64)
-    obs = conn.collect(_ctx(pod_names=["train-abc-trainer-0-0"]))
+    with pytest.raises(PartialCollectionError) as excinfo:
+        conn.collect(_ctx(pod_names=["train-abc-trainer-0-0"]))
+    assert str(excinfo.value) == "kubectl logs: kept the last 64 bytes (max_bytes_per_pod) for 1 of 1 pods"
+    obs = excinfo.value.observations
     assert len(obs) == 1
     body = _text(obs[0])
     assert len(body.encode("utf-8")) <= 64
@@ -199,8 +542,9 @@ def test_a_configured_cap_of_one_byte_keeps_the_last_byte(mocker):
     conn = mca_registry.get_component("log", "kubectl_logs").build(
         {"max_bytes_per_pod": 1}, ctx={"framework": "log", "source": Source.APPLOG}
     )
-    obs = conn.collect(_ctx(pod_names=["train-abc-trainer-0-0"]))
-    assert _text(obs[0]) == "1"
+    with pytest.raises(PartialCollectionError) as excinfo:
+        conn.collect(_ctx(pod_names=["train-abc-trainer-0-0"]))
+    assert [_text(o) for o in excinfo.value.observations] == ["1"]
 
 
 @pytest.mark.parametrize(
@@ -224,6 +568,26 @@ def test_an_explicit_none_cap_in_python_settings_is_a_configuration_error():
     assert str(exc.value) == (
         "log.applog.kubectl_logs.max_bytes_per_pod must be a positive byte count or size string such as 16MB, got None"
     )
+
+
+@pytest.mark.parametrize("cap", [pytest.param(64, id="at-the-cap"), pytest.param(None, id="cap-disabled")])
+def test_output_not_over_the_cap_does_not_report_partial(mocker, cap):
+    _stub_logs(mocker, {"train-abc-trainer-0-0": "x" * 64})
+
+    obs = KubectlLogsConnector(max_bytes_per_pod=cap).collect(_ctx(pod_names=["train-abc-trainer-0-0"]))
+
+    assert len(obs) == 1
+
+
+def test_multi_byte_output_over_the_cap_in_bytes_reports_partial(mocker):
+    """The cap counts UTF-8 bytes: "█" is 3 bytes, so 23 characters are 67 bytes."""
+    _stub_logs(mocker, {"train-abc-trainer-0-0": "█" * 22 + "\n"})
+
+    with pytest.raises(PartialCollectionError) as excinfo:
+        KubectlLogsConnector(max_bytes_per_pod=64).collect(_ctx(pod_names=["train-abc-trainer-0-0"]))
+
+    assert str(excinfo.value) == "kubectl logs: kept the last 64 bytes (max_bytes_per_pod) for 1 of 1 pods"
+    assert [_text(o) for o in excinfo.value.observations] == ["█" * 21 + "\n"]
 
 
 def test_since_time_bounds_to_context_start(mocker):
@@ -263,20 +627,6 @@ def test_pod_nodes_stamps_node_only_on_mapped_pods(mocker, source):
     mapped, unmapped = (json.loads(o["body"]) for o in obs)
     assert mapped and all(e["resources"] == [{"kind": "node", "hostname": "node005"}] for e in mapped)
     assert unmapped and all("resources" not in e for e in unmapped)
-
-
-def test_kubectl_timeout_returns_empty_for_that_pod(mocker):
-    """If kubectl hangs and is killed by `subprocess.run(..., timeout=N)`,
-    the TimeoutExpired must surface as a per-pod warn-and-skip - not as a
-    crash that aborts the whole collection."""
-
-    def _side_effect(cmd, **kwargs):
-        raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 0))
-
-    mocker.patch("subprocess.run", side_effect=_side_effect)
-    conn = KubectlLogsConnector(timeout_seconds=5)
-    obs = conn.collect(_ctx(pod_names=["p1", "p2"]))
-    assert obs == []
 
 
 def test_rejects_naive_datetimes():
