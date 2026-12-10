@@ -6,14 +6,34 @@
 The orchestrator defines this interface; reporting implements it.
 """
 
+from collections.abc import Mapping
 from typing import Protocol
+
+from attribution_blueprint.operations import Stage
+from attribution_blueprint.types import ExecutionContext
 
 
 class PassObserver(Protocol):
-    """Told about a pass while the orchestrator runs it. It must not change the pass, or raise."""
+    """Told about a pass while the orchestrator runs it, and how it ends. It must not change the pass, or raise."""
 
     def pass_started(self) -> None:
         """The pass started; it discovers its work next."""
+        ...
+
+    def discovered(self, stats: Mapping[str, int]) -> None:
+        """Discovery returned ``stats["attempted"]`` contexts; ``stats`` is the orchestrator's ``last_run_stats``."""
+        ...
+
+    def context_started(self, ctx: ExecutionContext) -> None:
+        """Processing of ``ctx`` began; it begins by collecting evidence."""
+        ...
+
+    def entered(self, stage: Stage) -> None:
+        """The execution context being processed entered ``stage``."""
+        ...
+
+    def pass_finished(self, stats: Mapping[str, int], *, error: BaseException | None = None) -> None:
+        """The pass ended, stopped by ``error`` when one is given; ``stats`` is the orchestrator's ``last_run_stats``."""
         ...
 
 
@@ -21,6 +41,18 @@ class _NoReporting:
     """The observer of a pass when reporting is off."""
 
     def pass_started(self) -> None:
+        """Do nothing."""
+
+    def discovered(self, stats: Mapping[str, int]) -> None:
+        """Do nothing."""
+
+    def context_started(self, ctx: ExecutionContext) -> None:
+        """Do nothing."""
+
+    def entered(self, stage: Stage) -> None:
+        """Do nothing."""
+
+    def pass_finished(self, stats: Mapping[str, int], *, error: BaseException | None = None) -> None:
         """Do nothing."""
 
 
