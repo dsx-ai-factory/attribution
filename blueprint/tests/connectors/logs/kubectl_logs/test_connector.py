@@ -11,7 +11,9 @@ the resulting argv plus the emitted Observations.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
@@ -118,6 +120,15 @@ def _stub_logs(mocker, by_pod: dict[str, str], *, errors: dict[str, Exception] |
         return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=by_pod.get(pod, ""), stderr="")
 
     return mocker.patch("subprocess.run", side_effect=_side_effect)
+
+
+def _stand_in_kubectl(tmp_path, commands: dict[str, str]) -> str:
+    """Write a kubectl that runs, for each pod in `commands`, its shell command."""
+    arms = "".join(f"{pod}) {command} ;;\n" for pod, command in commands.items())
+    kubectl = tmp_path / "kubectl"
+    kubectl.write_text(f"#!/bin/sh\ncase $2 in\n{arms}esac\n")
+    kubectl.chmod(0o755)
+    return str(kubectl)
 
 
 def test_emits_one_observation_per_pod(mocker):
@@ -450,6 +461,53 @@ def test_pod_read_outcomes_reach_the_connector_report_and_evidence_status(mocker
         connector_report["observation_count"],
         result["evidence_status"],
     ) == report
+
+
+def test_bytes_that_are_not_valid_utf8_become_replacement_characters(tmp_path):
+    """Output with them counts as read, and a failed command whose error text has them counts with its cause."""
+    kubectl = _stand_in_kubectl(
+        tmp_path,
+        {
+            _POD_0: r"printf 'rank=0 \377 loss=nan\n'",
+            _POD_1: r"""printf 'Error from server (NotFound): pods "\377" not found\n' >&2; exit 1""",
+        },
+    )
+
+    with pytest.raises(PartialCollectionError) as excinfo:
+        KubectlLogsConnector(kubectl_path=kubectl).collect(_ctx())
+
+    assert str(excinfo.value) == "kubectl logs: exited 1 (NotFound) for 1 of 2 pods"
+    assert [_text(o) for o in excinfo.value.observations] == ["rank=0 \ufffd loss=nan\n"]
+
+
+def test_the_cap_counts_each_replacement_character_as_three_bytes_and_leaves_out_one_it_cuts(tmp_path):
+    """kubectl writes 4 bytes that decode to three U+FFFD and a newline, 10 bytes in UTF-8, over a 9-byte cap."""
+    kubectl = _stand_in_kubectl(tmp_path, {_POD_0: r"printf '\377\377\377\n'"})
+
+    with pytest.raises(PartialCollectionError) as excinfo:
+        KubectlLogsConnector(kubectl_path=kubectl, max_bytes_per_pod=9).collect(_ctx(pod_names=[_POD_0]))
+
+    assert [_text(o) for o in excinfo.value.observations] == ["\ufffd\ufffd\n"]
+
+
+def test_output_is_decoded_as_utf8_where_the_default_text_encoding_is_ascii(tmp_path):
+    """A new process under the C locale with UTF-8 mode off, where Python's default text encoding is ASCII."""
+    kubectl = _stand_in_kubectl(tmp_path, {_POD_0: r"printf '\342\226\210\n'"})
+    script = (
+        "import codecs, locale, sys\nfrom datetime import datetime, timezone\n"
+        "from attribution_blueprint.connectors.logs.kubectl_logs import KubectlLogsConnector\n"
+        "now = datetime.now(timezone.utc)\n"
+        f"context = {{'namespace': 'ns', 'pod_names': [{_POD_0!r}], 'start_time': now, 'end_time': now}}\n"
+        "[observation] = KubectlLogsConnector(kubectl_path=sys.argv[1]).collect(context)\n"
+        "print(codecs.lookup(locale.getpreferredencoding(False)).name)\nprint(observation['body'])\n"
+    )
+    env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+
+    result = subprocess.run(
+        [sys.executable, "-c", script, kubectl], env=env, capture_output=True, text=True, timeout=60
+    )
+
+    assert result.stdout == 'ascii\n[{"body": "\\u2588"}, {"body": ""}]\n', result.stderr
 
 
 def test_returns_empty_when_pod_names_absent(mocker):

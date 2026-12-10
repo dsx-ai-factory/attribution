@@ -156,12 +156,15 @@ def _exit_error(
 def _tail_bytes(body: str, cap: int) -> str:
     """Keep only the trailing `cap` bytes of `body`. Crash symptoms
     (CUDA errors, NCCL aborts, OOM kills) typically land near the end of
-    a training log, so tailing is the right truncation direction.
+    a training log, so tailing is the right truncation direction. A
+    character that the cut splits is left out, so the result is at most
+    `cap` bytes.
     """
     raw = body.encode("utf-8")
     if len(raw) <= cap:
         return body
-    return raw[-cap:].decode("utf-8", errors="replace")
+    # `raw` encodes a str, so only the split character's bytes at the start of the cut are not valid UTF-8.
+    return raw[-cap:].decode("utf-8", errors="ignore")
 
 
 class KubectlLogsConnector:
@@ -299,8 +302,10 @@ class KubectlLogsConnector:
     def _read_pod_logs(self, pod: str, namespace: str, context: ExecutionContext) -> str:
         """Return the pod's `kubectl logs` stdout, or an empty string when it has no previous container.
 
-        The message of an error raised here, which the warning repeats, keeps at most the
-        Kubernetes reason from kubectl's error text.
+        kubectl's stdout and stderr are decoded as UTF-8, with U+FFFD in place of bytes that are not valid
+        UTF-8, since a container's log or a credential plugin's error text can hold any bytes. The message
+        of an error raised here, which the warning repeats, keeps at most the Kubernetes reason from
+        kubectl's error text.
 
         Raises:
             KubectlLogsPermissionError: When the API server forbids the read, kubectl is not logged in
@@ -317,6 +322,8 @@ class KubectlLogsConnector:
                     argv,
                     check=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     capture_output=True,
                     timeout=self._timeout_seconds,
                 )
