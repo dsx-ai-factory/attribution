@@ -613,13 +613,17 @@ def test_truncates_large_bodies_to_last_n_bytes_and_reports_partial(mocker):
 
 
 @pytest.mark.parametrize(
-    ("log", "kept"),
-    [pytest.param("rank=1", ["1"], id="last-byte"), pytest.param("rank=█", [], id="cut-character-adds-no-observation")],
+    ("cap", "log", "kept"),
+    [
+        pytest.param(1, "rank=1", ["1"], id="last-byte"),
+        # The 3-byte cap cuts the 4-byte character after its first byte.
+        pytest.param(3, "rank=\U0001f600", [], id="cut-character-adds-no-observation"),
+    ],
 )
-def test_a_configured_cap_of_one_byte_keeps_the_last_byte_unless_it_cuts_a_character(mocker, log, kept):
+def test_a_configured_cap_keeps_the_last_bytes_without_the_rest_of_a_cut_character(mocker, cap, log, kept):
     _stub_logs(mocker, {"train-abc-trainer-0-0": log})
     conn = mca_registry.get_component("log", "kubectl_logs").build(
-        {"max_bytes_per_pod": 1}, ctx={"framework": "log", "source": Source.APPLOG}
+        {"max_bytes_per_pod": cap}, ctx={"framework": "log", "source": Source.APPLOG}
     )
     with pytest.raises(PartialCollectionError) as excinfo:
         conn.collect(_ctx(pod_names=["train-abc-trainer-0-0"]))
