@@ -986,14 +986,7 @@ On the built-in scrape endpoint they are `attribution_pass_running` and
 `attribution_stage_duration_seconds_count`.
 `installation` and `config` are as for the [pass metrics](#pass-metrics).
 Each configuration has 4 `running` series. The duration bucket bounds are
-0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800 and 3600 seconds, so on
-the built-in scrape endpoint each configuration has up to 16 `duration` series
-for each stage: 14 buckets, the sum and the count. A push with
-`OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=base2_exponential_bucket_histogram`
-sends exponential buckets instead of these bounds.
-Without that setting, a push sends these bounds from OpenTelemetry SDK 1.32 on.
-With SDK 1.30, it sends the SDK's default bounds, 0 to 10000 seconds, and with
-SDK 1.31, the bounds of the Blueprint histogram that first records a value.
+0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800 and 3600 seconds.
 
 `attribution.pass.running` shows the stage of the pass from right after its
 `pass_started` record: `discover` until its first execution starts, then the
@@ -1847,6 +1840,13 @@ Prometheus must convert deltas to cumulative values, for example with the
 values, set `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative`; each
 run's counters then start at zero, so the results are right only when runs with
 the same attributes that push to the same receiver do not overlap.
+
+From OpenTelemetry SDK 1.32 on, a push sends the bucket bounds that Blueprint
+sets for each histogram. With SDK 1.30, it sends the SDK default bounds, 0 to
+10000, and with SDK 1.31, the bounds of the Blueprint histogram that first
+records a value, for every histogram. With
+`OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=base2_exponential_bucket_histogram`,
+it sends exponential buckets instead.
 
 The push can run beside the scrape endpoint. Use either this push or the
 `opentelemetry-instrument` setup below, not both: only the first meter provider
