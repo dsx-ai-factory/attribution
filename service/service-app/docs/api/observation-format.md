@@ -65,7 +65,9 @@ Omitted or null means no resources are declared. Otherwise either the exact stri
   * Replicas are recorded alongside it but are not attributed on
   * An array with replicas and no node counts as declaring no node
 * The hostname is compared in lowercase against the workload's node list, and a
-  fully qualified name matches its short form. **IP addresses are not resolved.**
+  fully qualified name matches its short form. **A declared hostname in IP form is
+  not resolved**, not even through the workload's `address_nodes`, which applies only
+  to addresses that rules find in an entry's `body` ([V2 API](v2.md#workload-optional-address-to-node-map)).
 * `"AllJobResources"` counts the entry against every node of the workload and
   skips node parsing only; a missing `ts` is still read from the body as the
   Timestamp table says. Only `applog` keeps such an entry; every other source
