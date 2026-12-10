@@ -133,23 +133,26 @@ complete cleanly and exits with code 1. Retained history can miss workloads
 that were never recorded, so such a pass is not complete. A later pass without such a failure clears the flag. A
 lookup by ID that the API answers with its NotFound status for the deleted
 Workload or PodGroup is not a failure: when retained history has that
-object, the pass uses it and stays complete. A 404 that does not name the
-object, such as for an API removed after discovery, still marks discovery
-incomplete.
+object, the pass uses it and stays complete.
 
-A 404 that does not name the object now also marks discovery incomplete for a
-Workload or PodGroup looked up by ID without retained history, and for a KAI
-owner lookup with or without retained history. As before, that Workload or
-PodGroup is skipped, or taken only from retained history; the adapter now logs
-a warning that names the lookup, and the command exits with code 1. When the
-command runs more than one configuration, the configurations after the one
-that hit such a 404 do not run, as after any configuration that exits 1. Such
-a 404 can come from an API version that the server no longer serves while the
-Kubernetes client's cached API discovery still lists it. The client keeps that
-cache in a file named `osrcp-<hash>.json` in the temporary directory of the
-process (usually `$TMPDIR` or `/tmp`) and reuses it in later runs. For Kueue,
-set `eca.kueue.workload_api_version` to a version the server serves; for KAI,
-remove the cache file, so the next run reads the API discovery again.
+A 404 that does not name the object, or a KAI PodGroup or owner kind matched
+at more than one cached version, can come from Kubernetes API discovery that
+the Blueprint cached before a CRD upgrade removed an API version. The Blueprint
+now refreshes that discovery from the server and, if that succeeds, retries the
+read once; a successful refresh happens at most once per configuration. KAI
+PodGroups, and KAI owners whose `apiVersion` is no longer served, are then read
+at a version that their API group serves. When a lookup by ID of a Workload or
+PodGroup, or a KAI owner lookup, still gets such a 404, that Workload or
+PodGroup is skipped or taken only from retained history, as before; the adapter
+logs a warning that names the lookup and now marks discovery incomplete. If
+discovery, even after a refresh, lists the kind at no version or at several, or
+does not list `eca.kueue.workload_api_version`, the read fails with
+`Kubernetes resource discovery failed for '<Kind>'`. Retained history is then
+used where it exists and discovery is marked incomplete; the run fails when the
+read has no retained history to fall back on, and for a KAI owner lookup. In
+each of these cases, the command exits with code 1, and later configurations do
+not run. For Kueue, set `eca.kueue.workload_api_version` to a version the
+server serves.
 
 When `sacct` exits with a non-zero code, the Slurm adapter now sets
 `discovery_incomplete` too. It still logs a warning with the exit code and the
@@ -376,3 +379,63 @@ gets no delivery report or a `_MSG_TIMED_OUT` report. Update queries and
 alerts that match `KafkaOutputError` to include the new value. For details,
 refer to
 [Kafka delivery behavior](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/output_schema.md#delivery-behavior).
+
+## kubectl pod log read failures and capped output
+
+This change affects callers upgrading from versions where
+`KubectlLogsConnector.collect()` skipped a pod whose `kubectl logs` command
+failed or timed out, including a pod already deleted, kept only the tail of a
+pod's output over `max_bytes_per_pod`, and returned the logs it read as a
+complete collection, or an empty list when no pod could be read.
+
+### Direct connector callers
+
+`KubectlLogsConnector.collect()` now raises `PartialCollectionError` when a
+pod's output exceeds `max_bytes_per_pod`, or when a pod's command fails or
+times out and another pod is read. The exception carries the observations of
+the pods read; handle it as the VictoriaLogs section above shows. Import it
+from `attribution_blueprint.exceptions`.
+
+When every pod's command fails or times out, `collect()` raises one of the
+exceptions below: the one that matches the cause of every pod, or
+`KubectlLogsRuntimeError` when the pods' causes match different ones.
+
+- `KubectlLogsPermissionError`: the Kubernetes API forbids the read, kubectl is
+  not logged in to the server, or kubectl's credential plugin fails;
+- `KubectlLogsConnectionError`: kubectl reports that it cannot connect to the
+  API server, or the server answers `ServiceUnavailable` or `TooManyRequests`;
+- `KubectlLogsTimeoutError`: the command times out;
+- `KubectlLogsRuntimeError`: any other failure, such as `NotFound` for a
+  deleted pod.
+
+Each derives from `BlueprintComponentError` and from the Python built-in
+exception at the end of its name, so `except BlueprintComponentError` catches
+all four, and `except PermissionError`, for example, catches
+`KubectlLogsPermissionError`. Import them from
+`attribution_blueprint.connectors.logs.kubectl_logs`.
+
+`PartialCollectionError` derives from `RuntimeError`, not from
+`BlueprintComponentError`, so `except BlueprintComponentError` does not catch
+it, and `except RuntimeError` does; catch it first. A `kubectl` program that is
+missing or cannot be run still raises its `FileNotFoundError` or
+`PermissionError` at the first pod, as before; neither is a
+`BlueprintComponentError`. The messages count the pods for each cause and keep
+at most the Kubernetes reason from kubectl's error text.
+
+Every non-zero exit counts as a failed command, including `NotFound` for a
+deleted pod, with one exception. With `previous = true`, a pod with a container
+that has no previous terminated instance (without `container`, any of its
+containers, including init and sidecar containers) counts as read with no logs,
+so it adds no observation and no failure. It now logs an info line instead of a
+warning. A context with no `pod_names` or no `namespace` still returns an empty
+list without running a command. The warning that each failed command logs names
+the pod and its cause, without the rest of kubectl's error text.
+
+### Report consumers
+
+The Blueprint orchestrator records these collections as `partial` or `error` in
+`connector_reports`, with the message as `reason`. When the collection is
+`partial`, a verdict whose `evidence_status` was `complete` before is now
+`partial`. When it is `error`, `evidence_status` is the same as before. For the
+causes the reason names, refer to
+[Kubectl Pod Logs](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/CONFIGURATION.md#kubectl-pod-logs).

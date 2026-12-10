@@ -330,11 +330,18 @@ Missing Workload names are skipped unless `kubernetes-daemon` retained their
 history. If no supplied names resolve, the CLI
 reports `0 execution contexts discovered`.
 
-When the server answers a lookup with a 404 that does not name the Workload,
-such as for a Workload API version removed while the Kubernetes client's cached
-API discovery still lists it, that name is skipped in the same way, but
-discovery is marked incomplete, and the command exits with code 1. Confirm the
-served version as in [Prerequisites](#prerequisites), then set
+A 404 that does not name the Workload can come from API discovery that the
+Blueprint cached before a Kueue upgrade removed the Workload API version. On
+the first such 404 in a configuration, the Blueprint refreshes that discovery
+from the server and, if that succeeds, retries the read once. A Workload lookup
+that still gets such a 404 is skipped or taken from retained history as above,
+but the adapter logs a warning and marks discovery incomplete. If discovery
+does not list `eca.kueue.workload_api_version`, even after a refresh, the read
+fails with `Kubernetes resource discovery failed for 'Workload'`. History that
+`kubernetes-daemon` retained is then used where it exists and discovery is
+marked incomplete; the run fails when the read has no retained history to fall
+back on. In each of these cases, the command exits with code 1.
+Confirm the served version as in [Prerequisites](#prerequisites), then set
 `eca.kueue.workload_api_version` to it.
 
 For time-range discovery with optional node filtering, see
@@ -404,7 +411,10 @@ adapter supports standard Job and JobSet ownership. Pod garbage collection or
 an unsupported owner can leave no pod names for the log connector. The adapter
 can recover Pod names from `kubernetes-daemon` records, retained Prometheus metrics, or
 Kubernetes Events, but `kubectl logs` still returns `NotFound` after the Pod
-object is deleted.
+object is deleted. When `kubectl logs` returns `NotFound` or is denied for
+every pod, the `KubectlLogsConnector` report has `status="error"`, and its
+`reason` counts the pods for each cause, such as `exited 1 (NotFound)` or
+`permission denied (Forbidden)`.
 
 ### Loki returns no syslog observations
 
@@ -415,7 +425,8 @@ Kubernetes node names discovered from pods. A connector report with `status="ok"
 
 ### Only the end of a pod log is present
 
-The pod output exceeded the default 16 MiB per-pod limit. The connector retains
+The pod output exceeded the default 16 MiB per-pod limit, and the
+`KubectlLogsConnector` report has `status="partial"`. The connector retains
 the trailing bytes because crash symptoms commonly appear near the end. Add the
 optional `max_bytes_per_pod` setting when a different limit is required.
 Removing the setting keeps the 16 MiB default and does not disable the cap.
