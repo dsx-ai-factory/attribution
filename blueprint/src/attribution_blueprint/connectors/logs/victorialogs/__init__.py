@@ -42,6 +42,7 @@ def _build(spec: dict, ctx: dict) -> VictoriaLogsConnector:
     node_field = spec.get("node_field", DEFAULT_NODE_FIELD)
     if node_field == "":
         node_field = None
+    ip_field = spec.get("ip_field") or None
     cluster_from_context = _coerce_bool(
         spec.get("cluster_from_context", False),
         f"log.{source.name.lower()}.victorialogs.cluster_from_context",
@@ -55,6 +56,7 @@ def _build(spec: dict, ctx: dict) -> VictoriaLogsConnector:
         limit=limit,
         max_pages=max_pages,
         node_field=node_field,
+        ip_field=ip_field,
         cluster_from_context=cluster_from_context,
     )
     if queries is not None:
@@ -73,6 +75,7 @@ _registry.register_component(
         "query": _PARAM,
         "queries": _PARAM,
         "node_field": _PARAM,
+        "ip_field": _PARAM,
         "cluster_from_context": _PARAM,
         "auth": {
             "type": _PARAM,
