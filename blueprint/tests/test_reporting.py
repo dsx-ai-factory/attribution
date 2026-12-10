@@ -35,8 +35,9 @@ from attribution_blueprint.connectors.logs.kubectl_logs import KubectlLogsConnec
 from attribution_blueprint.exceptions import MCAError, PartialCollectionError
 from attribution_blueprint.mca import build_config
 from attribution_blueprint.operations import EvidenceCount, OperationalRecord, Stage
-from attribution_blueprint.orchestrator import AttributionOrchestrator
+from attribution_blueprint.orchestrator import AttributionOrchestrator, _ingestion_report
 from attribution_blueprint.reporting import PassReporter, RecordLog, RecordLogs, ReportingSettings
+from attribution_blueprint.result import IngestionReport
 from attribution_blueprint.types import Source
 
 from .connectors.execution_contexts.kafka.test_connector import (
@@ -2055,35 +2056,36 @@ def _ingestion_counts(collected: int, **given: int | None) -> dict[str, int | No
     return dict.fromkeys(EvidenceCount, 0) | {"observations_collected": collected} | given
 
 
-def _ingestion_report(status: str, **given: object) -> dict[str, object]:
-    """Return applog's ingestion report with ``status`` and ``given``, and 0 for each other count, with no drop."""
+def _applog_ingestion_report(**given: int | dict[str, int]) -> IngestionReport:
+    """Return the orchestrator's ingestion report of applog for ``given``, and 0 for each other count, with no drop."""
     counts = dict.fromkeys(("attempted", "failed", "rejected", "duplicates", "invalid", "empty", "accepted"), 0)
-    report = {"connector": "LokiConnector", "source": "applog", "status": status, "dropped": {}, "reason": ""}
-    return report | counts | given
+    return _ingestion_report(
+        {"connector": "LokiConnector", "source": "applog"}, **(counts | {"dropped": {}, "reason": ""} | given)
+    )
 
 
 @pytest.mark.parametrize(
     ("report", "outcome"),
     [
         pytest.param(
-            _ingestion_report("empty", attempted=2, duplicates=2),
+            _applog_ingestion_report(attempted=2, duplicates=2),
             ("none_accepted", _ingestion_counts(2, observations_duplicate=2)),
             id="all-duplicates",
         ),
         pytest.param(
-            _ingestion_report("empty", attempted=1, empty=1, dropped={"pre_filtered": 7}),
+            _applog_ingestion_report(attempted=1, empty=1, dropped={"pre_filtered": 7}),
             ("none_accepted", _ingestion_counts(1, entries_filtered=7)),
             id="all-pre-filtered",
         ),
         pytest.param(
-            _ingestion_report(
-                "ok", attempted=1, accepted=4, dropped={"outside_window": 1, "a_new_reason": 2, "pre_filtered": 3}
+            _applog_ingestion_report(
+                attempted=1, accepted=4, dropped={"outside_window": 1, "a_new_reason": 2, "pre_filtered": 3}
             ),
             ("accepted", _ingestion_counts(1, entries_accepted=4, entries_filtered=3, entries_dropped=3)),
             id="unknown-drop-reason-is-dropped-not-filtered",
         ),
         pytest.param(
-            _ingestion_report("partial", attempted=2, failed=1, accepted=5, dropped={"pre_filtered": 1}),
+            _applog_ingestion_report(attempted=2, failed=1, accepted=5, dropped={"pre_filtered": 1}),
             (
                 "partial",
                 _ingestion_counts(
@@ -2093,7 +2095,7 @@ def _ingestion_report(status: str, **given: object) -> dict[str, object]:
             id="uncertain-observation-gives-null-entry-counts",
         ),
         pytest.param(
-            _ingestion_report("error", attempted=1, failed=1, invalid=1),
+            _applog_ingestion_report(attempted=1, failed=1, invalid=1),
             ("failed", _ingestion_counts(1, observations_invalid=1)),
             id="invalid-observation-is-not-uncertain",
         ),
