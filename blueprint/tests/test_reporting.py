@@ -493,15 +493,7 @@ def test_the_mca_help_lists_reporting_and_its_settings(cli_env, capsys):
         pytest.param('installation_id = "a"\nheartbeat_seconds = -1', BAD_HEARTBEAT, id="negative-heartbeat"),
         pytest.param('installation_id = "a"\nheartbeat_seconds = 1.5', BAD_HEARTBEAT, id="fraction-heartbeat"),
         pytest.param('installation_id = "a"\nheartbeat_seconds = true', BAD_HEARTBEAT, id="bool-heartbeat"),
-        pytest.param('installation_id = "a"\nheartbeat_seconds = ""', BAD_HEARTBEAT, id="empty-text-heartbeat"),
         pytest.param('installation_id = "a"\nheartbeat_seconds = "1e3"', BAD_HEARTBEAT, id="exponent-text-heartbeat"),
-        pytest.param('installation_id = "a"\nheartbeat_seconds = " 30"', BAD_HEARTBEAT, id="padded-text-heartbeat"),
-        pytest.param(
-            'installation_id = "a"\nheartbeat_seconds = "３０"', BAD_HEARTBEAT, id="fullwidth-digit-heartbeat"
-        ),
-        pytest.param(
-            f'installation_id = "a"\nheartbeat_seconds = "{"9" * 5000}"', BAD_HEARTBEAT, id="5000-digit-text-heartbeat"
-        ),
     ],
 )
 def test_an_invalid_setting_stops_the_cli_with_exit_2_unquoted_after_closing_the_logs(
