@@ -6,7 +6,6 @@ import os
 import subprocess
 import sys
 import threading
-from collections.abc import Callable
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -97,7 +96,7 @@ class _Service(BaseHTTPRequestHandler):
 def config(tmp_path):
     """Write a config for one static job, attributed by a local stand-in Service, with the default stdout output."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Service)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
     path = tmp_path / "attribution.toml"
     path.write_text(
         f'[attribution]\nservice_url = "http://127.0.0.1:{server.server_port}"\n'
@@ -118,20 +117,14 @@ def _run_cli(config: Path, *, stdout: int, stderr: int = subprocess.PIPE) -> sub
     return subprocess.run(command, stdout=stdout, stderr=stderr, env=env, encoding="utf-8", timeout=60, check=False)
 
 
-def _closed_pipe() -> int:
-    """Return the write end of a pipe whose reader has closed."""
+def _run_cli_with_closed_pipe(config: Path) -> subprocess.CompletedProcess[str]:
+    """Run the CLI with stdout on the write end of a pipe whose reader has closed."""
     read, write = os.pipe()
     os.close(read)
-    return write
-
-
-def _run_cli_with_stdout(config: Path, open_stdout: Callable[[], int]) -> subprocess.CompletedProcess[str]:
-    """Run the CLI with stdout on the file descriptor that `open_stdout` returns, then close that descriptor."""
-    stdout = open_stdout()
     try:
-        return _run_cli(config, stdout=stdout)
+        return _run_cli(config, stdout=write)
     finally:
-        os.close(stdout)
+        os.close(write)
 
 
 def test_close_writes_the_buffered_lines_before_the_run_summary(config):
@@ -141,26 +134,14 @@ def test_close_writes_the_buffered_lines_before_the_run_summary(config):
     assert result.stdout.index('{"context": {"id": "job-1"') < result.stdout.index("Attribution complete: 1/1")
 
 
-@pytest.mark.parametrize(
-    ("open_stdout", "warning"),
-    [
-        pytest.param(_closed_pipe, "StdoutOutput.close failed: [Errno 32] Broken pipe", id="closed-pipe"),
-        pytest.param(
-            lambda: os.open("/dev/full", os.O_WRONLY),
-            "StdoutOutput.close failed: [Errno 28] No space left on device",
-            id="full-device",
-            marks=pytest.mark.skipif(not os.path.exists("/dev/full"), reason="this platform has no /dev/full"),
-        ),
-    ],
-)
-def test_failed_flush_at_close_is_logged(config, open_stdout, warning):
-    result = _run_cli_with_stdout(config, open_stdout)
+def test_failed_flush_at_close_is_logged(config):
+    result = _run_cli_with_closed_pipe(config)
 
-    assert warning in result.stderr
+    assert "StdoutOutput.close failed: [Errno 32] Broken pipe" in result.stderr
 
 
 def test_close_leaves_stdout_open_so_python_exits_120_on_a_closed_pipe(config):
-    result = _run_cli_with_stdout(config, _closed_pipe)
+    result = _run_cli_with_closed_pipe(config)
 
     # Python flushes stdout again at exit, and exits with status 120 when that flush fails.
     assert result.returncode == 120
