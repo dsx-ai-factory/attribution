@@ -67,7 +67,7 @@ def network_source_identity(
             explicitly present as the leading hostname prefix. This never
             substitutes a node obtained from an implicit rank zero.
         resolve: Maps the local GID's IP address to a node name. Rules pass
-            ``ctx.get_hostname`` so the job's ``address_nodes`` applies.
+            ``ctx.job_info.get_hostname`` so the job's ``address_nodes`` applies.
     Returns:
         Source evidence retaining both names when they disagree.
     """
