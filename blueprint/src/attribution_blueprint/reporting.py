@@ -454,9 +454,10 @@ class SkipCountingAdapter(Protocol):
 
 
 class PassReporter:
-    """Report one pass in records and metrics, as the orchestrator tells it: its start, heartbeats, executions and end.
+    """Report one pass in records and metrics, as the orchestrator tells it: its start, executions and end.
 
-    A pass whose configuration never ran is reported by ``skipped`` instead.
+    Heartbeats come from the reporter itself: a timer thread, and one when discovery returns. A pass whose
+    configuration never ran is reported by ``skipped`` instead.
     """
 
     def __init__(
