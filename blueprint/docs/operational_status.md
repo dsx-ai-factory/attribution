@@ -487,7 +487,7 @@ discovery returns. No heartbeat of a pass follows its `pass_finished` record.
 | --- | --- |
 | `stage` | The stage of the pass when the heartbeat is written: `discover` until its first execution starts, then the stage of the execution in processing. After an execution ends, the stage that it ended in, until the next execution starts, and `output` while the pass closes its outputs. |
 | `progress_at` | When the pass last progressed: discovery returned, an execution entered a stage, or an execution finished. Writing a heartbeat does not move it. |
-| `counts` | The counts of the pass when it last progressed, with the meanings of a `pass_finished` record: `discovered` is `null` when discovery did not complete. A heartbeat has no `skipped`. |
+| `counts` | The counts of the pass when it last progressed, with the meanings of a `pass_finished` record: `discovered` is `null` when discovery did not complete. A heartbeat has no `skipped_events`. |
 
 Before discovery returns, the pass has not progressed, so a heartbeat has no
 `progress_at`, `discovered` is `null`, and the other counts are 0.
