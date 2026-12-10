@@ -1252,6 +1252,7 @@ NO_SKIPS = {"filtered": 0, "malformed": 0, "redeliveries": 0, "superseded": 0}
         pytest.param({**NO_SKIPS, "filtered": False}, {**NO_SKIPS, "filtered": None}, id="count-false"),
         pytest.param({**NO_SKIPS, "filtered": -1}, {**NO_SKIPS, "filtered": None}, id="count-negative"),
         pytest.param({**NO_SKIPS, "filtered": 2**53}, {**NO_SKIPS, "filtered": None}, id="count-above-max"),
+        pytest.param(None, dict.fromkeys(NO_SKIPS), id="stats-not-a-mapping"),
         pytest.param(NO_SKIPS, NO_SKIPS, id="nothing-skipped"),
     ],
 )
