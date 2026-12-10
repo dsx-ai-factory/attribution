@@ -152,8 +152,8 @@ def test_a_sacct_row_split_by_newlines_in_its_fields_is_read_whole(tmp_path, std
 def test_each_job_name_line_that_cannot_be_read_is_skipped_as_a_row_and_the_split_row_after_it_is_read_whole(
     mocker, log_messages, later_job_name_lines, warning
 ):
-    # A later line of 9300's JobName holds a `|` and starts a row, and so does the line after it. 9301 has a newline
-    # in StdOut.
+    # A later line of 9300's JobName holds a `|` and starts a row, and the line after it starts a row too. 9301 has a
+    # newline in StdOut.
     rows = (
         "9300|9300|sluid-9300|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|/o|/e|alice|train\n"
         f"{later_job_name_lines}\n"

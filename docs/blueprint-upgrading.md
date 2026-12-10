@@ -179,8 +179,8 @@ the exit code. One warning,
 `sacct: skipped <n> row(s) that could not be read: ...`, replaces their
 per-row warnings, and the warning for a row with no `Start` or `End` now says
 `no Start or End`. The adapter now joins back a row that a newline in
-`StdOut`, `StdErr` or the job name splits across lines. For each reason and
-what to do, refer to
+`StdOut`, `StdErr` or the job name splits across lines, unless a `|` in those
+fields keeps the lines from fitting. For each reason and what to do, refer to
 [Some sacct rows cannot be read](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/SCHEDULER_REQUIREMENTS.md#some-sacct-rows-cannot-be-read).
 
 ## Service rejections and ingestion report counts
