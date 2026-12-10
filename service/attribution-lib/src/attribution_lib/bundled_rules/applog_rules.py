@@ -244,13 +244,13 @@ def mfu_event(groups: Dict[str, str], node: str, source: Source, ctx: RuleContex
 def socket_start_connect_event(
     groups: Dict[str, str], node: str, source: Source, ctx: RuleContext
 ) -> List[EventTriple]:
-    peer_node = ctx.get_hostname(groups["ip"])
+    peer_node = ctx.job_info.get_hostname(groups["ip"])
     return [_bad_peers(node, peer_node, groups["reason"], source, demotion="socketStartconnect")]
 
 
 @rule_processor("applog:socketPollConnect")
 def socket_poll_connect_event(groups: Dict[str, str], node: str, source: Source, ctx: RuleContext) -> List[EventTriple]:
-    peer_node = ctx.get_hostname(groups["ip"])
+    peer_node = ctx.job_info.get_hostname(groups["ip"])
     return [_bad_peers(node, peer_node, groups["reason"], source, demotion="socketPollConnect")]
 
 
@@ -270,7 +270,7 @@ def socket_progress_opt_event(
         A peer failure event, or no events for a known self-peer connection.
         An unknown source hostname preserves the peer event.
     """
-    peer_node = ctx.get_hostname(groups["ip"])
+    peer_node = ctx.job_info.get_hostname(groups["ip"])
     # The verified node can be fully qualified while the mapped peer is short, so a short name
     # matches its qualified form. Two qualified names must match exactly, as in verify_node.
     same_node = node is not None and (
@@ -289,7 +289,7 @@ def socket_progress_opt_event(
 def ipv4_cannot_be_retrieved_event(
     groups: Dict[str, str], node: str, source: Source, ctx: RuleContext
 ) -> List[EventTriple]:
-    peer_node = ctx.get_hostname(groups["hostname"])
+    peer_node = ctx.job_info.get_hostname(groups["hostname"])
     return [_bad(peer_node, "network address cannot be retrieved", source, demotion="cannot be retrieved")]
 
 
@@ -297,7 +297,7 @@ def ipv4_cannot_be_retrieved_event(
 def client_socket_timeout_event(
     groups: Dict[str, str], node: str, source: Source, ctx: RuleContext
 ) -> List[EventTriple]:
-    peer_node = ctx.get_hostname(groups["hostname"])
+    peer_node = ctx.job_info.get_hostname(groups["hostname"])
     return [_bad(peer_node, "client socket has timed out", source, demotion="client socket has timed out")]
 
 
@@ -328,7 +328,7 @@ def _completion_pair_node(identity: NetworkSourceIdentity, node: str | None, sou
 def got_completion_from_peer_new_event(
     groups: Dict[str, str], node: str, source: Source, ctx: RuleContext
 ) -> List[EventTriple]:
-    peer_node = ctx.get_hostname(groups["peer_ip"])
+    peer_node = ctx.job_info.get_hostname(groups["peer_ip"])
 
     msg = _format_ib_error_message(int(groups["error_code"]), int(groups["vendor_err"]))
 
@@ -344,7 +344,7 @@ def got_completion_from_peer_new_event(
 
     # Pair hostnames describe the log and GID mapping independently of the
     # allocation-filtered node used for fault attribution above.
-    identity = network_source_identity(source.datum, prefix_hostname=node, resolve=ctx.get_hostname)
+    identity = network_source_identity(source.datum, prefix_hostname=node, resolve=ctx.job_info.get_hostname)
     pair_node = _completion_pair_node(identity, node, source)
     if local_dev_ip and remote_dev_ip:
         bad_pair_payload = {
@@ -382,7 +382,7 @@ def got_completion_from_peer_new_event(
 def got_completion_from_peer_old_event(
     groups: Dict[str, str], node: str, source: Source, ctx: RuleContext
 ) -> List[EventTriple]:
-    peer_node = ctx.get_hostname(groups["peer_ip"])
+    peer_node = ctx.job_info.get_hostname(groups["peer_ip"])
 
     msg = _format_ib_error_message(int(groups["error_code"]), int(groups["vendor_err"]))
 
@@ -395,7 +395,7 @@ def got_completion_from_peer_old_event(
     # This matcher also handles GID-bearing lines. Both matchers must preserve
     # the same source names so their complete/partial events can be combined.
     # Without GIDs, an explicit hostname still outranks the filtered node.
-    identity = network_source_identity(source.datum, prefix_hostname=node, resolve=ctx.get_hostname)
+    identity = network_source_identity(source.datum, prefix_hostname=node, resolve=ctx.job_info.get_hostname)
     pair_node = _completion_pair_node(identity, node, source)
     pair_peer = normalize_network_hostname(peer_node) or peer_node
 
@@ -438,7 +438,7 @@ def irrecoverable_net_ib_communicator_error_event(
     if local_node is None or local_node == "":
         local_node = node
 
-    peer_node = ctx.get_hostname(groups["peer_ip"])
+    peer_node = ctx.job_info.get_hostname(groups["peer_ip"])
     msg = _format_ib_error_message(int(groups["error_code"]), int(groups["vendor_err"]))
     rule_name = "Irrecoverable NET/IB communicator error"
 
@@ -571,7 +571,7 @@ def ibv_modify_qp_failed_event(
     remote_gid = groups["remote_gid"]
     pair_ips, mapped_gids = _qp_gid_addresses(groups["local_gid"], remote_gid)
     remote_ip = pair_ips.get("remote_dev_ip", remote_gid)
-    pair_peer = ctx.get_hostname(remote_ip) if remote_gid != "N/A" else None
+    pair_peer = ctx.job_info.get_hostname(remote_ip) if remote_gid != "N/A" else None
     peer_node = normalize_network_hostname(pair_peer) if pair_peer is not None else None
     # Pair reports retain unmapped addresses; fault attribution requires a name.
     pair_peer = peer_node or pair_peer
@@ -611,7 +611,7 @@ def connection_closed_by_remote_peer_event(
     groups: Dict[str, str], node: str, source: Source, ctx: RuleContext
 ) -> List[EventTriple]:
     raw_peer = groups["hostname"]
-    peer_node = ctx.get_hostname(raw_peer)
+    peer_node = ctx.job_info.get_hostname(raw_peer)
     # Match the resolved identity and the raw log peer. Do not split IPs on
     # dots: that is a hostname FQDN strip, and it turns 192.0.2.1 into "192".
     if matches_ignored_hostname_prefix(peer_node) or matches_ignored_hostname_prefix(raw_peer):

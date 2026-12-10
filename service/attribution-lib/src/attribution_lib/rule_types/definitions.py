@@ -13,7 +13,6 @@ from typing import Any, NamedTuple, Optional, TypeAlias, cast
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from attribution_lib import utils
 from attribution_lib.decision_trace_recorder import DecisionRecorder
 from attribution_lib.events import EventStream
 from attribution_lib.exceptions import InvalidRuleParams, RuleAcceptsNoParamsError
@@ -69,13 +68,6 @@ class RuleContext(ExecutionContext):
 
         result: str = self.job_info.get_name_from_rank(rank)
         return result
-
-    def get_hostname(self, ip_or_hostname: str) -> str:
-        """Resolve a node identifier with :meth:`JobInfo.get_hostname`, or :func:`utils.get_hostname` without a job."""
-        if self.job_info is None:
-            return utils.get_hostname(ip_or_hostname)
-        resolved: str = self.job_info.get_hostname(ip_or_hostname)
-        return resolved
 
     @property
     def job_script_content(self) -> Optional[str]:
