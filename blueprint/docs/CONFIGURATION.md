@@ -922,8 +922,8 @@ On the built-in scrape endpoint they are `attribution_contexts_discovered`,
 `succeeded` and each `outcome`. The `reason` values of
 `attribution.discovery.skipped_events` are `filtered`, `malformed`,
 `redeliveries` and `superseded`, as [Skipped events](./operational_status.md#skipped-events)
-defines them; only the Kafka execution context adapter counts them. They are
-not the values of the `reason` label of `attribution.passes`.
+defines them. They are not the values of the `reason` label of
+`attribution.passes`.
 
 Blueprint takes the values from the counts of the records. Right after its
 `pass_started` record, a pass shows `started`, `finished` and `succeeded` at 0
