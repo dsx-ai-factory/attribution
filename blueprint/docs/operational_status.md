@@ -262,18 +262,13 @@ The statuses mean:
   - `collection_failed`: the connector raised another error, so it returned
     no observation.
 - `ingestion`: what became of the observations that the source collected.
-  [What ingestion records cover](#what-ingestion-records-cover) gives the
-  ingestion report status behind each status.
-  - `accepted`: every observation was sent, none was invalid, rejected or
-    uncertain, and the Service accepted entries from each observation that it
-    did not already hold.
-  - `partial`: the Service accepted entries from at least one observation, and
-    at least one other observation was invalid, rejected or uncertain, or was
-    answered with no entry accepted.
-  - `failed`: the Service accepted no entry from the observations that it
-    answered, and at least one observation was invalid, rejected or uncertain.
-  - `none_accepted`: the Service answered or already held every observation,
-    and accepted no entry.
+  Each status but `not_sent` follows the source's ingestion report status, as
+  [Missing signals and data gaps](../ATTRIBUTION_GUIDE.md#missing-signals-and-data-gaps)
+  defines it.
+  - `accepted`: the ingestion report status is `ok`.
+  - `partial`: the ingestion report status is `partial`.
+  - `failed`: the ingestion report status is `error`.
+  - `none_accepted`: the ingestion report status is `empty`.
   - `not_sent`: processing of the execution ended before Blueprint sent the
     observations, such as when its Attribution Service session could not be
     opened.
@@ -353,16 +348,16 @@ connector returns for the Attribution Service, the entries of one evidence
 source of one execution, or of one pod or file, and an **entry** is one log
 line or metric sample in it.
 
-| Count | Meaning |
-| --- | --- |
-| `observations_collected` | Observations that the connector returned. |
-| `observations_invalid` | Observations that failed Blueprint's own validation and were not sent. |
-| `observations_rejected` | Observations that the Service rejected with an HTTP 4xx status other than a duplicate 409. |
-| `observations_duplicate` | Observations that the Service answered with a duplicate 409: it already held an identical observation. |
-| `observations_uncertain` | Observations whose send failed without a 4xx answer, such as after an HTTP 5xx status or a timeout, so whether the Service holds them is unknown. |
-| `entries_accepted` | Entries that the Service accepted. |
-| `entries_filtered` | Entries that the Service dropped with its `pre_filtered` reason. |
-| `entries_dropped` | Entries that the Service dropped for any other reason that it gave. |
+| Count | Meaning | In an ingestion record, from the ingestion report |
+| --- | --- | --- |
+| `observations_collected` | Observations that the connector returned. | `attempted` |
+| `observations_invalid` | Observations that failed Blueprint's own validation and were not sent. | `invalid` |
+| `observations_rejected` | Observations that the Service rejected with an HTTP 4xx status other than a duplicate 409. | `rejected` |
+| `observations_duplicate` | Observations that the Service answered with a duplicate 409: it already held an identical observation. | `duplicates` |
+| `observations_uncertain` | Observations whose send failed without a 4xx answer, such as after an HTTP 5xx status or a timeout, so whether the Service holds them is unknown. | `failed` minus `rejected` and `invalid` |
+| `entries_accepted` | Entries that the Service accepted. | `accepted` |
+| `entries_filtered` | Entries that the Service dropped with its `pre_filtered` reason. | `dropped["pre_filtered"]` |
+| `entries_dropped` | Entries that the Service dropped for any other reason that it gave. | The sum of the other reasons in `dropped` |
 
 An `evidence` record has `observations_collected` only, and an `ingestion`
 record every count.
@@ -588,24 +583,6 @@ A source whose observations Blueprint had not finished sending gets no
 `ingestion` record when the execution gets no `context_finished` record;
 [What execution records cover](#what-execution-records-cover) lists when that
 happens.
-
-| Ingestion report status | Record status |
-| --- | --- |
-| `ok` | `accepted` |
-| `partial` | `partial` |
-| `error` | `failed` |
-| `empty` | `none_accepted` |
-
-| Count | From the ingestion report |
-| --- | --- |
-| `observations_collected` | `attempted` |
-| `observations_invalid` | `invalid` |
-| `observations_rejected` | `rejected` |
-| `observations_duplicate` | `duplicates` |
-| `observations_uncertain` | `failed` minus `rejected` and `invalid` |
-| `entries_accepted` | `accepted` |
-| `entries_filtered` | `dropped["pre_filtered"]` |
-| `entries_dropped` | The sum of the other reasons in `dropped` |
 
 The record gives no reason for a rejection or a drop. Blueprint's warning
 gives the HTTP status of each rejection, and the report's `dropped` the
