@@ -206,9 +206,9 @@ class PassMetrics:
     def finished(self, record: OperationalRecord) -> None:
         """Count the pass by how its pass_finished ``record`` says it ended, and show that record's counts and skips.
 
-        It also sets the time that the pass ended under its status, and times its discovery from the record's
-        ``stage_ms``. The work that the pass left no longer ages, and the pass is in no stage, even when one of the
-        other metrics fails.
+        It also sets the time that the pass ended under its status, and times its discovery only, from the ``discover``
+        entry of the record's ``stage_ms``: ``timed`` times the stages of its executions. The work that the pass left no
+        longer ages, and the pass is in no stage, even when one of the other metrics fails.
         """
         status = record["status"]
         reason = record.get("reason")
