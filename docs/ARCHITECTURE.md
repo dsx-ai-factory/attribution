@@ -127,9 +127,12 @@ a pass that the orchestrator reports. The observer learns of the exception that
 ends a pass, if any, before the caller does. An observer must not change the
 pass or raise. When reporting is off, the CLI passes `NO_REPORTING`, whose
 methods do nothing. With a reporting `installation_id` set, it passes an
-observer that writes the operational status records of the pass. Such an
-observer reports one pass only, so the CLI builds an orchestrator and an
-observer for each pass.
+observer that writes the operational status records of the pass. That observer
+also writes a `heartbeat` record every `heartbeat_seconds` from a daemon
+thread, from the start of the pass until it ends, and a lock of the pass
+serializes those writes with the orchestrator's calls. Such an observer
+reports one pass only, so the CLI builds an orchestrator and an observer for
+each pass.
 
 ## Connector frameworks
 
