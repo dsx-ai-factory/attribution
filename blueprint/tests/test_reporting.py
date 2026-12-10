@@ -1246,7 +1246,7 @@ NO_SKIPS = {"filtered": 0, "malformed": 0, "redeliveries": 0, "superseded": 0}
         pytest.param({**NO_SKIPS, "filtered": 2**53}, id="count-above-max"),
     ],
 )
-def test_a_skip_count_that_the_adapter_leaves_out_or_that_records_do_not_accept_lists_skipped_as_unavailable(
+def test_a_skip_count_that_the_adapter_leaves_out_or_that_records_do_not_accept_gives_each_skip_reason_as_null(
     cli_env, tmp_path, mocker, stats
 ):
     settings = {"eca.__class__": SkipCountingAdapter, "eca.last_discovery_stats": stats}
@@ -1257,7 +1257,7 @@ def test_a_skip_count_that_the_adapter_leaves_out_or_that_records_do_not_accept_
         {
             "status": "succeeded",
             "counts": {"discovered": 1, "started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0},
-            "unavailable": ["skipped"],
+            "skipped": {"filtered": None, "malformed": None, "redeliveries": None, "superseded": None},
         },
         [],
     )
@@ -1282,7 +1282,7 @@ def test_a_skip_counting_adapter_that_skipped_nothing_reports_0_for_each_reason(
     ("partitions", "commit_errors"),
     [pytest.param((0,), (0,), id="nothing-committed"), pytest.param((0, 1), (1,), id="committed-subset")],
 )
-def test_a_kafka_pass_whose_discovery_fails_or_does_not_complete_lists_skipped_as_unavailable(
+def test_a_kafka_pass_whose_discovery_fails_or_does_not_complete_gives_discovered_and_each_skip_reason_as_null(
     cli_env, tmp_path, mocker, partitions, commit_errors
 ):
     first, second = _events()
@@ -1293,7 +1293,7 @@ def test_a_kafka_pass_whose_discovery_fails_or_does_not_complete_lists_skipped_a
     assert cli.main(_configs(tmp_path / "configs", {"k": KAFKA}, _reporting_section(log_file))) == 1
 
     [finished] = _of_kind(log_file, "pass_finished")
-    assert ("skipped" in finished, finished["unavailable"]) == (False, ["discovered", "skipped"])
+    assert (finished["counts"]["discovered"], finished["skipped"]) == (None, dict.fromkeys(NO_SKIPS))
 
 
 @pytest.mark.parametrize(
