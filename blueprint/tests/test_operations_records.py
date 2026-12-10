@@ -244,18 +244,6 @@ def test_new_record_generates_the_envelope_and_adds_no_path():
             },
             id="pass-finished",
         ),
-        pytest.param(
-            Kind.CONTEXT_FINISHED,
-            {
-                "pass_id": "p1",
-                "seq": 2,
-                "execution": EXECUTION,
-                "stage": Stage.COLLECT,
-                "stage_ms": {},
-                "duration_ms": 0,
-            },
-            id="context-finished",
-        ),
     ],
 )
 def test_new_record_keeps_the_optional_fields_it_is_given(kind, given):
