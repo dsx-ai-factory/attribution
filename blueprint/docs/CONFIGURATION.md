@@ -851,24 +851,19 @@ To read them:
   every scrape and every push. A killed process sends nothing more, so its pass
   never ends in the metrics: the scrape target is down, or no more values are
   pushed.
-- A pushed gauge is current only while its run pushes. After the run ends,
-  query it with `last_over_time(...[<period>])`, with a period longer than the
-  time between runs.
-- In the [reference monitoring setup](../deploy/monitoring/README.md), the
-  OpenTelemetry Collector drops a series 30 seconds after the push that last
-  carried it, and the command pushes every 60 seconds by default. A running
-  pass's gauges then have no current value for part of each interval. Set
-  `OTEL_METRIC_EXPORT_INTERVAL` below `30000`, or query with
-  `last_over_time(...[<period>])` with a period longer than the push
-  interval.
+- A pushed gauge is current only for a while after each push: 30 seconds in
+  the [reference monitoring setup](../deploy/monitoring/README.md), and the
+  command pushes every 60 seconds by default. Query it with
+  `last_over_time(...[<period>])`, with a period longer than the push interval
+  during a run and longer than the time between runs after it, or set
+  `OTEL_METRIC_EXPORT_INTERVAL` below `30000`.
 - Like every counter, `attribution_passes_total` has no sample before the first
   pass of a series ends, so `increase()` does not see that pass. Use the
   `last_finished` gauges for the latest outcome.
 
 A metrics failure is logged once per pass as a warning that names the error
-class and the `config` label of the pass, or `none` without one, and is not
-counted as a dropped record. The pass, its records and the exit
-code do not change.
+class and the `config` label of the pass, or `none` without one. The pass, its
+records and the exit code do not change.
 
 ### `[output.<name>]`
 
