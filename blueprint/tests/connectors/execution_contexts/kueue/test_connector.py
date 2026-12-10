@@ -2695,8 +2695,7 @@ def test_a_workload_list_failure_answered_from_retained_history_is_reported_as_i
         "status": "failed",
         "stage": "discover",
         "reason": {"code": "discovery_incomplete"},
-        "counts": {"started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
-        "unavailable": ["discovered"],
+        "counts": {"discovered": None, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
     }
 
 

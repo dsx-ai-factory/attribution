@@ -2814,8 +2814,7 @@ def test_a_forbidden_owner_lookup_is_reported_as_incomplete_discovery_in_the_pas
         "status": "failed",
         "stage": "discover",
         "reason": {"code": "discovery_incomplete"},
-        "counts": {"started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
-        "unavailable": ["discovered"],
+        "counts": {"discovered": None, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
     }
 
 
