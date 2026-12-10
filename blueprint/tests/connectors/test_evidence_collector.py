@@ -12,27 +12,19 @@ from attribution_blueprint.connectors.metrics.promql import PromQLMetricsConnect
 from attribution_blueprint.types import Source
 
 
-def _loki(templates: list[str]) -> LokiConnector:
-    return LokiConnector(
-        endpoint="https://loki.example",
-        auth=TokenAuth("tok"),
-        source=Source.APPLOG,
-        query_kwargs={},
-        templates={Source.APPLOG: templates},
-    )
-
-
 @pytest.mark.parametrize(
     "build",
     [
         pytest.param(KubectlLogsConnector, id="kubectl_logs"),
         pytest.param(lambda: LocalFileLogConnector(log_path_templates=["{std_out}"]), id="local_file"),
-        pytest.param(lambda: _loki(['{{job="{job_id}"}}']), id="loki"),
         pytest.param(
-            lambda: VictoriaLogsConnector(
-                endpoint="http://logs.example", source=Source.SYSLOG, templates={Source.SYSLOG: []}
+            lambda: LokiConnector(
+                endpoint="https://loki.example", auth=TokenAuth("tok"), source=Source.APPLOG, query_kwargs={}
             ),
-            id="victorialogs",
+            id="loki",
+        ),
+        pytest.param(
+            lambda: VictoriaLogsConnector(endpoint="http://logs.example", source=Source.SYSLOG), id="victorialogs"
         ),
         pytest.param(lambda: PromQLMetricsConnector(endpoint="http://prom.example", cluster="c"), id="promql"),
     ],
