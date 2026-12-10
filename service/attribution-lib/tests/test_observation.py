@@ -35,6 +35,7 @@ from attribution_lib.observation.processing import (
 from attribution_lib.resources import Node, Replica
 from attribution_lib.resources.resource_set import ResourceSetClass
 from attribution_lib.rules_engine import process_observation_source
+from attribution_lib.utils import hostname_mapping
 from test_support.helpers import observation_base
 
 JOB_NODE = "fake-node-a"
@@ -422,6 +423,158 @@ class TestTimeseriesEntry:
         assert [link_down.node(syslog_job_info), node_down.node(syslog_job_info)] == [JOB_NODE, OTHER_JOB_NODE]
         with pytest.raises(UnknownResourceError):
             unparsed.node(syslog_job_info)
+
+
+class TestRayPrefix:
+    """A Ray-forwarded applog line belongs to the job node at its prefix's last ip=, and to nothing the collector declared.
+
+    An address that is not a job node changes nothing: the line keeps the source its own resources give.
+    """
+
+    WORKER_IP = "192.0.2.24"
+    DRIVER_RESOURCES = [{"kind": "node", "hostname": JOB_NODE}, {"kind": "replica", "name": "head-0"}]
+
+    @pytest.mark.parametrize(
+        ("nodes", "mapping", "body", "resources", "expected"),
+        [
+            pytest.param(
+                [JOB_NODE, OTHER_JOB_NODE],
+                {WORKER_IP: OTHER_JOB_NODE},
+                f"(TrainWorker pid=4321, ip={WORKER_IP}) RuntimeError: boom",
+                DRIVER_RESOURCES,
+                OTHER_JOB_NODE,
+                id="mapped_address_drops_the_driver_replica",
+            ),
+            pytest.param(
+                [JOB_NODE, OTHER_JOB_NODE],
+                {WORKER_IP: OTHER_JOB_NODE},
+                f"\x1b[36m(TrainWorker pid=4321, ip=198.51.100.9)\x1b[0m (EngineCore pid=7) "
+                f"\x1b[33m(raylet, ip={WORKER_IP})\x1b[0m RuntimeError: boom",
+                NODE_RESOURCE,
+                OTHER_JOB_NODE,
+                id="colored_nested_prefixes_use_the_last_address",
+            ),
+            pytest.param(
+                [JOB_NODE, OTHER_JOB_NODE],
+                {WORKER_IP: OTHER_JOB_NODE},
+                f"(TrainWorker pid=4321, ip={WORKER_IP}) RuntimeError: boom",
+                None,
+                OTHER_JOB_NODE,
+                id="undeclared_node",
+            ),
+            pytest.param(
+                [JOB_NODE, OTHER_JOB_NODE],
+                {WORKER_IP: OTHER_JOB_NODE},
+                f"(TrainWorker pid=4321, ip={WORKER_IP}) RuntimeError: boom",
+                [{"kind": "node", "hostname": OUT_OF_JOB_NODE}],
+                OTHER_JOB_NODE,
+                id="driver_node_outside_the_job",
+            ),
+            pytest.param(
+                ["198.51.100.7", "198.51.100.8"],
+                {},
+                "(TrainWorker pid=4321, ip=198.51.100.8) RuntimeError: boom",
+                [{"kind": "node", "hostname": "198.51.100.7"}],
+                "198.51.100.8",
+                id="address_is_a_job_node_name",
+            ),
+            pytest.param(
+                [JOB_NODE, OTHER_JOB_NODE],
+                {WORKER_IP: OTHER_JOB_NODE},
+                f"(TrainWorker pid=4321, ip={WORKER_IP}) RuntimeError: boom",
+                "AllJobResources",
+                None,
+                id="declared_all_job_resources_opts_out",
+            ),
+            pytest.param(
+                [JOB_NODE, OTHER_JOB_NODE],
+                {WORKER_IP: OTHER_JOB_NODE},
+                "(TrainWorker pid=4321) RuntimeError: boom",
+                NODE_RESOURCE,
+                JOB_NODE,
+                id="prefix_without_an_address_is_the_driver_node",
+            ),
+            pytest.param(
+                [JOB_NODE, OTHER_JOB_NODE],
+                {WORKER_IP: OTHER_JOB_NODE},
+                f"RuntimeError: boom (TrainWorker pid=4321, ip={WORKER_IP})",
+                NODE_RESOURCE,
+                JOB_NODE,
+                id="address_not_in_a_leading_prefix",
+            ),
+        ],
+    )
+    def test_source(self, simple_job_factory, timezone, nodes, mapping, body, resources, expected):
+        source = _applog_source(simple_job_factory(nodes=nodes), timezone, mapping, body, resources)
+
+        if expected is None:
+            assert source.resources == ResourceSetClass.ANY
+            assert source.declared_node is None
+        else:
+            assert source.resources == ResourceSetClass([Node(hostname=expected)])
+            assert source.declared_node == expected
+
+    @pytest.mark.parametrize(
+        ("mapping", "payload", "resources"),
+        [
+            pytest.param({}, "RuntimeError: boom", DRIVER_RESOURCES, id="unmapped_address"),
+            pytest.param(
+                {WORKER_IP: OUT_OF_JOB_NODE},
+                "RuntimeError: boom",
+                NODE_RESOURCE,
+                id="address_of_a_node_outside_the_job",
+            ),
+            pytest.param(
+                {}, f"{OTHER_JOB_NODE}:77:88 [3] NCCL WARN boom", DRIVER_RESOURCES, id="payload_names_another_job_node"
+            ),
+            pytest.param(
+                {},
+                f"{OUT_OF_JOB_NODE}:77:88 [3] NCCL WARN boom",
+                DRIVER_RESOURCES,
+                id="payload_names_a_node_outside_the_job",
+            ),
+        ],
+    )
+    def test_unresolved_address_keeps_the_collector_source(
+        self, simple_job_factory, timezone, mapping, payload, resources
+    ):
+        job_info = simple_job_factory(nodes=[JOB_NODE, OTHER_JOB_NODE])
+
+        forwarded = _applog_source(
+            job_info, timezone, mapping, f"(TrainWorker pid=4321, ip={self.WORKER_IP}) {payload}", resources
+        )
+        unprefixed = _applog_source(job_info, timezone, mapping, payload, resources)
+
+        assert (forwarded.resources, forwarded.declared_node) == (unprefixed.resources, unprefixed.declared_node)
+        assert forwarded.declared_node == JOB_NODE
+
+
+def _applog_source(job_info, timezone, mapping, body, resources):
+    """Return the attribution source that process_observation_source gives one applog line.
+
+    Args:
+        job_info: The job.
+        timezone: The observation's timezone.
+        mapping: Hostname mapping in effect while the line is processed.
+        body: The line.
+        resources: The resources the collector declared for the line.
+
+    Returns:
+        The source passed to the observation processor.
+    """
+    engine = Mock()
+    with hostname_mapping(mapping):
+        process_observation_source(
+            event_stream=None,
+            observation_source=observation_base(
+                job_info, timezone, ObservationSource.APPLOG, [entry(body, resources=resources)]
+            ),
+            job_info=job_info,
+            rules_engine=engine,
+            pre_filtered=True,
+        )
+    ((source,), _) = engine.observation_processor.return_value.process_line.call_args
+    return source
 
 
 METRIC_BODY = "time: 1718452800, metric_name: up, metric_value: 0, threshold: None, cluster: c1, node: x, component: "
