@@ -79,3 +79,55 @@ def test_task_oom_error_with_raylet_summary_is_one_fail_user_diagnosis(attribute
     assert outcome.root_cause_symptom == _OOM_SYMPTOM
     # The summary is not failure evidence for the symptom: the task's own error is its only bad source.
     assert [source.rule for source in result.symptoms[_OOM_SYMPTOM]] == ["RayMemoryMonitorOomKill"]
+
+
+# Some clusters name nodes by their IP address, and Ray reports a node by the address of the pod or container its
+# raylet runs in, which the job's address map resolves to the node.
+_HEAD_NODE = "198.51.100.7"
+_WORKER_NODE = "198.51.100.8"
+
+
+def _attribute_on_address_named_nodes(builder, lines, address_nodes=None):
+    """Attribute applog lines for a job whose nodes are named by their IP addresses.
+
+    Args:
+        builder: The ``attribution_test_builder`` fixture.
+        lines: Applog lines.
+        address_nodes: The job's address-to-node map, or None for a job without one.
+
+    Returns:
+        The bad-node result and the job outcome.
+    """
+    job = default_job_info(nodes=[_HEAD_NODE, _WORKER_NODE])
+    if address_nodes is not None:
+        job = job._replace(address_nodes=address_nodes)
+    extracted = builder(
+        job_info=job, data=line_entries(lines), source=ObservationSource.APPLOG, insert_tflops_line=False
+    )
+    bad_nodes = core.calculate_bad_nodes(
+        event_stream=extracted.event_stream, job_info=job, applog_in=extracted.observation_source
+    )
+    result = core.attribute(
+        event_stream=extracted.event_stream,
+        job_info=job,
+        bad_node_result=bad_nodes,
+        extract_job_metadata_from_logfile=False,
+    )
+    return bad_nodes, result.outcome_attr.value()
+
+
+@pytest.mark.parametrize(
+    ("address_nodes", "error", "expected_bad_nodes"),
+    [
+        pytest.param({"192.0.2.24": _WORKER_NODE}, _OOM_ERROR, {_WORKER_NODE}, id="pod-address-in-address-map"),
+        pytest.param(None, _OOM_ERROR.replace("192.0.2.24", _WORKER_NODE), {_WORKER_NODE}, id="node-own-address"),
+        pytest.param({}, _OOM_ERROR, set(), id="unmapped-pod-address-is-job-level"),
+    ],
+)
+def test_oom_error_names_a_node_whose_name_is_an_ip_address(
+    attribution_test_builder, address_nodes, error, expected_bad_nodes
+):
+    bad_nodes, outcome = _attribute_on_address_named_nodes(attribution_test_builder, [error], address_nodes)
+
+    assert (outcome.outcome, outcome.root_cause_symptom) == ("Fail User", _OOM_SYMPTOM)
+    assert set(bad_nodes.my_bad_nodes.attributions) == expected_bad_nodes
