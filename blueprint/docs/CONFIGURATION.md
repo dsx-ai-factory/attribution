@@ -993,9 +993,7 @@ Each configuration has 4 `running` series. The duration bucket bounds are
 stage of the execution in processing, and after an execution ends, the stage
 that it ended in until the next execution starts. While the pass closes its
 outputs, it is `output`. Right after its `pass_finished` record, every stage
-is 0. It shows where a pass that stopped advancing waits. A process killed
-during a pass sends nothing more: its last sample still has 1 for the stage
-that the pass was in.
+is 0. It shows where a pass that stopped advancing waits.
 
 `attribution.stage.duration` records the
 [stage durations](./operational_status.md#stage-durations) of the records, in
@@ -1011,9 +1009,7 @@ seconds, one observation for each stage visit:
 A record that cannot be built records nothing. Closing the outputs at the end
 of a pass is in the `output` of the `pass_finished` record's `stage_ms`, not
 in this histogram. Like a counter, the histogram adds up the visits of every
-pass of the process; a new pass does not reset it. A series has no sample
-before its first visit, so `increase()` does not see the visits in its first
-sample; the `stage_ms` of the records keep every visit.
+pass of the process; a new pass does not reset it.
 
 ### `[output.<name>]`
 
