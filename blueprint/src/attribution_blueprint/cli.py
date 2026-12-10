@@ -22,7 +22,7 @@ from attribution_blueprint.mca import (
     settings_from_cli,
 )
 from attribution_blueprint.orchestrator import AttributionOrchestrator
-from attribution_blueprint.reporting import RecordLogs, start_pass
+from attribution_blueprint.reporting import RecordLogs, pass_observer
 
 # The four keys that mark an ECA component as one of the "runtime-selectable"
 # kind (Slurm, Kueue, ...): a component is runtime-selectable if its schema
@@ -271,7 +271,7 @@ def _run_config(
         until: datetime | None = None
         nodelist: list[str] | None = None
 
-    start_pass(config.reporting, logs, None if toml_path is None else toml_path.name.removesuffix(".toml"))
+    config_name = None if toml_path is None else toml_path.name.removesuffix(".toml")
     pipeline = AttributionOrchestrator(
         config.execution_context_adapters,
         config.log_connectors,
@@ -280,6 +280,7 @@ def _run_config(
         config.outputs,
         dump_observations_dir=Path(dump_observations) if dump_observations else None,
         gpus_per_node=config.gpus_per_node,
+        observer=pass_observer(config.reporting, logs, config_name),
     )
 
     try:
@@ -302,9 +303,7 @@ def _run_config(
         aggregate_runs.append((stats, summaries))
     # Kafka can return committed contexts despite a later commit/close failure.
     # Process those contexts, then surface the incomplete discovery.
-    incomplete = any(
-        getattr(adapter, "discovery_incomplete", False) is True for adapter in config.execution_context_adapters
-    )
+    incomplete = any(adapter.discovery_incomplete for adapter in config.execution_context_adapters)
     # With nothing discovered, the summary would claim a complete run that found no contexts.
     if attempted > 0 or not incomplete:
         _write_run_summary(stats, summaries)
