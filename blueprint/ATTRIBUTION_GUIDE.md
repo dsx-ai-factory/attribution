@@ -30,9 +30,9 @@ Attribution output quality scales with the quantity and coverage of the logs the
 
 `complete` means that every collector and every ingestion report has `status: "ok"`. It does not prove that every expected log or telemetry record exists: a successful query returns only the records that the source holds. An ingestion report can also be `ok` when the Service discarded some delivered entries, which `dropped` counts by reason. A connector can also skip or cut records without reporting it in `connector_reports`, for example in the cases below. They do not by themselves change its `status`, so `evidence_status` can still be `complete` when that connector delivers any evidence:
 
-* `kubectl_logs` treats a `kubectl logs` call that exits with a non-zero code or times out after `timeout_seconds` as empty output: it logs a warning and skips that pod.
+* With `previous = true` and no `container`, `kubectl_logs` counts a pod as read with no logs when any of its containers, including init and sidecar containers, has no previous terminated instance, even if another one has.
 * When a file's own permissions deny `local_file` reading it, or a directory's own permissions deny listing it, it logs a warning and skips it. It does the same for a `.jsonl` file with a line that is not JSON.
-* `kubectl_logs` keeps only the last `max_bytes_per_pod` of each pod's log, and `local_file` only the last `max_bytes` of each file. Neither logs a warning when it cuts a log.
+* `local_file` keeps only the last `max_bytes` of each file, and does not log a warning when it cuts a file.
 
 Each entry in `ingestion_reports` describes one connector's delivery to the Service:
 

@@ -1240,6 +1240,38 @@ truncation. The current TOML configuration surface supports changing the cap,
 but not disabling it entirely. A value that is not a positive size, such as `0`,
 `-1` or `true`, is a configuration error.
 
+Each pod's logs are read with one `kubectl logs` command. The collector report
+is `partial` with a reason when a pod's output exceeds `max_bytes_per_pod`, or
+when a command fails or times out and another pod is read. The logs of pods
+whose command succeeds are retained. A pod deleted before its logs are read,
+which kubectl answers with `NotFound`, counts as a failed command. With
+`previous = true`, kubectl fails for a pod when a container it reads has no
+previous terminated instance. That pod counts as read with no logs, like an
+empty log, not as a failed command. Without `container`, kubectl reads every
+container of the pod, including init and sidecar containers, so a pod adds no
+observation when any of its containers has no previous terminated instance,
+even if another one has. Set `container` to read one container's previous
+instance. When every command fails or times out, the collector report is
+`error`. In both cases, the reason counts the pods for each cause:
+
+- `permission denied (Forbidden)` when the Kubernetes API forbids the read;
+- `permission denied (Unauthorized)` when kubectl reports that you must be
+  logged in to the server;
+- `unable to get credentials` when kubectl's credential plugin fails;
+- `connection to the server refused` or `unable to connect to the server` when
+  kubectl reports that it cannot connect to the API server;
+- `exited <code> (<reason>)` with the Kubernetes reason that kubectl prints,
+  such as `NotFound`, or `exited <code>` when it prints none;
+- `timed out after <seconds>s`;
+- `kept the last <bytes> bytes (max_bytes_per_pod)`.
+
+Each failed command logs a warning that names the pod and its cause. The reason
+and the warning keep at most the Kubernetes reason from kubectl's error text. A
+context with no `pod_names` or no `namespace` runs no command and still reports
+`ok` with no observations.
+Refer to the
+[upgrade guide](../../docs/blueprint-upgrading.md#kubectl-pod-log-read-failures-and-capped-output) for caller changes.
+
 ## Metrics Collection
 
 PromQL metrics are optional. Configure them when node metrics are available from Prometheus, Mimir, or a compatible endpoint.
