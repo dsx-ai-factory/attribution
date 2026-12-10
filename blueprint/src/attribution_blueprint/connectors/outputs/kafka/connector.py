@@ -13,10 +13,12 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
+from attribution_blueprint.connectors.outputs import DeliveryUncertainError, OutputReference
 from attribution_blueprint.telemetry import track
 from attribution_blueprint.types import ExecutionContext, context_run_id
 
@@ -48,11 +50,20 @@ class KafkaProducer(Protocol):
     def flush(self, timeout: float) -> int: ...
 
 
+@dataclass(frozen=True)
+class KafkaOutputReference(OutputReference):
+    """The CloudEvent id, and the record's position from the delivery report that acknowledged it."""
+
+    topic: str | None
+    partition: int | None
+    offset: int | None
+
+
 class KafkaOutputError(RuntimeError):
     """Publishing a result failed or its delivery could not be confirmed."""
 
 
-class KafkaDeliveryUncertainError(KafkaOutputError):
+class KafkaDeliveryUncertainError(DeliveryUncertainError, KafkaOutputError):
     """No acknowledgement arrived, but the broker may still have stored the record."""
 
 
@@ -122,8 +133,8 @@ class KafkaOutput:
         self._timeout = delivery_timeout_seconds
         self._closed = False
 
-    def write(self, context: ExecutionContext, attribution: dict) -> None:
-        """Return only on broker acknowledgement; propagate enqueue and delivery failures."""
+    def write(self, context: ExecutionContext, attribution: dict) -> KafkaOutputReference:
+        """Return the record's reference only on broker acknowledgement; propagate enqueue and delivery failures."""
         if self._closed:
             raise KafkaOutputError("output.kafka is closed; create a new output connector")
         event = _event(context, attribution, event_type=self._event_type, source=self._source, cluster=self._cluster)
@@ -133,23 +144,30 @@ class KafkaOutput:
                 f"output.kafka event is {len(value)} bytes, over max_message_bytes={self._max_bytes}"
             )
         with track("kafka", "produce"):
-            delivery: list[KafkaError | None] = []
+            delivery: list[tuple[KafkaError | None, Message]] = []
             self._producer.produce(
                 self._topic,
                 key=str(context_run_id(context)).encode(),
                 value=value,
                 headers=[("content-type", "application/cloudevents+json")],
-                on_delivery=lambda error, _message: delivery.append(error),
+                on_delivery=lambda error, message: delivery.append((error, message)),
             )
             remaining = self._producer.flush(self._timeout)
             if not delivery:
                 raise KafkaDeliveryUncertainError(
-                    f"output.kafka delivery unconfirmed after {self._timeout}s ({remaining} pending)"
+                    f"output.kafka delivery unconfirmed after {self._timeout}s ({remaining} pending)",
+                    reference=OutputReference(event["id"]),
                 )
-            if delivery[0] is not None:
-                if delivery[0].name() == _MESSAGE_TIMED_OUT:
-                    raise KafkaDeliveryUncertainError(f"output.kafka delivery uncertain: {delivery[0]}")
-                raise KafkaOutputError(f"output.kafka delivery failed: {delivery[0]}")
+            error, message = delivery[0]
+            if error is not None:
+                if error.name() == _MESSAGE_TIMED_OUT:
+                    raise KafkaDeliveryUncertainError(
+                        f"output.kafka delivery uncertain: {error}", reference=OutputReference(event["id"])
+                    )
+                raise KafkaOutputError(f"output.kafka delivery failed: {error}")
+            return KafkaOutputReference(
+                event["id"], topic=message.topic(), partition=message.partition(), offset=message.offset()
+            )
 
     def close(self) -> None:
         """Flush pending records once; reject writes even if that final flush fails."""

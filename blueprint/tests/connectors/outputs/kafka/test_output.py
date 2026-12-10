@@ -8,25 +8,43 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
 
+from attribution_blueprint.connectors.outputs import DeliveryUncertainError, OutputReference
 from attribution_blueprint.connectors.outputs.kafka import (
     KafkaDeliveryUncertainError,
     KafkaOutput,
     KafkaOutputError,
+    KafkaOutputReference,
     _build,
 )
-from attribution_blueprint.exceptions import MCAError
+from attribution_blueprint.exceptions import BlueprintComponentError, MCAError
 
 from ....test_telemetry import points
 
 FIXTURE = Path(__file__).parents[3] / "fixtures" / "kafka_attribution_result.json"
+EVENT_ID = "6f1b0a52-3c3e-4f7e-9a51-0d2b8c4e7a10"
+NEXT_EVENT_ID = "9c2d4e61-7a8b-4c5d-8e9f-1a2b3c4d5e6f"
+
+
+def delivered(topic, offset):
+    """Stand in for the native Message that the client passes to a delivery report, on partition 1."""
+    return SimpleNamespace(topic=lambda: topic, partition=lambda: 1, offset=lambda: offset)
+
+
+def delivery_error(code):
+    """Build the native delivery report error with this code name, or None for a successful report."""
+    if code is None:
+        return None
+    native = pytest.importorskip("confluent_kafka")
+    return native.KafkaError(getattr(native.KafkaError, code))
 
 
 class FakeProducer:
-    """Deliver only from flush(), which returns the count of queued records."""
+    """Deliver only from flush(), which returns the count of queued records; the Nth delivered is at offset N - 1."""
 
     def __init__(self, error=None, deliver=True):
         self.error = error
@@ -43,7 +61,7 @@ class FakeProducer:
         if self.deliver:
             for topic, record in self.queued:
                 self.messages.append((topic, record))
-                record["on_delivery"](self.error, None)
+                record["on_delivery"](self.error, delivered(topic, len(self.messages) - 1))
             self.queued.clear()
         return len(self.queued)
 
@@ -106,6 +124,12 @@ def test_result_matches_rfc_and_waits_for_delivery(rfc, context, attribution):
         k: v for k, v in rfc.items() if k not in ("id", "time")
     }
     assert attribution == original
+
+
+def test_an_acknowledged_write_returns_the_event_id_and_the_reported_position(mocker, context, attribution):
+    mocker.patch("attribution_blueprint.connectors.outputs.kafka.connector.uuid4", return_value=UUID(EVENT_ID))
+    reference = KafkaOutput(producer=FakeProducer(), topic="results").write(context, attribution)
+    assert reference == KafkaOutputReference(EVENT_ID, topic="results", partition=1, offset=0)
 
 
 @pytest.mark.parametrize(
@@ -232,11 +256,7 @@ def test_new_emit_gets_new_id_and_preserves_string_attempt(context, attribution)
 def test_the_delivery_report_decides_whether_a_write_failed_or_is_uncertain(
     code, deliver, error_type, match, reader, context, attribution
 ):
-    error = None
-    if code is not None:
-        native = pytest.importorskip("confluent_kafka")
-        error = native.KafkaError(getattr(native.KafkaError, code))
-    output = KafkaOutput(producer=FakeProducer(error, deliver), topic="results")
+    output = KafkaOutput(producer=FakeProducer(delivery_error(code), deliver), topic="results")
     labels = {"connector": "kafka", "operation": "produce", "error.type": error_type}
 
     def errors():
@@ -266,6 +286,51 @@ def test_late_report_cannot_acknowledge_next_record(context, attribution):
     producer.flush = flush_old
     with pytest.raises(KafkaOutputError, match="unconfirmed"):
         output.write(context, attribution)
+
+
+@pytest.mark.parametrize(
+    "code,deliver", [("_MSG_TIMED_OUT", True), (None, False)], ids=["message-timed-out", "no-report"]
+)
+def test_an_uncertain_write_raises_delivery_uncertain_error_with_its_event_id(
+    code, deliver, mocker, context, attribution
+):
+    mocker.patch("attribution_blueprint.connectors.outputs.kafka.connector.uuid4", return_value=UUID(EVENT_ID))
+    output = KafkaOutput(producer=FakeProducer(delivery_error(code), deliver), topic="results")
+    with pytest.raises(DeliveryUncertainError) as caught:
+        output.write(context, attribution)
+    assert caught.value.reference == OutputReference(EVENT_ID)
+
+
+def test_an_uncertain_write_is_caught_as_a_blueprint_component_error(context, attribution):
+    """One except clause catches every Blueprint component error, an uncertain Kafka delivery included."""
+    output = KafkaOutput(producer=FakeProducer(deliver=False), topic="results")
+    with pytest.raises(BlueprintComponentError, match="unconfirmed"):
+        output.write(context, attribution)
+
+
+def test_a_write_after_an_uncertain_one_returns_the_reference_of_its_own_record(mocker, context, attribution):
+    """The earlier record's late delivery report, in the same flush, does not become this write's reference."""
+    mocker.patch(
+        "attribution_blueprint.connectors.outputs.kafka.connector.uuid4",
+        side_effect=[UUID(EVENT_ID), UUID(NEXT_EVENT_ID)],
+    )
+    producer = FakeProducer(deliver=False)
+    output = KafkaOutput(producer=producer, topic="results")
+    with pytest.raises(DeliveryUncertainError):
+        output.write(context, attribution)
+    producer.deliver = True
+    reference = output.write(context, attribution)
+    assert reference == KafkaOutputReference(NEXT_EVENT_ID, topic="results", partition=1, offset=1)
+
+
+def test_close_with_records_pending_raises_delivery_uncertain_error_without_a_reference(context, attribution):
+    producer = FakeProducer(deliver=False)
+    output = KafkaOutput(producer=producer, topic="results")
+    with pytest.raises(DeliveryUncertainError):
+        output.write(context, attribution)
+    with pytest.raises(DeliveryUncertainError, match="pending") as caught:
+        output.close()
+    assert caught.value.reference is None
 
 
 @pytest.mark.parametrize("operation", ["produce", "flush"])
@@ -491,8 +556,10 @@ def test_non_failure_verdicts_with_empty_evidence_are_published(terminal_state, 
 @pytest.mark.parametrize("extra_bytes", [-1, 0])
 def test_encoded_event_size_boundary(extra_bytes, mocker, context):
     """Measure encoded JSON bytes; an event exactly at the limit is permitted."""
-    mocker.patch("attribution_blueprint.connectors.outputs.kafka.connector._event", return_value={"data": "é"})
-    encoded = b'{"data":"\\u00e9"}'
+    mocker.patch(
+        "attribution_blueprint.connectors.outputs.kafka.connector._event", return_value={"id": "event-1", "data": "é"}
+    )
+    encoded = b'{"id":"event-1","data":"\\u00e9"}'
     producer = FakeProducer()
     output = KafkaOutput(producer=producer, topic="results", max_message_bytes=len(encoded) + extra_bytes)
     if extra_bytes < 0:

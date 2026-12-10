@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from attribution_blueprint.connectors.outputs.sqlite import SCHEMA_VERSION, SQLiteOutput
+from attribution_blueprint.connectors.outputs.sqlite import SCHEMA_VERSION, SQLiteOutput, SQLiteOutputReference
 
 
 def _make_context(
@@ -227,6 +227,25 @@ def test_duplicate_started_at_appends_both_verdicts(tmp_path, mocker):
         conn.close()
     assert run_count == 2
     assert outcomes == ["Fail User", "Fail InfraHW"]
+
+
+def test_each_write_returns_the_reference_of_the_rows_it_stored(tmp_path, mocker):
+    """A started_at collision stores the second run under a new ID, and its write returns that ID."""
+    db = tmp_path / "out.db"
+    out = SQLiteOutput(str(db))
+    mocker.patch("attribution_blueprint.connectors.outputs.sqlite._now", return_value="2026-05-01T00:00:00+00:00")
+    first = out.write(_make_context(), {"verdict": {"attribution_outcome": "Fail User"}})
+    second = out.write(_make_context(), {"verdict": {"attribution_outcome": "Fail InfraHW"}})
+    out.close()
+
+    conn = _connect(db)
+    try:
+        rows = conn.execute("SELECT id, execution_context_id FROM attribution_run ORDER BY started_at").fetchall()
+    finally:
+        conn.close()
+    (first_run, first_context), (second_run, second_context) = rows
+    assert first == SQLiteOutputReference(first_run, execution_context_id=first_context)
+    assert second == SQLiteOutputReference(second_run, execution_context_id=second_context)
 
 
 @pytest.mark.parametrize(

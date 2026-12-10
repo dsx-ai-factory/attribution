@@ -14,6 +14,7 @@ from attribution_blueprint.connectors.outputs.kafka.connector import (
     KafkaDeliveryUncertainError,
     KafkaOutput,
     KafkaOutputError,
+    KafkaOutputReference,
     _validate_options,
 )
 from attribution_blueprint.exceptions import MCAError
@@ -96,4 +97,4 @@ _registry.register_component(
     build=_build,
 )
 
-__all__ = ["KafkaDeliveryUncertainError", "KafkaOutput", "KafkaOutputError"]
+__all__ = ["KafkaDeliveryUncertainError", "KafkaOutput", "KafkaOutputError", "KafkaOutputReference"]
