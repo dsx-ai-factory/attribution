@@ -263,7 +263,7 @@ that of a `skipped` pass, has no counts.
 
 | Code | Meaning |
 | --- | --- |
-| `exception` | The pass raised an error that no other code names, or an exception other than an interrupt, such as `SystemExit`. |
+| `exception` | The pass raised an error that no other code names. |
 | `missing_file` | A file that the pass needed does not exist, such as the `sacct` program. |
 | `permission_denied` | The pass was not allowed to read or run something that it needed. |
 | `timeout` | An operation that the pass waited on timed out. |
