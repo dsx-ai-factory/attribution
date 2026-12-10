@@ -26,6 +26,7 @@ from attribution_lib.event_helpers import query_events_with_source
 from attribution_lib.events import BAD_PAIR_EVENT_TYPES, EventStream, sql_placeholders
 from attribution_lib.failed_node_provenance import FailedNodeResolution
 from common.megatron import get_pytorch_timeout_minutes
+from common.xid_errors import format_xid_with_subcode
 from attribution_lib.hooks import multihooks, singlehooks
 from attribution_lib.job_info import NVRX_TAG, JobInfo, Scheduler
 from attribution_lib.node_not_responding_provenance import NodeNotRespondingProvenance
@@ -173,7 +174,7 @@ _REFINER_ORDER = [
     "Gb200PriorityRootCause",
     "_reserved_final_2",
     # After every pre-outcome cleanup, so it sees each cascade symptom's final sources.
-    "CudaOomTeardownCascade",
+    "AppErrorTeardownCascade",
     # DAG cascade pruning operates on the refined set, not the original
     "DagCascadePruning",
     # Reads the refined symptoms and changes drops bad pairs. It must run before
@@ -2375,93 +2376,246 @@ def nvrx_failure_user_cause_cascade(context: RefinerContext):
         errors.discard("NVRx detected failure")
 
 
-_CUDA_OOM_SYMPTOM = "cudaError out of memory"
-_CUDA_OOM_CASCADE_PREFIXES = ("XID-45-", "cudaErrorLaunchFailure", "NV_ERR_INVALID_STATE")
+# Errors with which a rank fails on its own. When one of them ends a rank, its peers are
+# torn down and log the GPU errors below on other nodes. A kill signal, a cancellation or
+# a preemption is not listed: ExternalTerminationCascade handles teardown after those.
+_APPLICATION_ERROR_PREFIXES = (
+    "cudaError out of memory",
+    RegisteredSymptoms.USER_TASK_OOM_KILL.value,
+    "Python Exception",
+    RegisteredSymptoms.S3_EXCEPTION.value,
+    RegisteredSymptoms.DATA_LOADER_EXCEPTION.value,
+    RegisteredSymptoms.TERMINATE_CALLED.value,
+    "Application error reported by Megatron",
+    RegisteredSymptoms.MEGATRON_CHECKPOINTING_EXCEPTION.value,
+    "Missing key in checkpoint",
+)
+# A kill signal can make a process print a traceback, kill DataLoader workers or call
+# std::terminate. When the job was stopped from outside, these do not count.
+_SIGNAL_PRONE_APPLICATION_ERRORS = frozenset(
+    {
+        "Python Exception",
+        RegisteredSymptoms.DATA_LOADER_EXCEPTION.value,
+        RegisteredSymptoms.TERMINATE_CALLED.value,
+    }
+)
+_STOPPED_FROM_OUTSIDE_STATES = frozenset({"PREEMPTED", "TIMEOUT", "CANCELLED", "REQUEUED"})
+# Logged whenever a process that holds a GPU goes away, so they follow any rank failure.
+_APP_ERROR_TEARDOWN_PREFIXES = ("XID-45-", "cudaErrorLaunchFailure", "NV_ERR_INVALID_STATE")
+_CUDA_ERROR_CONTAINED = RegisteredSymptoms.CUDA_ERROR_CONTAINED.value
+# Errors a GPU logs when a peer's NVLink-mapped memory goes away mid-collective: XID 145
+# RLW_RXPIPE status 0x8 and XID 137 on the receiving GPU, XID 94 on the sender, and
+# cudaErrorContained in the application. XID 94 is also a genuine contained memory error,
+# so these count as teardown only when RXPIPE 0x8 or XID 137 marks the episode.
+_NVLINK_TEARDOWN_SYMPTOMS = frozenset({_XID145_RXPIPE_SYMPTOM, *_XID145_RXPIPE_COMPANIONS, _CUDA_ERROR_CONTAINED})
+_NVLINK_TEARDOWN_MARKERS = frozenset({_XID145_RXPIPE_SYMPTOM, "XID-137-NVLINK_PRIV_ERR"})
+_XID145_PREFIX = "XID-145-"
 _USERBUFFER_TIMEOUT = RegisteredSymptoms.USER_BUFFER_TIMEOUT.value
 _PUSHRECV = "pushrecv"
-# Peers tear down seconds after the OOM (4 to 38 s in the jobs checked). 150 s, as in
-# _EXTERNAL_TERMINATION_WINDOW, covers a slower teardown and log delivery, while a
-# peer's own failure after an OOM the job survived stays bad.
-_CUDA_OOM_CASCADE_WINDOW = timedelta(seconds=150)
+# Peers tear down seconds after the application error (4 to 38 s in the jobs checked).
+# 150 s, as in _EXTERNAL_TERMINATION_WINDOW, covers a slower teardown and log delivery,
+# while a peer's own failure after an error the job survived stays bad.
+_APP_ERROR_TEARDOWN_WINDOW = timedelta(seconds=150)
+# Application and kernel logs are separate streams. An application error on a node that
+# logged an NVLink error up to 1 s after it may be reporting that error, not causing it.
+_APP_ERROR_CLOCK_SKEW = timedelta(seconds=1)
 
 
-def _oom_times(sources: SourceSet[str]) -> list[datetime]:
-    """Return the sorted timestamps of a CUDA OOM's timed sources."""
-    return sorted(source.time for source in sources if source.time is not None)
+def _is_nvlink_teardown(symptom: str, source: Source) -> bool:
+    """Return whether a source is an error that a peer's NVLink teardown can cause.
 
+    Args:
+        symptom: The symptom the source belongs to.
+        source: The source to check.
 
-def _follows_oom(sources: SourceSet[str], oom_times: list[datetime]) -> bool:
-    """Return whether every source falls within the teardown window of some CUDA OOM.
-
-    Every source must be timed and at or after an OOM, within
-    ``_CUDA_OOM_CASCADE_WINDOW`` of it. A symptom with any untimed source is kept,
-    because the OOM cannot be shown to explain that source.
+    Returns:
+        True for the RXPIPE 0x8, XID 137, XID 94 and cudaErrorContained symptoms, and for
+        a source of another XID 145 symptom, such as ``XID-145-MultiCategory``, whose line
+        decodes to RXPIPE 0x8.
     """
-    if not sources:
+    if symptom in _NVLINK_TEARDOWN_SYMPTOMS:
+        return True
+    return symptom.startswith(_XID145_PREFIX) and format_xid_with_subcode(145, source.datum) == _XID145_RXPIPE_SYMPTOM
+
+
+def _stopped_from_outside(symptoms: SymptomSet[str], job_info: Optional[JobInfo]) -> bool:
+    """Return whether the scheduler, an operator or a user stopped the job."""
+    if any(marker in symptoms for marker in _TERMINATION_MARKERS):
+        return True
+    if job_info is None:
         return False
-    for source in sources:
-        if source.time is None:
-            return False
-        # The latest OOM at or before this source is the only one that can explain it.
-        index = bisect_left(oom_times, source.time)
-        if index < len(oom_times) and oom_times[index] == source.time:
-            continue
-        if index == 0 or source.time - oom_times[index - 1] > _CUDA_OOM_CASCADE_WINDOW:
-            return False
-    return True
+    if job_info.attributed_cancellation is not None:
+        return True
+    # Raw Slurm states can carry decorations such as "CANCELLED by 0" or "CANCELLED+".
+    state = (job_info.state or "").partition(" ")[0].rstrip("+").upper()
+    return state in _STOPPED_FROM_OUTSIDE_STATES
 
 
-def _oom_teardown_symptoms(symptoms: SymptomSet[str]) -> list[str]:
-    """Return the teardown symptoms that every source places after a timed CUDA OOM."""
-    if _CUDA_OOM_SYMPTOM not in symptoms:
-        return []
-    oom_times = _oom_times(symptoms[_CUDA_OOM_SYMPTOM])
-    if not oom_times:
-        return []
-    return [
-        symptom
-        for symptom in symptoms.symptoms()
-        if symptom.startswith(_CUDA_OOM_CASCADE_PREFIXES) and _follows_oom(symptoms[symptom], oom_times)
+@dataclass(frozen=True)
+class _AppErrorTimes:
+    """Times of the application errors that can explain later teardown symptoms.
+
+    Attributes:
+        all: Sorted times of every timed application error.
+        nvlink: Sorted times of those that can also explain an NVLink teardown: the
+            error's node logged no NVLink teardown error in the window before it.
+    """
+
+    all: list[datetime]
+    nvlink: list[datetime]
+
+
+def _app_error_times(
+    symptoms: SymptomSet[str], my_bad_nodes: Optional[JobNodeAttributions], job_info: Optional[JobInfo]
+) -> _AppErrorTimes:
+    """Return the times of the application errors that can explain teardown symptoms.
+
+    Args:
+        symptoms: Job-level symptoms.
+        my_bad_nodes: Per-node attributions, used to find the node of each error.
+        job_info: The job, used to tell whether it was stopped from outside.
+
+    Returns:
+        The sorted times of every timed application error, and of those that can also
+        explain an NVLink teardown.
+    """
+    stopped = _stopped_from_outside(symptoms, job_info)
+    errors = [
+        source
+        for symptom, sources in symptoms.items()
+        if symptom.startswith(_APPLICATION_ERROR_PREFIXES)
+        and not (stopped and symptom in _SIGNAL_PRONE_APPLICATION_ERRORS)
+        for source in sources
+        if source.time is not None
     ]
+    if not errors:
+        return _AppErrorTimes(all=[], nvlink=[])
+
+    # Interesting sources count: earlier refiners demote XID 137 and XID 94 next to RXPIPE 0x8.
+    source_nodes: dict[Source, set[str]] = defaultdict(set)
+    nvlink_times: dict[Optional[str], list[datetime]] = defaultdict(list)
+    for node, group in my_bad_nodes.symptom_groups() if my_bad_nodes is not None else ():
+        for symptom, sources in group.all_items():
+            for source in sources.all_sources():
+                if node is not None:
+                    source_nodes[source].add(node)
+                if source.time is not None and _is_nvlink_teardown(symptom, source):
+                    nvlink_times[node].append(source.time)
+    every_nvlink_time = [time for times in nvlink_times.values() for time in times]
+
+    def explains_nvlink(error: Source) -> bool:
+        nodes = source_nodes.get(error)
+        times = [time for node in nodes for time in nvlink_times[node]] if nodes else every_nvlink_time
+        return not any(
+            error.time - _APP_ERROR_TEARDOWN_WINDOW <= time <= error.time + _APP_ERROR_CLOCK_SKEW for time in times
+        )
+
+    return _AppErrorTimes(
+        all=sorted(error.time for error in errors),
+        nvlink=sorted(error.time for error in errors if explains_nvlink(error)),
+    )
 
 
-def _pushrecv_follows_oom(symptoms: SymptomSet[str], my_bad_nodes: JobNodeAttributions | None) -> bool:
-    """Return whether every pushrecv source, on the job and on every node, follows a timed CUDA OOM.
+def _in_app_error_window(time: Optional[datetime], error_times: list[datetime]) -> bool:
+    """Return whether a time is at or after an application error, within the teardown window."""
+    if time is None:
+        return False
+    # The latest error at or before this time is the only one that can explain it.
+    index = bisect_left(error_times, time)
+    if index < len(error_times) and error_times[index] == time:
+        return True
+    return index > 0 and time - error_times[index - 1] <= _APP_ERROR_TEARDOWN_WINDOW
+
+
+def _follows_app_error(sources: SourceSet[str], error_times: list[datetime]) -> bool:
+    """Return whether every source falls within the teardown window of some application error.
+
+    A symptom with any untimed source is kept, because the error cannot be shown to
+    explain that source.
+    """
+    return bool(sources) and all(_in_app_error_window(source.time, error_times) for source in sources)
+
+
+def _app_error_teardown_symptoms(symptoms: SymptomSet[str], times: _AppErrorTimes) -> list[str]:
+    """Return the teardown symptoms that every source places after an application error.
+
+    Args:
+        symptoms: Job-level symptoms.
+        times: Times of the application errors.
+
+    Returns:
+        The XID 45, launch failure and NV_ERR_INVALID_STATE symptoms that follow any
+        application error, and, when RXPIPE 0x8 or XID 137 follows one, the NVLink
+        teardown symptoms that follow an error whose node logged none of them first.
+    """
+    if not times.all:
+        return []
+    nvlink_marked = any(
+        _in_app_error_window(source.time, times.nvlink)
+        for symptom, sources in symptoms.all_items()
+        if symptom in _NVLINK_TEARDOWN_MARKERS
+        for source in sources.all_sources()
+    )
+    teardown = []
+    for symptom, sources in symptoms.items():
+        if symptom.startswith(_APP_ERROR_TEARDOWN_PREFIXES):
+            if _follows_app_error(sources, times.all):
+                teardown.append(symptom)
+        elif (
+            nvlink_marked
+            and all(_is_nvlink_teardown(symptom, source) for source in sources)
+            and _follows_app_error(sources, times.nvlink)
+        ):
+            teardown.append(symptom)
+    return teardown
+
+
+def _pushrecv_follows_app_error(
+    symptoms: SymptomSet[str], my_bad_nodes: Optional[JobNodeAttributions], error_times: list[datetime]
+) -> bool:
+    """Return whether every pushrecv source, on the job and on every node, follows an application error.
 
     SimpleSymptomCascades renames pushrecv to UserBuffer timeout on the job with a
     single source, while the nodes keep pushrecv with every source, so both are checked.
     """
-    if _CUDA_OOM_SYMPTOM not in symptoms:
+    if not error_times:
         return False
-    oom_times = _oom_times(symptoms[_CUDA_OOM_SYMPTOM])
     sources = [symptoms[_USERBUFFER_TIMEOUT]] if _USERBUFFER_TIMEOUT in symptoms else []
     if my_bad_nodes is not None:
         sources.extend(errors[_PUSHRECV] for _node, errors in my_bad_nodes.symptom_groups() if _PUSHRECV in errors)
-    return bool(sources) and all(_follows_oom(source_set, oom_times) for source_set in sources)
+    return bool(sources) and all(_follows_app_error(source_set, error_times) for source_set in sources)
 
 
 @refiner_def(
-    name="CudaOomTeardownCascade",
+    name="AppErrorTeardownCascade",
     author="NVIDIA Attribution team",
-    priority=_priority("CudaOomTeardownCascade"),
+    priority=_priority("AppErrorTeardownCascade"),
 )
-def cuda_oom_teardown_cascade(context: RefinerContext):
-    """Discard XID 45, launch failure, NV_ERR_INVALID_STATE and pushrecv that follow a CUDA OOM.
+def app_error_teardown_cascade(context: RefinerContext):
+    """Discard the GPU teardown that follows an application error.
 
-    When one rank runs out of GPU memory, its peers are torn down and log XID 45,
-    cudaErrorLaunchFailure and NV_ERR_INVALID_STATE on other nodes, and a peer stuck
-    in a user-buffer receive logs pushrecv. Each turned a user OOM into Fail
-    MultiCategory. A symptom is discarded, from the job and from every node, only
-    when every one of its sources is timed and falls within the teardown window after
-    some CUDA OOM. An XID 45 that came before any OOM, long after every OOM, or
-    without a timestamp is kept.
+    When one rank fails on its own, for example with a CUDA OOM, a Python exception or
+    an S3 error, its peers are torn down. They log XID 45, cudaErrorLaunchFailure and
+    NV_ERR_INVALID_STATE on other nodes, and a peer stuck in a user-buffer receive logs
+    pushrecv. Where GPUs on different nodes share memory over NVLink, the peers also log
+    XID 145 RLW_RXPIPE status 0x8, XID 137 and XID 94, and fail with cudaErrorContained.
+    Each of these outranked the application error, so a user failure came out as a
+    GPU failure with healthy nodes marked bad.
+
+    A symptom is discarded, from the job and from every node, only when every one of
+    its sources is timed and falls within the teardown window after some application
+    error. NVLink teardown symptoms also need RXPIPE 0x8 or XID 137 after the error, and
+    an error whose own node logged an NVLink teardown error shortly before it does not
+    count, because it may be reporting a real fault. Teardown that came before any
+    application error, long after every one, or without a timestamp is kept.
     """
     symptoms = context.symptoms
     if symptoms is None:
         return
-    cascade = _oom_teardown_symptoms(symptoms)
+    times = _app_error_times(symptoms, context.my_bad_nodes, context.job_info)
+    cascade = _app_error_teardown_symptoms(symptoms, times)
     node_cascade = list(cascade)
-    if _pushrecv_follows_oom(symptoms, context.my_bad_nodes):
+    if _pushrecv_follows_app_error(symptoms, context.my_bad_nodes, times.all):
         cascade.append(_USERBUFFER_TIMEOUT)
         node_cascade.append(_PUSHRECV)
     for symptom in cascade:
@@ -2477,16 +2631,18 @@ def cuda_oom_teardown_cascade(context: RefinerContext):
 def xid_generic_cleanup(context: RefinerContext):
     """When specific XID/ECC/Row Remap is present, discard generic symptoms.
 
-    An XID that CudaOomTeardownCascade will discard as OOM teardown does not count,
-    so it cannot hide an independent ECC error.
+    An XID that AppErrorTeardownCascade will discard as teardown after an
+    application error does not count, so it cannot hide an independent ECC error.
     """
     symptoms = context.symptoms
     if symptoms is None:
         return
 
-    oom_teardown = set(_oom_teardown_symptoms(symptoms))
+    teardown = set(
+        _app_error_teardown_symptoms(symptoms, _app_error_times(symptoms, context.my_bad_nodes, context.job_info))
+    )
     for sym in symptoms.symptoms():
-        if sym in oom_teardown:
+        if sym in teardown:
             continue
         if sym.startswith("XID-") or "Row Remap" in sym or "Page Retirement" in sym:
             # discard more general symptom
