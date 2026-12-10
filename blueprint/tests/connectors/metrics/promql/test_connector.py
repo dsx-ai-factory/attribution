@@ -490,6 +490,7 @@ def test_an_empty_query_set_runs_no_query_and_returns_no_observations(mocker):
     mocker.patch("requests.Session.post", side_effect=[])
     conn = PromQLMetricsConnector(endpoint="https://prom.example", cluster="c", templates={Source.NODE_METRICS: {}})
     assert conn.collect(_ctx()) == []
+    assert conn.not_queried
 
 
 _NO_RESULT = "returned success without a result list"

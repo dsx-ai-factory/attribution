@@ -149,11 +149,11 @@ class PromQLMetricsConnector:
         propagates; otherwise such a failure or a skipped template raises PartialCollectionError with the
         observations. Time-validation, context-cluster and sample-conversion exceptions propagate.
 
-        Each call first resets ``not_queried`` and ``first_failure``. It then sets ``not_queried`` when the context
-        has no nodes, so no query runs, and ``first_failure`` to the error of the first query that failed while
-        another query answered.
+        Each call first resets ``not_queried`` and ``first_failure``. It then sets ``not_queried`` when the source has
+        no query template or the context has no nodes, so no query runs, and ``first_failure`` to the error of the
+        first query that failed while another query answered.
         """
-        self.not_queried, self.first_failure = False, None
+        self.not_queried, self.first_failure = not self._templates, None
         # Drop empty strings: `re.escape("")` is `""`, which would render the
         # selector as `net_host_name=~""` and match every series in the cluster.
         nodes = [n for n in (context.get("nodes") or []) if n]
