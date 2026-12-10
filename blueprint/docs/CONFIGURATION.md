@@ -988,12 +988,11 @@ On the built-in scrape endpoint they are `attribution_pass_running` and
 Each configuration has 4 `running` series. The duration bucket bounds are
 0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800 and 3600 seconds.
 
-`attribution.pass.running` shows the stage of the pass from right after its
-`pass_started` record: `discover` until its first execution starts, then the
-stage of the execution in processing, and after an execution ends, the stage
-that it ended in until the next execution starts. While the pass closes its
-outputs, it is `output`. Right after its `pass_finished` record, every stage
-is 0. It shows where a pass that stopped advancing waits.
+`attribution.pass.running` shows the stage that the `stage_ms` of the pass
+counts it in, as [Stage durations](./operational_status.md#stage-durations)
+gives it, from right after its `pass_started` record. Right after its
+`pass_finished` record, every stage is 0. It shows where a pass that stopped
+advancing waits.
 
 `attribution.stage.duration` records the
 [stage durations](./operational_status.md#stage-durations) of the records, in
