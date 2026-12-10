@@ -28,17 +28,21 @@ from ....test_telemetry import points
 FIXTURE = Path(__file__).parents[3] / "fixtures" / "kafka_attribution_result.json"
 
 
-def delivered(offset):
-    """Stand in for the native Message that the client passes to a delivery report, on partition 1."""
-    return SimpleNamespace(partition=lambda: 1, offset=lambda: offset)
+def delivered(offset, partition=1):
+    """Stand in for the native Message that the client passes to a delivery report, on partition 1 by default."""
+    return SimpleNamespace(partition=lambda: partition, offset=lambda: offset)
 
 
 class FakeProducer:
-    """Deliver only from flush(), which returns the count of queued records; the Nth delivered is at offset N - 1."""
+    """Deliver only from flush(), which returns the count of queued records.
 
-    def __init__(self, error=None, deliver=True):
+    The Nth delivered record's report carries report(N - 1), by default a Message at offset N - 1.
+    """
+
+    def __init__(self, error=None, deliver=True, report=delivered):
         self.error = error
         self.deliver = deliver
+        self.report = report
         self.queued = []
         self.messages = []
         self.flushes = []
@@ -51,7 +55,7 @@ class FakeProducer:
         if self.deliver:
             for topic, record in self.queued:
                 self.messages.append((topic, record))
-                record["on_delivery"](self.error, delivered(len(self.messages) - 1))
+                record["on_delivery"](self.error, self.report(len(self.messages) - 1))
             self.queued.clear()
         return len(self.queued)
 
@@ -116,11 +120,30 @@ def test_result_matches_rfc_and_waits_for_delivery(rfc, context, attribution):
     assert attribution == original
 
 
-def test_an_acknowledged_write_returns_the_event_id_and_the_reported_position(context, attribution):
-    producer = FakeProducer()
+@pytest.mark.parametrize(
+    "partition,offset,native,expected",
+    [
+        pytest.param(1, 0, False, (1, 0), id="position"),
+        pytest.param(None, None, False, (None, None), id="no-position"),
+        pytest.param(-1, -1001, True, (None, None), id="native-no-position"),
+    ],
+)
+def test_an_acknowledged_write_returns_the_event_id_and_the_reported_position(
+    partition, offset, native, expected, context, attribution
+):
+    """A report without a position gives None; the native client reports partition -1 and offset -1001 as None."""
+    message = delivered(offset, partition)
+    if native:
+        # 2.13 is the first client release that can build a Message outside a delivery report.
+        message = pytest.importorskip("confluent_kafka", minversion="2.13").Message(
+            topic="results", partition=partition, offset=offset
+        )
+    producer = FakeProducer(report=lambda _offset: message)
     reference = KafkaOutput(producer=producer, topic="results").write(context, attribution)
     [(_, record)] = producer.messages
-    assert reference == KafkaOutputReference(json.loads(record["value"])["id"], topic="results", partition=1, offset=0)
+    assert reference == KafkaOutputReference(
+        json.loads(record["value"])["id"], topic="results", partition=expected[0], offset=expected[1]
+    )
 
 
 @pytest.mark.parametrize(
