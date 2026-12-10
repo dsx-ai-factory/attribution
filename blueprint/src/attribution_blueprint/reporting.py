@@ -117,25 +117,17 @@ class ReportingSettings:
             return None
         if "installation_id" not in section:
             raise MCAError("reporting.installation_id is required when any reporting setting is set")
+        from attribution_blueprint.mca import _coerce_int  # here, since mca imports this module
+
+        heartbeat_seconds = section.get("heartbeat_seconds", DEFAULT_HEARTBEAT_SECONDS)
+        with suppress(MCAError):  # __post_init__ rejects a value that is not an integer, without quoting it
+            heartbeat_seconds = _coerce_int(heartbeat_seconds, "reporting.heartbeat_seconds")
         return cls(
             installation_id=section["installation_id"],
             path=section.get("path"),
             log_file=section.get("log_file"),
-            heartbeat_seconds=_whole_number(section.get("heartbeat_seconds", DEFAULT_HEARTBEAT_SECONDS)),
+            heartbeat_seconds=heartbeat_seconds,
         )
-
-
-def _whole_number(value: object) -> object:
-    """Return text of ASCII digits, as the environment and --connector give a number, as an int.
-
-    Any other value is returned unchanged, for ``ReportingSettings`` to accept or reject.
-    """
-    if not (isinstance(value, str) and value.isascii() and value.isdigit()):
-        return value
-    try:
-        return int(value)
-    except ValueError:  # more digits than Python converts to an int, which no valid value has
-        return value
 
 
 def _serialized(method: Callable[..., None]) -> Callable[..., None]:
