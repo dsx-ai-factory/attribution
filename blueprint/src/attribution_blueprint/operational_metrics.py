@@ -18,7 +18,7 @@ from loguru import logger
 from opentelemetry import metrics
 from opentelemetry.metrics import CallbackOptions, Observation
 
-from attribution_blueprint.operations import ReasonCode, Stage
+from attribution_blueprint.operations import OperationalRecord
 
 # The label value for a field that the pass_finished record leaves out.
 NO_VALUE = "none"
@@ -105,9 +105,11 @@ class PassMetrics:
         _last_started.set(time.time(), self._labels)
 
     @_contained
-    def finished(self, status: str, *, reason: ReasonCode | None, stage: Stage | None) -> None:
-        """Count the pass by how its pass_finished record says it ended, and set the time it ended under its status."""
-        reason_label = NO_VALUE if reason is None else reason
-        stage_label = NO_VALUE if stage is None else stage
+    def finished(self, record: OperationalRecord) -> None:
+        """Count the pass by how its pass_finished ``record`` says it ended, and set the time it ended under its status."""
+        status = record["status"]
+        reason = record.get("reason")
+        reason_label = NO_VALUE if reason is None else reason["code"]
+        stage_label = record.get("stage", NO_VALUE)
         _passes.add(1, {**self._labels, "status": status, "reason": reason_label, "stage": stage_label})
         _last_finished.set(time.time(), {**self._labels, "status": status})
