@@ -71,6 +71,15 @@ class AttributorWorkloadInfoV2(HashableModel):
     username: str
     last_tflops_time: Optional[datetime] = None
     framework: str
+    address_nodes: dict[str, str] | None = Field(
+        default=None,
+        description=(
+            "IP addresses mapped to node names. Rules that find an IP in a log line, such as the `ip=` "
+            "of a Ray prefix or an NCCL peer address, use it to name that IP's node. Keys must be IPv4 "
+            "or IPv6 addresses and values non-empty; a value need not be in `nodes`. Hostnames declared "
+            "in `resources` are not looked up in it."
+        ),
+    )
 
 
 class AttributorInfoV2(HashableModel):
@@ -114,6 +123,8 @@ class AttributorInfoV2(HashableModel):
             builder.time_limit(w.time_limit)
         if w.failed_node is not None:
             builder.failed_node(w.failed_node)
+        if w.address_nodes:
+            builder.address_nodes(w.address_nodes)
         return builder.build()
 
 
