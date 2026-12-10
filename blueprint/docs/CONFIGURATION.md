@@ -740,7 +740,7 @@ reporting.
 | `installation_id` | Yes, to turn reporting on | None | Stable ID of this deployment, such as `example-slurm`. |
 | `path` | No | None | Processing-path label, such as `production` or `test`. Without it, records have no path label, which does not mean `production`. |
 | `log_file` | No | Standard error | File that records are appended to. Without it, records go to standard error, among Blueprint's own log lines. |
-| `heartbeat_seconds` | No | `60` | Seconds between heartbeat records while a pass runs: an integer from 10 to 3600. |
+| `heartbeat_seconds` | No | `60` | Seconds between heartbeat records while a pass runs. |
 
 ```toml
 [reporting]
@@ -766,9 +766,8 @@ Values that Blueprint accepts:
   file invalid TOML: a later run of it stops Blueprint with exit code 2. To
   recover, remove the appended record lines from that file, or restore it, and
   set `log_file` to a file that Blueprint does not read.
-- `heartbeat_seconds` is an integer from 10 to 3600. Text of ASCII digits,
-  such as `"30"` from the environment or `--connector`, is read as a number.
-  `0` is invalid: heartbeats cannot be turned off while reporting is on.
+- `heartbeat_seconds` is an integer from 10 to 3600. `0` is invalid:
+  heartbeats cannot be turned off while reporting is on.
 - `path`, `log_file` or `heartbeat_seconds` without `installation_id` is
   invalid.
 
