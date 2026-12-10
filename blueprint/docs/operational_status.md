@@ -40,10 +40,7 @@ This page defines the record format. Its values and code are in
 When `[reporting] installation_id` is set, as
 [`[reporting]`](./CONFIGURATION.md#reporting) describes, Blueprint writes a
 `pass_started` record at the start of each pass and a `pass_finished` record
-when the pass ends. When a configuration fails, the configurations after it
-in the same command never run, and each of them whose own settings turn
-reporting on gets one `pass_finished` record with status `skipped`. Blueprint
-writes no other kind of record.
+when the pass ends. It writes no other kind of record.
 [How Blueprint ends a pass](#how-blueprint-ends-a-pass) gives the
 `pass_finished` record of each way that a pass ends. With metrics on,
 Blueprint also counts each `pass_finished` record in `attribution.passes`,
@@ -286,21 +283,8 @@ a counter that adds up the events of every pass of the process, while
 `skipped_events` gives those of one pass. `redeliveries` and `superseded` have
 no metric.
 
-Other things that discovery leaves out are not counted as skipped, and change
-no count. For example:
-
-- KAI leaves out a PodGroup that no supported workload owns, or whose owner
-  it does not find with the UID that the PodGroup names, and logs it at info
-  level.
-- Kueue and KAI return nothing for a requested ID that the Kubernetes API
-  answers with 404 Not Found and no retained history holds, and log nothing.
-- Slurm leaves out a step row whose suffix is not a number, and logs it at
-  debug level, and a row without a usable `Start` and `End`, such as that of
-  a pending job, or without a SLUID, and logs it at warning level.
-
-A left-out item that can hide work, such as a KAI owner that discovery is not
-allowed to read, makes discovery incomplete instead: the pass then ends
-`failed` with `discovery_incomplete`, and `discovered` is `null`.
+Items that other execution context adapters leave out of discovery are not
+counted; one that can hide work makes discovery incomplete instead.
 
 ## Unmeasured counts
 
@@ -385,11 +369,9 @@ adapters query nothing, so their pass is `no_work` whatever the jobs of the
 cluster.
 
 [`[reporting]`](./CONFIGURATION.md#reporting) says which configurations get a
-`skipped` record. A configuration that fails before its pass starts has no
-record of its own: only the configurations after it get `skipped` records.
-Blueprint writes them right after the configuration fails, so a process killed
-before then leaves none. After an interrupt, the configurations after the
-interrupted one get no record.
+`skipped` record. Blueprint writes them right after the configuration fails,
+so a process killed before then leaves none. After an interrupt, the
+configurations after the interrupted one get no record.
 
 ## Examples
 

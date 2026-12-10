@@ -769,17 +769,16 @@ value.
 
 When a configuration fails, the configurations after it in the same command
 do not run. Each of them whose own settings turn reporting on gets one
-`pass_finished` record with status `skipped`. Its settings come from the CLI,
-the environment and its TOML file, in the same order as when it runs. A
-configuration whose TOML file cannot be read or parsed, including one with an
-unknown key or component or a section of the wrong shape, or whose
-`[reporting]` settings are invalid, gets no record. An unexpected error while
-its settings are read also leaves it without a record, and Blueprint logs a
-warning that names only the error class. The values of its other settings are
-not checked, and Blueprint logs none of them. The exit code stays that of the
-configuration that failed. A configuration that fails before its pass starts,
-such as one with an invalid setting, has no record of its own: only the
-configurations after it get `skipped` records.
+`pass_finished` record with status `skipped`, as
+[How Blueprint ends a pass](./operational_status.md#how-blueprint-ends-a-pass)
+shows. Its settings come from the CLI, the environment and its TOML file, in
+the same order as when it runs. A configuration whose TOML file cannot be read
+or parsed, including one with an unknown key or component or a section of the
+wrong shape, or whose `[reporting]` settings are invalid, gets no record. An
+unexpected error while its settings are read also leaves it without a record,
+and Blueprint logs a warning that names only the error class. The values of
+its other settings are not checked, and Blueprint logs none of them. The exit
+code stays that of the configuration that failed.
 
 The records carry the configuration file name without `.toml` as `config`,
 such as `hourly` for `hourly.toml`. The name follows the label rules. When it
@@ -870,9 +869,7 @@ To read them:
   series of the configuration with the highest value.
 - A pass that started and has not ended has a `last_started` later than every
   `last_finished` of its configuration.
-- A configuration that never ran, because an earlier configuration of the same
-  command failed, is counted in `attribution.passes` with `status="skipped"`
-  and sets neither gauge.
+- A `skipped` pass is counted in `attribution.passes` and sets neither gauge.
 - While the process runs, also while a pass hangs, the gauges it set are in
   every scrape and every push. A killed process sends nothing more, so its pass
   never ends in the metrics: the scrape target is down, or no more values are
