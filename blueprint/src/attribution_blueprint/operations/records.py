@@ -8,7 +8,7 @@ Field reference: ``blueprint/docs/operational_status.md``.
 
 import re
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Collection
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import NamedTuple, NotRequired, TypedDict, TypeGuard, cast
@@ -445,8 +445,10 @@ def _measured_counts_problems(field: str, value: object, names: Collection[str])
     ]
 
 
-def _named_counts_problems(field: str, value: Mapping[object, object], names: Collection[str]) -> list[str]:
+def _named_counts_problems(field: str, value: object, names: Collection[str]) -> list[str]:
     """Return the problems of ``value``, the object of ``field`` that holds a count for each of some ``names``."""
+    if not isinstance(value, dict):
+        return [f"{field} must be an object"]
     problems: list[str] = []
     for name, count in value.items():
         choice = _as_choice(name, names)
