@@ -571,7 +571,7 @@ class PassReporter:
             fields: dict[str, object] = {"stage": self._clock.stage}
             if self._progress_at is not None:
                 fields["progress_at"] = utc_timestamp(self._progress_at)
-            self._write(Kind.HEARTBEAT, "running", **fields, **self._snapshot)
+            self._write(Kind.HEARTBEAT, "running", **fields, counts=self._snapshot)
 
     @_contained
     def pass_finished(self, stats: Mapping[str, int], *, error: BaseException | None = None) -> None:

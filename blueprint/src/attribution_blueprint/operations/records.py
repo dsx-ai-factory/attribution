@@ -210,7 +210,7 @@ _FIELDS_BY_KIND: dict[str, _KindFields] = {
     **{kind.value: _KindFields() for kind in Kind},
     Kind.PASS_STARTED.value: _KindFields(required=("pass_id", "seq"), optional=("config",)),
     Kind.HEARTBEAT.value: _KindFields(
-        required=("pass_id", "seq", "stage"), optional=("config", "progress_at", "counts", "unavailable")
+        required=("pass_id", "seq", "stage"), optional=("config", "progress_at", "counts")
     ),
     Kind.CONTEXT_STARTED.value: _KindFields(required=("pass_id", "seq", "execution"), optional=("config",)),
     Kind.CONTEXT_FINISHED.value: _KindFields(
