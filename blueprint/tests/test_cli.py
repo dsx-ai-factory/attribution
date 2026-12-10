@@ -12,6 +12,8 @@ from attribution_blueprint.connectors.attribution import AttributionConnector
 from attribution_blueprint.connectors.outputs.sqlite import SQLiteOutput
 from attribution_blueprint.connectors.outputs.stdout import StdoutOutput
 
+from .test_operations_records import TOKEN
+
 
 @pytest.fixture
 def patched_pipeline(mocker, tmp_path, monkeypatch):
@@ -1927,6 +1929,43 @@ def test_mca_help_unknown_path_errors(capsys, clean_env):
         cli.main(["--connector", "eca", "nope", "help"])
     err = capsys.readouterr().err
     assert "unknown --connector key 'nope'" in err
+
+
+@pytest.mark.parametrize(
+    ("arguments", "error"),
+    [
+        pytest.param(
+            ["log", "applog", "loki", "endpoint"],
+            "error: --connector log.applog.loki.endpoint expects exactly one value; got 0\n",
+            id="no-value",
+        ),
+        pytest.param(
+            ["log", "applog", "loki", "endpoint", "https://loki.example.com", TOKEN],
+            "error: --connector log.applog.loki.endpoint expects exactly one value; got 2\n",
+            id="token-after-the-value",
+        ),
+        pytest.param(
+            ["reporting", f"installation_id={TOKEN}"],
+            "error: unknown --connector key 'installation_id=...' at reporting; give the value as the next token\n",
+            id="value-after-equals",
+        ),
+        pytest.param(
+            ["reporting", f"installation_id={TOKEN}", "help"],
+            "error: unknown --connector key 'installation_id=...' at reporting; give the value as the next token\n",
+            id="value-after-equals-in-help",
+        ),
+    ],
+)
+def test_a_connector_option_error_names_the_key_not_the_values(arguments, error, capsys, monkeypatch, clean_env):
+    monkeypatch.setenv("PYTHON_COLORS", "0")  # Python 3.14 colours argparse errors under FORCE_COLOR
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--connector", *arguments])
+
+    stderr = capsys.readouterr().err
+    assert exc.value.code == 2
+    assert stderr.endswith(error)
+    assert TOKEN not in stderr
 
 
 def test_total_failure_exits_nonzero(patched_pipeline, clean_env):

@@ -126,6 +126,15 @@ def is_help_request(tokens: list[str]) -> bool:
     return True
 
 
+def _unknown_key_error(tok: str, path: list[str]) -> MCAError:
+    """Return the error for `tok`, which is not a key at `path`, without the value of a `key=value` token."""
+    key, equals, _value = tok.partition("=")
+    location = ".".join(path) or "<root>"
+    if equals:
+        return MCAError(f"unknown --connector key {key + '=...'!r} at {location}; give the value as the next token")
+    return MCAError(f"unknown --connector key {tok!r} at {location}")
+
+
 def format_mca_help(tokens: list[str]) -> str:
     """Render help text for the MCA path described by `tokens` (without the
     trailing `help`). Empty list -> root help."""
@@ -145,7 +154,7 @@ def format_mca_help(tokens: list[str]) -> str:
             node = {"_selector": node["_instances"]}
             continue
         if canonical is None:
-            raise MCAError(f"unknown --connector key {tok!r} at {'.'.join(path) or '<root>'}")
+            raise _unknown_key_error(tok, path)
         child = node[canonical]
         if child is _PARAM:
             raise MCAError(f"--connector {'.'.join(path + [canonical])} is a value parameter, not a section")
@@ -248,12 +257,12 @@ def resolve_cli_tokens(tokens: list[str]) -> tuple[tuple[str, ...], str]:
             i += 1
             continue
         if canonical is None:
-            raise MCAError(f"unknown --connector key {tok!r} at {'.'.join(path) or '<root>'}")
+            raise _unknown_key_error(tok, path)
         child = node[canonical]
         if child is _PARAM:
             if i != len(tokens) - 2:
                 raise MCAError(
-                    f"--connector {'.'.join(path + [canonical])} expects exactly one value; got {tokens[i + 1 :]!r}"
+                    f"--connector {'.'.join(path + [canonical])} expects exactly one value; got {len(tokens) - i - 1}"
                 )
             return tuple(path + [canonical]), tokens[i + 1]
         if isinstance(child, dict) and child.get("_open"):
