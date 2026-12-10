@@ -2020,13 +2020,18 @@ def test_each_evidence_source_of_an_execution_reports_its_own_collection_outcome
     assert (started["kind"], finished["status"], end["status"]) == ("context_started", "attributed", "succeeded")
 
 
-def test_an_evidence_record_is_written_before_the_session_opens_so_a_session_that_does_not_open_keeps_it(
+def test_a_session_that_does_not_open_keeps_the_evidence_record_and_reports_its_observations_not_sent(
     cli_env, tmp_path, mocker
 ):
     _stubbed_pass(mocker, tmp_path, {"attribution.create_attributor.side_effect": TimeoutError("service timed out")})
 
-    [evidence] = _of_kind(tmp_path / "records.jsonl", "evidence")
-    assert (evidence["status"], evidence["counts"]) == ("ok", {"observations_collected": 1})
+    _, _, started, *records, _ = _records(tmp_path / "records.jsonl")
+    assert [(r["kind"], r["status"], r.get("counts")) for r in records] == [
+        ("evidence", "ok", {"observations_collected": 1}),
+        ("ingestion", "not_sent", _ingestion_counts(1)),
+        ("context_finished", "failed", None),
+    ]
+    assert records[1]["execution"] == started["execution"]
 
 
 def test_the_evidence_record_of_a_connector_without_the_attributes_of_its_protocol_is_dropped_and_counted(
@@ -2162,27 +2167,6 @@ def test_each_evidence_source_reports_its_collection_and_its_ingestion_apart(
     assert [(r["kind"], r["evidence_source"], r["status"], r["counts"]) for r in records] == outcomes
     assert all((r["pass_id"], r["execution"]) == (started["pass_id"], started["execution"]) for r in records)
     assert not cli_env.mention(FIRST_DROP)
-
-
-def test_observations_of_a_session_that_never_opened_are_reported_not_sent_before_the_end_record(
-    cli_env, tmp_path, mocker
-):
-    _stubbed_pass(mocker, tmp_path, {"attribution.create_attributor.side_effect": TimeoutError("service timed out")})
-
-    _, _, started, _, ingestion, finished, _ = _records(tmp_path / "records.jsonl")
-    assert (
-        ingestion["kind"],
-        ingestion["status"],
-        ingestion["counts"],
-        ingestion["execution"],
-        finished["status"],
-    ) == (
-        "ingestion",
-        "not_sent",
-        _ingestion_counts(1),
-        started["execution"],
-        "failed",
-    )
 
 
 @pytest.mark.parametrize(
