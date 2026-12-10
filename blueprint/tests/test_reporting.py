@@ -1824,6 +1824,12 @@ def test_a_pass_without_executions_counts_closing_its_outputs_only_when_discover
             id="heartbeat-thread-cannot-start",
         ),
         pytest.param(
+            lambda mocker: mocker.patch.object(reporting, "datetime", **{"now.side_effect": RuntimeError("no clock")}),
+            5,
+            ["discover", "collect", "attribute", "output"],
+            id="progress-clock-raises",
+        ),
+        pytest.param(
             lambda mocker: mocker.patch.object(
                 reporting.PassMetrics, "progressed", side_effect=RuntimeError("no gauge")
             ),
