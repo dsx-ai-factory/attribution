@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from kubernetes.dynamic import DynamicClient
 
 from attribution_blueprint import cli, mca_registry
 from attribution_blueprint.connectors.execution_contexts.kai import KaiExecutionContextAdapter
@@ -17,6 +19,8 @@ from attribution_blueprint.connectors.execution_contexts.kai.connector import _r
 from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.kubernetes.client import KubernetesClientError
 from attribution_blueprint.kubernetes.daemon.models import PlacementRecord
+
+from ...test_kubernetes_client import _stand_in_api_client
 
 FIXTURES = Path(__file__).parent.parent.parent.parent / "fixtures"
 PODGROUPS = json.loads((FIXTURES / "kai_podgroups.json").read_text())
@@ -853,6 +857,128 @@ def test_unserved_owner_version_falls_back_to_group_lookup(mocker):
         ("ray.io", "v1alpha1"),
         ("ray.io", None),
     ]
+
+
+def test_an_owner_version_removed_while_cached_api_discovery_lists_it_is_read_at_the_served_version(
+    monkeypatch, tmp_path
+):
+    """The client reloads its stale API discovery on the 404, and the owner is then read through its API group."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    pg = _podgroup(owner_kind="RayJob", owner_version="v1alpha1")
+    served = {"PodGroup": ["scheduling.run.ai/v2alpha2"], "RayJob": ["ray.io/v1alpha1"]}
+    objects = {
+        "/apis/scheduling.run.ai/v2alpha2/namespaces/team-alpha/podgroups/pg-a": pg,
+        "/api/v1/namespaces/team-alpha/pods": {"kind": "PodList", "items": []},
+        "/apis/ray.io/v1/namespaces/team-alpha/rayjobs/pg-a-job": {
+            "kind": "RayJob",
+            "apiVersion": "ray.io/v1",
+            **_rayjob("pg-a-job", "uid-job-uid-pg-a"),
+        },
+    }
+    # An earlier run caches RayJob at v1alpha1 in the client library's discovery cache file.
+    DynamicClient(_stand_in_api_client(served, objects)).resources.get(kind="RayJob", api_version="ray.io/v1alpha1")
+    served["RayJob"] = ["ray.io/v1"]
+    adapter = KaiExecutionContextAdapter()
+    adapter._kubernetes._api = DynamicClient(_stand_in_api_client(served, objects))
+
+    [ctx] = adapter.discover_by_ids(["team-alpha/pg-a"])
+
+    assert ctx["owner_kind"] == "RayJob"
+    assert adapter.discovery_incomplete is False
+
+
+@pytest.mark.parametrize(
+    ("kind", "cached", "expected_requests"),
+    [
+        pytest.param(
+            "PodGroup",
+            ["scheduling.run.ai/v2alpha2", "scheduling.run.ai/v2"],
+            [
+                "/version",
+                "/apis",
+                "/apis/scheduling.run.ai/v2",
+                "/apis/scheduling.run.ai/v2/namespaces/team-alpha/podgroups/pg-a",
+                "/api/v1",
+                "/apis/batch/v1",
+                "/api/v1/namespaces/team-alpha/pods",
+                "/apis/jobset.x-k8s.io/v1alpha2",
+                "/apis/jobset.x-k8s.io/v1alpha2/namespaces/team-alpha/jobsets/pg-a-job",
+                "/apis/batch/v1/namespaces/team-alpha/jobs",
+            ],
+            id="podgroup",
+        ),
+        pytest.param(
+            "JobSet",
+            ["jobset.x-k8s.io/v1alpha1", "jobset.x-k8s.io/v1alpha2"],
+            [
+                "/apis/scheduling.run.ai/v2",
+                "/apis/scheduling.run.ai/v2/namespaces/team-alpha/podgroups/pg-a",
+                "/api/v1",
+                "/apis/batch/v1",
+                "/api/v1/namespaces/team-alpha/pods",
+                "/version",
+                "/apis",
+                "/apis/jobset.x-k8s.io/v1alpha2",
+                "/apis/jobset.x-k8s.io/v1alpha2/namespaces/team-alpha/jobsets/pg-a-job",
+                "/apis/batch/v1",
+                "/apis/batch/v1/namespaces/team-alpha/jobs",
+            ],
+            id="jobset-owner",
+        ),
+    ],
+)
+def test_a_kind_cached_at_a_removed_version_next_to_the_served_one_is_read_at_the_served_version(
+    monkeypatch, tmp_path, kind, cached, expected_requests
+):
+    """The group lookup matches both cached versions, so the client reloads its API discovery and resolves it again."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    served = {"PodGroup": ["scheduling.run.ai/v2"], "JobSet": ["jobset.x-k8s.io/v1alpha2"], "Job": ["batch/v1"]}
+    # An earlier run caches `kind` at both versions in the client library's discovery cache file.
+    resources = DynamicClient(_stand_in_api_client({**served, kind: cached}, {})).resources
+    resources.get(kind=kind, api_version=cached[0])
+    resources.get(kind=kind, api_version=cached[1])
+    objects = {
+        "/apis/scheduling.run.ai/v2/namespaces/team-alpha/podgroups/pg-a": {
+            **_podgroup(owner_kind="JobSet"),
+            "apiVersion": "scheduling.run.ai/v2",
+        },
+        "/api/v1/namespaces/team-alpha/pods": {"kind": "PodList", "items": []},
+        "/apis/jobset.x-k8s.io/v1alpha2/namespaces/team-alpha/jobsets/pg-a-job": {
+            "kind": "JobSet",
+            "apiVersion": "jobset.x-k8s.io/v1alpha2",
+            **_jobset("pg-a-job", "uid-job-uid-pg-a"),
+        },
+        "/apis/batch/v1/namespaces/team-alpha/jobs": {"kind": "JobList", "items": []},
+    }
+    requests: list[str] = []
+    adapter = KaiExecutionContextAdapter()
+    adapter._kubernetes._api = DynamicClient(_stand_in_api_client(served, objects, requests))
+
+    [ctx] = adapter.discover_by_ids(["team-alpha/pg-a"])
+
+    assert (ctx["job_id"], ctx["owner_kind"]) == ("team-alpha/pg-a", "JobSet")
+    assert adapter.discovery_incomplete is False
+    assert requests == expected_requests
+
+
+def test_a_podgroup_lookup_whose_api_discovery_reload_fails_is_skipped_and_marks_discovery_incomplete(
+    mocker, monkeypatch, tmp_path
+):
+    """The client raises the 404 when the reload fails, so the adapter handles it as without a reload."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    served = {"PodGroup": ["scheduling.run.ai/v2alpha2"]}
+    # An earlier run caches PodGroup at v2alpha2 in the client library's discovery cache file.
+    DynamicClient(_stand_in_api_client(served, {})).resources.get(kind="PodGroup", group="scheduling.run.ai")
+    served["PodGroup"] = ["scheduling.run.ai/v2"]
+    adapter = KaiExecutionContextAdapter()
+    adapter._kubernetes._api = DynamicClient(_stand_in_api_client(served, {}))
+    reload = mocker.patch.object(
+        adapter._kubernetes._api.resources, "invalidate_cache", side_effect=RuntimeError("timed out")
+    )
+
+    assert adapter.discover_by_ids(["team-alpha/pg-a"]) == []
+    assert adapter.discovery_incomplete is True
+    reload.assert_called_once_with()
 
 
 def test_malformed_top_owner_annotation_leaves_the_podgroup_unowned(mocker):
