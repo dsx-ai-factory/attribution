@@ -147,7 +147,7 @@ The Service returns a raw verdict. The Blueprint enriches it with normalized fie
 
 `terminal_state` and `sub_domain` are mapped from the service verdict via `taxonomy.py`. The mapping is deterministic. Downstream consumers should branch on these normalized fields.
 
-`connector_reports` is the collector coverage record for a run. A collector that raises `PartialCollectionError` retains its available observations and reports `status: "partial"` with a reason. Other collection errors report `status: "error"`. A collector that returned zero observations reports `observation_count: 0`. Observation submission failures after collection are recorded separately in `ingestion_reports`. Outside the stored result, a collector may also set the optional attributes `not_queried` (its last collection ran no query, because the execution lacked an input its queries need, such as nodes, pods or a namespace), `truncated` (a query may have left entries in its time window unread, such as at the page limit or after a failed later page, or the collector cut a log that it read to a size cap) and `first_failure` (in a collection that raised `PartialCollectionError`, the error of the first query or pod read that failed, or `None` when none failed), setting each again at every `collect()`.
+`connector_reports` is the collector coverage record for a run. A collector that raises `PartialCollectionError` retains its available observations and reports `status: "partial"` with a reason. Other collection errors report `status: "error"`. A collector that returned zero observations reports `observation_count: 0`. Observation submission failures after collection are recorded separately in `ingestion_reports`.
 
 ## Data sources (V1)
 

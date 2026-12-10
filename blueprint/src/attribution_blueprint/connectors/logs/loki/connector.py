@@ -4,7 +4,7 @@
 from loguru import logger
 from requests.exceptions import InvalidJSONError, RequestException
 
-from attribution_blueprint.connectors import request_failure_reason
+from attribution_blueprint.connectors import request_failure_reason, without_tracebacks
 from attribution_blueprint.connectors.auth import Auth
 from attribution_blueprint.connectors.logs import DEFAULT_TIME_INTERVAL, log_observation, unix_ns
 from attribution_blueprint.connectors.logs.envelope import extract_body_and_node as _extract_body_and_node
@@ -109,6 +109,11 @@ class LokiConnector:
     def collect(self, context: ExecutionContext) -> list[Observation]:
         """Combine the values the configured queries return into one observation, or none when they return no value.
 
+        Each call first resets ``truncated`` and ``first_failure``. It then sets ``truncated`` when a query may have
+        left entries in its window unread: at the page limit, at a timestamp tie, or when a later page failed. It
+        sets ``first_failure`` to the error, without its traceback, of the first query that failed while another
+        query answered. A later page that fails sets only ``truncated``.
+
         Raises:
             MCAError: Every configured query template is missing an argument, so no query ran.
             PartialCollectionError: Paging or a configured query was incomplete; retains available observations.
@@ -164,7 +169,7 @@ class LokiConnector:
             raise MCAError(f"no loki query template rendered: {'; '.join(issues)}")
         if first_error is not None and answered == 0:
             raise first_error
-        self.truncated, self.first_failure = bool(truncations), first_error
+        self.truncated, self.first_failure = bool(truncations), without_tracebacks(first_error)
         observations = (
             [log_observation(source=self._source, entries=self._entries(all_streams), context=context)]
             if all_streams

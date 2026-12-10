@@ -1,12 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-import contextlib
 import json
 from datetime import datetime, timezone
 
 import pytest
-import requests
 
 from attribution_blueprint.connectors.auth import MTLSAuth, TokenAuth
 from attribution_blueprint.connectors.metrics.promql import PromQLMetricsConnector
@@ -45,8 +43,10 @@ def test_status_error_of_every_query_fails_the_collection(mocker):
         source=Source.NODE_METRICS,
         templates={Source.NODE_METRICS: {"m": "{name}", "skipped": "{missing}"}},
     )
+    conn.not_queried, conn.first_failure = True, RuntimeError("earlier")
     with pytest.raises(PromQLStatusError):
         conn.collect(_ctx())
+    assert (conn.not_queried, conn.first_failure) == (False, None)
 
 
 def test_one_failed_query_makes_the_collection_partial_and_keeps_the_rest(mocker):
@@ -65,9 +65,12 @@ def test_one_failed_query_makes_the_collection_partial_and_keeps_the_rest(mocker
         source=Source.NODE_METRICS,
         templates={Source.NODE_METRICS: {"a": "{name}", "b": "{name}"}},
     )
+    conn.not_queried = True
     with pytest.raises(PartialCollectionError, match="query 'b': returned status='error'") as error:
         conn.collect(_ctx(nodes=("n1",)))
     assert len(error.value.observations) == 1
+    assert (conn.not_queried, type(conn.first_failure)) == (False, PromQLStatusError)
+    assert conn.first_failure.__traceback__ is None
 
 
 def test_substitutes_name_cluster_and_nodes(mocker):
@@ -144,10 +147,12 @@ def test_returns_empty_when_no_nodes_in_context(mocker):
         source=Source.NODE_METRICS,
         templates={Source.NODE_METRICS: {"m": "{name}"}},
     )
+    conn.first_failure = RuntimeError("earlier")
     ctx = _ctx()
     ctx["nodes"] = []
     assert conn.collect(ctx) == []
     assert post.call_count == 0
+    assert (conn.not_queried, conn.first_failure) == (True, None)
 
 
 def test_returns_empty_when_backend_has_no_data(mocker):
@@ -583,33 +588,3 @@ def test_a_status_error_keeps_its_type_in_the_reason_and_its_text_in_the_log(moc
         logger.remove(sink)
     assert str(error.value) == "query 'b': returned status='error' (errorType='execution')"
     assert sum("would load too many samples" in line for line in logged) == 1
-
-
-# The error of a failed query.
-FAILED_QUERY = requests.ConnectionError("refused")
-
-
-@pytest.mark.parametrize(
-    ("nodes", "answers", "attributes"),
-    [
-        pytest.param((), (), (True, None), id="no-nodes"),
-        pytest.param(("n1",), (FAILED_QUERY, None), (False, FAILED_QUERY), id="failed-query-beside-an-answered-one"),
-        pytest.param(("n1",), (FAILED_QUERY, FAILED_QUERY), (False, None), id="every-query-failed"),
-    ],
-)
-def test_the_attributes_describe_the_last_collection(mocker, nodes, answers, attributes):
-    good = mocker.Mock(raise_for_status=mocker.Mock())
-    good.json.return_value = {"status": "success", "data": {"resultType": "matrix", "result": []}}
-    mocker.patch("requests.Session.post", side_effect=[answer or good for answer in answers])
-    conn = PromQLMetricsConnector(
-        endpoint="https://prom.example",
-        cluster="c",
-        source=Source.NODE_METRICS,
-        templates={Source.NODE_METRICS: {"a": "{name}", "b": "{name}"}},
-    )
-    conn.not_queried, conn.first_failure = not attributes[0], RuntimeError("an earlier collection")
-
-    with contextlib.suppress(PartialCollectionError, requests.ConnectionError):
-        conn.collect(_ctx(nodes=nodes))
-
-    assert (conn.not_queried, conn.first_failure) == attributes

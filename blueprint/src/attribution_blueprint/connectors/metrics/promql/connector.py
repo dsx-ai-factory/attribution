@@ -8,7 +8,7 @@ from typing import NotRequired, TypedDict
 from loguru import logger
 from requests import RequestException
 
-from attribution_blueprint.connectors import request_failure_reason
+from attribution_blueprint.connectors import request_failure_reason, without_tracebacks
 from attribution_blueprint.connectors.auth import Auth
 from attribution_blueprint.connectors.cluster import query_cluster
 from attribution_blueprint.connectors.metrics.promql.client import (
@@ -148,6 +148,10 @@ class PromQLMetricsConnector:
         skipped. When every rendered query fails with RequestException or PromQLStatusError, the first failure
         propagates; otherwise such a failure or a skipped template raises PartialCollectionError with the
         observations. Time-validation, context-cluster and sample-conversion exceptions propagate.
+
+        Each call first resets ``not_queried`` and ``first_failure``. It then sets ``not_queried`` when the context
+        has no nodes, so no query runs, and ``first_failure`` to the error, without its traceback, of the first query
+        that failed while another query answered.
         """
         self.not_queried, self.first_failure = False, None
         # Drop empty strings: `re.escape("")` is `""`, which would render the
@@ -201,7 +205,7 @@ class PromQLMetricsConnector:
             raise MCAError(f"no promql query template rendered: {'; '.join(issues)}")
         if first_error is not None and answered == 0:
             raise first_error
-        self.first_failure = first_error
+        self.first_failure = without_tracebacks(first_error)
         observations = self._observations(context, samples)
         if issues:
             raise PartialCollectionError("; ".join(issues), observations)

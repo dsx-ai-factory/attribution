@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-import contextlib
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -493,12 +492,15 @@ def test_max_pages_cap_preserves_rows_and_reports_incomplete(mocker):
         ],
     )
     warning = mocker.patch.object(victorialogs.logger, "warning")
+    connector = _connector(limit=2, max_pages=2)
+    connector.first_failure = RuntimeError("earlier")
 
     with pytest.raises(PartialCollectionError, match="page limit of 2") as raised:
-        _connector(limit=2, max_pages=2).collect(_context())
+        connector.collect(_context())
     assert len(json.loads(raised.value.observations[0]["body"])) == 3
     assert post.call_count == 2
     assert any("page limit of 2" in call.args[0] for call in warning.call_args_list)
+    assert (connector.truncated, connector.first_failure) == (True, None)
 
 
 def test_page_budget_preserves_evidence_but_does_not_report_complete(mocker):
@@ -616,6 +618,7 @@ def test_request_failure_retains_pages_and_other_queries(later_query, error_type
     connector = VictoriaLogsConnector(
         endpoint="http://logs.example", source=Source.SYSLOG, templates={Source.SYSLOG: queries}, limit=2
     )
+    connector.truncated, connector.first_failure = later_query, RuntimeError("earlier")
     pipeline, service, output = _reporting_pipeline(mocker)
 
     result, succeeded = pipeline._process_one(_context(), [connector])
@@ -631,6 +634,8 @@ def test_request_failure_retains_pages_and_other_queries(later_query, error_type
     expected = ["one", "three"] if later_query is True else ["two", "one", "three"]
     assert [entry["body"] for entry in json.loads(wire["body"])] == expected
     assert output.write.call_args.args[1]["connector_reports"] == [report]
+    # A later page that fails leaves its query truncated, not failed.
+    assert (connector.truncated, connector.first_failure) == ((False, error) if later_query else (True, None))
 
 
 @pytest.mark.parametrize("failed_first", [True, False], ids=["failure-first", "failure-last"])
@@ -652,6 +657,7 @@ def test_query_failures_attempt_other_queries_and_report_partial(failed_first, e
     assert post.call_count == 2
     assert "must not expose" not in str(raised.value)
     assert [entry for obs in raised.value.observations for entry in json.loads(obs["body"])] == entries
+    assert (connector.first_failure, error.__traceback__) == (error, None)
 
 
 def test_all_query_requests_fail_after_attempting_every_query_and_preserve_first_error(mocker):
@@ -661,12 +667,14 @@ def test_all_query_requests_fail_after_attempting_every_query_and_preserve_first
     connector = VictoriaLogsConnector(
         endpoint="http://logs.example", source=Source.SYSLOG, templates={Source.SYSLOG: ["first", "{missing}", "last"]}
     )
+    connector.truncated, connector.first_failure = True, RuntimeError("earlier")
 
     with pytest.raises(requests.Timeout) as raised:
         connector.collect(_context())
 
     assert raised.value is first
     assert post.call_count == 2
+    assert (connector.truncated, connector.first_failure) == (False, None)
 
 
 def test_first_page_timeout_propagates_without_replacing_the_error(mocker):
@@ -792,42 +800,3 @@ def test_cluster_from_context_rejects_unsafe_context_cluster(context_cluster, mo
     with pytest.raises(ValueError, match="context cluster"):
         _cluster_connector(cluster_from_context=True).collect({**_context(), "cluster": context_cluster})
     post.assert_not_called()
-
-
-# The error of a failed query.
-FAILED_QUERY = requests.ConnectionError("refused")
-# A full page at the page size of 2.
-FULL_PAGE = [_row("2026-01-15T05:00:20Z", "one"), _row("2026-01-15T05:00:10Z", "two")]
-
-
-@pytest.mark.parametrize(
-    ("pages", "templates", "attributes"),
-    [
-        pytest.param(
-            [FULL_PAGE, [_row("2026-01-15T05:00:05Z", "three"), _row("2026-01-15T05:00:01Z", "four")]],
-            ["first"],
-            (True, None),
-            id="page-limit",
-        ),
-        pytest.param([FULL_PAGE, FAILED_QUERY], ["first"], (True, None), id="later-page-failed"),
-        pytest.param(
-            [FAILED_QUERY, [_row("2026-01-15T05:00:20Z", "one")]],
-            ["first", "last"],
-            (False, FAILED_QUERY),
-            id="failed-query-beside-an-answered-one",
-        ),
-        pytest.param([FAILED_QUERY], ["first"], (False, None), id="every-query-failed"),
-    ],
-)
-def test_the_attributes_describe_the_last_collection(mocker, pages, templates, attributes):
-    responses = [p if isinstance(p, Exception) else _response(_ndjson(p), mocker) for p in pages]
-    mocker.patch("requests.Session.post", side_effect=responses)
-    connector = VictoriaLogsConnector(
-        endpoint="http://logs.example", source=Source.SYSLOG, templates={Source.SYSLOG: templates}, limit=2, max_pages=2
-    )
-    connector.truncated, connector.first_failure = not attributes[0], RuntimeError("an earlier collection")
-
-    with contextlib.suppress(PartialCollectionError, requests.ConnectionError):
-        connector.collect(_context())
-
-    assert (connector.truncated, connector.first_failure) == attributes

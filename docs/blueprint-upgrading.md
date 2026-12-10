@@ -439,13 +439,3 @@ The Blueprint orchestrator records these collections as `partial` or `error` in
 `partial`. When it is `error`, `evidence_status` is the same as before. For the
 causes the reason names, refer to
 [Kubectl Pod Logs](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/CONFIGURATION.md#kubectl-pod-logs).
-
-## Collection attributes of the Loki, PromQL, VictoriaLogs and kubectl_logs connectors
-
-### Direct connector callers
-
-At each `collect()`, the `loki` and `victorialogs` connectors now set the
-attributes `truncated` and `first_failure`, `promql` sets `not_queried` and
-`first_failure`, and `kubectl_logs` sets all three, as the
-[output schema](ARCHITECTURE.md#output-schema) describes. Their return values,
-raised errors and messages are unchanged.

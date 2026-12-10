@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-import contextlib
 import json
 from datetime import datetime, timezone
 
@@ -499,17 +498,22 @@ def _page(mocker: MockerFixture, values):
 
 def test_one_failed_query_makes_the_collection_partial_and_keeps_the_rest(mocker):
     good = _page(mocker, [["1777636800000000000", "line"]])
-    conn = _loki(mocker, [good, requests.ConnectionError("refused")], ['{{job="a"}}', '{{job="b"}}'])
+    refused = requests.ConnectionError("refused")
+    conn = _loki(mocker, [good, refused], ['{{job="a"}}', '{{job="b"}}'])
+    conn.truncated = True
     with pytest.raises(PartialCollectionError, match="query 1: request failed: ConnectionError") as error:
         conn.collect(_ctx())
     assert str(error.value) == "query 1: request failed: ConnectionError"
     assert len(error.value.observations) == 1
+    assert (conn.truncated, conn.first_failure, refused.__traceback__) == (False, refused, None)
 
 
 def test_every_query_failing_fails_the_collection(mocker):
     conn = _loki(mocker, [requests.Timeout("slow"), requests.Timeout("slow")], ['{{job="a"}}', "{x}", '{{job="b"}}'])
+    conn.truncated, conn.first_failure = True, RuntimeError("earlier")
     with pytest.raises(requests.Timeout):
         conn.collect(_ctx())
+    assert (conn.truncated, conn.first_failure) == (False, None)
 
 
 def test_a_query_stopped_at_the_page_limit_is_truncated(mocker, monkeypatch):
@@ -519,9 +523,11 @@ def test_a_query_stopped_at_the_page_limit_is_truncated(mocker, monkeypatch):
     full = _page(mocker, [["1777637000000000000", "a"], ["1777636900000000000", "b"]])
     conn = _loki(mocker, [full], ['{{job="a"}}'])
     conn._limit = 2
+    conn.first_failure = RuntimeError("earlier")
     with pytest.raises(PartialCollectionError) as error:
         conn.collect(_ctx())
     assert len(error.value.observations) == 1
+    assert (conn.truncated, conn.first_failure) == (True, None)
 
 
 def test_a_page_limit_keeps_the_collection_truncated_when_another_query_fails(mocker, monkeypatch):
@@ -541,10 +547,12 @@ def test_a_later_page_that_fails_keeps_the_pages_already_read(mocker):
     full = _page(mocker, [["1777637000000000000", "a"], ["1777636900000000000", "b"]])
     conn = _loki(mocker, [full, requests.ConnectionError("refused")], ['{{job="a"}}'])
     conn._limit = 2
+    conn.first_failure = RuntimeError("earlier")
     with pytest.raises(PartialCollectionError) as error:
         conn.collect(_ctx())
     assert str(error.value) == "a later page request failed, so entries in its time range may be unread"
     assert len(error.value.observations) == 1
+    assert (conn.truncated, conn.first_failure) == (True, None)
 
 
 @pytest.mark.parametrize(
@@ -637,42 +645,3 @@ def test_the_window_bounds_are_exact_nanoseconds_and_include_the_end(mocker):
     conn.collect({**_ctx(), "start_time": start, "end_time": end})
     data = requests.Session.post.call_args.kwargs["data"]
     assert (data["start"], data["end"]) == (1_777_636_800_999_999_000, 1_777_638_600_999_999_001)
-
-
-# The error of a failed query.
-FAILED_QUERY = requests.ConnectionError("refused")
-# A full page at the page size of 2.
-FULL_PAGE = [["1777637000000000000", "a"], ["1777636900000000000", "b"]]
-
-
-@pytest.mark.parametrize(
-    ("pages", "templates", "attributes"),
-    [
-        pytest.param(
-            [FULL_PAGE, [["1777636850000000000", "c"], ["1777636820000000000", "d"]]],
-            ['{{job="a"}}'],
-            (True, None),
-            id="page-limit",
-        ),
-        pytest.param([FULL_PAGE, FAILED_QUERY], ['{{job="a"}}'], (True, None), id="later-page-failed"),
-        pytest.param(
-            [FAILED_QUERY, [["1777636800000000000", "line"]]],
-            ['{{job="a"}}', '{{job="b"}}'],
-            (False, FAILED_QUERY),
-            id="failed-query-beside-an-answered-one",
-        ),
-        pytest.param([FAILED_QUERY], ['{{job="a"}}'], (False, None), id="every-query-failed"),
-    ],
-)
-def test_the_attributes_describe_the_last_collection(mocker, monkeypatch, pages, templates, attributes):
-    from attribution_blueprint.connectors.logs.loki import connector
-
-    monkeypatch.setattr(connector, "MAX_PAGES", 2)
-    conn = _loki(mocker, [p if isinstance(p, Exception) else _page(mocker, p) for p in pages], templates)
-    conn._limit = 2
-    conn.truncated, conn.first_failure = not attributes[0], RuntimeError("an earlier collection")
-
-    with contextlib.suppress(PartialCollectionError, requests.ConnectionError):
-        conn.collect(_ctx())
-
-    assert (conn.truncated, conn.first_failure) == attributes

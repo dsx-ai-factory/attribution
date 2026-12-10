@@ -13,7 +13,7 @@ from requests.adapters import HTTPAdapter
 from requests.exceptions import RequestException
 from urllib3.util.retry import Retry
 
-from attribution_blueprint.connectors import request_failure_reason
+from attribution_blueprint.connectors import request_failure_reason, without_tracebacks
 from attribution_blueprint.connectors.auth import Auth
 from attribution_blueprint.connectors.cluster import query_cluster
 from attribution_blueprint.connectors.logs import log_observation, unix_ns
@@ -128,6 +128,11 @@ class VictoriaLogsConnector:
     def collect(self, context: ExecutionContext) -> list[Observation]:
         """Collect deduplicated entries within the workload window.
 
+        Each call first resets ``truncated`` and ``first_failure``. ``_query_window`` sets ``truncated`` when a query
+        may have left entries in its window unread, such as at the page limit or when a later page failed.
+        ``_collect_queries`` sets ``first_failure`` to the error, without its traceback, of the first query that
+        failed while another query answered. A later page that fails sets only ``truncated``.
+
         Args:
             context: Workload identity, nodes, cluster and collection interval.
 
@@ -209,7 +214,7 @@ class VictoriaLogsConnector:
             raise MCAError(f"no victorialogs query template rendered: {'; '.join(issues)}")
         if request_error is not None and not received_response:
             raise request_error
-        self.first_failure = request_error
+        self.first_failure = without_tracebacks(request_error)
         return rows, issues
 
     def _context_query_kwargs(self, context: ExecutionContext) -> dict[str, str]:

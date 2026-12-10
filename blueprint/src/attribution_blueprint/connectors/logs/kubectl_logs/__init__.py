@@ -30,6 +30,7 @@ from datetime import timezone
 
 from loguru import logger
 
+from attribution_blueprint.connectors import without_tracebacks
 from attribution_blueprint.connectors.logs import entries_from_text, log_observation
 from attribution_blueprint.connectors.logs.syslog import syslog_entries_from_text
 from attribution_blueprint.exceptions import BlueprintComponentError, MCAError, PartialCollectionError
@@ -213,6 +214,11 @@ class KubectlLogsConnector:
     def collect(self, context: ExecutionContext) -> list[Observation]:
         """Read each pod's logs into one observation.
 
+        Each call first resets ``not_queried``, ``truncated`` and ``first_failure``. It then sets
+        ``not_queried`` when the context has no pods or no namespace, so no pod is read; ``truncated``
+        when it cuts a log to `max_bytes_per_pod`; and ``first_failure`` to the error, without its
+        traceback, of the first pod read that failed when another pod's read succeeded.
+
         Raises:
             PartialCollectionError: When a pod's output exceeds `max_bytes_per_pod`,
                 or a pod's read fails or times out and another pod's read succeeds.
@@ -279,7 +285,7 @@ class KubectlLogsConnector:
             # Not chained to one pod's error: the reason counts every pod's cause.
             error_type = failure_types.pop() if len(failure_types) == 1 else KubectlLogsRuntimeError
             raise error_type(reason)
-        self.first_failure = first_error
+        self.first_failure = without_tracebacks(first_error)
         raise PartialCollectionError(reason, observations)
 
     # --- private kubectl plumbing -----------------------------------------
