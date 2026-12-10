@@ -14,7 +14,7 @@ This page defines the record format. Its values and code are in
   sources.
 - `Stage`, `Count` and `ReasonCode` name the stages, counts and reason codes,
   and `Reason` is the type of a reason. `SKIP_REASONS` names the reasons in
-  `skipped`.
+  `skipped_events`.
 - `STATUSES_BY_KIND` gives the statuses of each kind.
 - `OperationalRecord` is the type of a record.
 - `new_record` builds a record and validates it, and raises
@@ -24,7 +24,8 @@ This page defines the record format. Its values and code are in
   `schema_version`, `record_id` or a keyword argument that is not a field. It
   uses the current time for `observed_at` and `report` for `source` unless it
   is given them, and leaves out an optional field that is `None`; a `None`
-  count in `counts` or `skipped` is kept, as `null`. `path` has no default.
+  count in `counts` or `skipped_events` is kept, as `null`. `path` has no
+  default.
 - `validate_record` returns the problems of a record, and an empty list for a
   valid one. A value that is not an object, or a record of an undocumented
   kind, gets that one problem only. Problems never quote a value, and quote a
@@ -70,7 +71,7 @@ The fields that a record requires and allows depend on its kind. Refer to
 | `config` | Name of the configuration that the pass runs: its TOML file name without `.toml`. |
 | `stage` | A stage of a pass. Refer to [Stages](#stages), and to [How a pass ends](#how-a-pass-ends) for the stage of a `pass_finished` record. |
 | `counts` | Counts of the executions of the pass, by name, each `null` when the producer could not measure it. Refer to [Counts](#counts). |
-| `skipped` | Counts of the events that the discovery of the pass read and did not return on purpose, by reason, each `null` when the producer could not measure it. Refer to [Skipped events](#skipped-events). |
+| `skipped_events` | Counts of the events that the discovery of the pass read and did not return on purpose, by reason, each `null` when the producer could not measure it. Refer to [Skipped events](#skipped-events). |
 | `duration_ms` | Milliseconds from the start of the pass, which its `pass_started` record marks, to the fact that the record states. Measured with a monotonic clock, so a change of the wall clock does not change it. |
 | `reason` | Why the record has its status: `code`, a [reason code](#reason-codes), and, for an error, `details`, whose `error_type` is the error's class name. A reason has no field for the error's message. |
 
@@ -108,14 +109,15 @@ Value formats:
   a digit, or is `sk-` or `sk-or-v1-` followed by exactly 32 or 64 lowercase
   hexadecimal digits, so a lowercase name such as `sk-research-east` is not
   taken for one.
-- `seq`, `duration_ms` and each measured count in `counts` and `skipped` are
-  integers from 0 to 9007199254740991 (2^53 - 1), the top of the integer range
-  that RFC 8259 calls interoperable: a reader that reads numbers as doubles
-  holds every integer up to it exactly. `true` and `false` are not integers.
-- `counts` is an object that gives every [count](#counts), and `skipped` one
-  that gives every [skip reason](#skipped-events), each as an integer or
-  `null`. `reason` has `code` and, optionally, `details`, and `details` has
-  `error_type` only.
+- `seq`, `duration_ms` and each measured count in `counts` and
+  `skipped_events` are integers from 0 to 9007199254740991 (2^53 - 1), the top
+  of the integer range that RFC 8259 calls interoperable: a reader that reads
+  numbers as doubles holds every integer up to it exactly. `true` and `false`
+  are not integers.
+- `counts` is an object that gives every [count](#counts), and
+  `skipped_events` one that gives every [skip reason](#skipped-events), each
+  as an integer or `null`. `reason` has `code` and, optionally, `details`, and
+  `details` has `error_type` only.
 - Timestamps (`observed_at`) are UTC with exactly millisecond precision, in
   the form `YYYY-MM-DDTHH:MM:SS.mmmZ`, such as `2026-11-10T08:00:00.000Z`, so
   they sort correctly as text.
@@ -138,7 +140,7 @@ each required field that is missing.
 | `context_finished` | None | None |
 | `evidence` | None | None |
 | `delivery` | None | None |
-| `pass_finished` | `pass_id`, `seq` | `config`, `stage`, `counts`, `skipped`, `duration_ms`, `reason` |
+| `pass_finished` | `pass_id`, `seq` | `config`, `stage`, `counts`, `skipped_events`, `duration_ms`, `reason` |
 | `probe` | None | None |
 
 ## How a record identifies what it describes
@@ -262,9 +264,9 @@ the record is written, such as one that an interrupt stopped, counts in
 
 ## Skipped events
 
-`skipped` counts the events that the discovery of a pass read and did not
-return on purpose, by reason. They are events, not executions: they are not
-in `counts`, and they change neither the status of the pass nor the exit
+`skipped_events` counts the events that the discovery of a pass read and did
+not return on purpose, by reason. They are events, not executions: they are
+not in `counts`, and they change neither the status of the pass nor the exit
 code. Only the Kafka execution context adapter counts them. An adapter counts
 them when it subclasses `attribution_blueprint.types.SkipCountingAdapter` and
 sets its `last_discovery_stats` to an integer count for each reason.
@@ -280,15 +282,8 @@ sets its `last_discovery_stats` to an integer count for each reason.
 [`attribution.kafka.consumer.skipped`](./CONFIGURATION.md#kafka-input-consumer-metrics)
 metric, which counts the same events by topic and partition. That metric is
 a counter that adds up the events of every pass of the process, while
-`skipped` gives those of one pass. `redeliveries` and `superseded` have no
-metric.
-
-Blueprint counts two kinds of skipped work:
-
-| What was skipped | Where it is counted |
-| --- | --- |
-| A configuration that never ran, because an earlier configuration of the same invocation failed | A `pass_finished` record with status `skipped`, the only record of its pass |
-| An event that the discovery of a pass that reads Kafka read and did not return on purpose | `skipped` in the `pass_finished` record of the pass, by reason |
+`skipped_events` gives those of one pass. `redeliveries` and `superseded` have
+no metric.
 
 Other things that discovery leaves out are not counted as skipped, and change
 no count. For example:
@@ -312,18 +307,19 @@ A count that the producer could not measure is `null`, never `0`. For example,
 when discovery failed or did not complete, the number of executions is
 unknown, so `discovered` is `null`.
 
-A record with `counts` gives every count, and one with `skipped` every skip
-reason, and `validate_record` rejects one that leaves a name out. A
+A record with `counts` gives every count, and one with `skipped_events` every
+skip reason, and `validate_record` rejects one that leaves a name out. A
 `pass_finished` record without `counts`, such as that of a `skipped` pass, has
 no counts.
 
-`skipped` follows `discovered`: a pass that reads Kafka gives each skip reason
-as `null` when `discovered` is `null`, such as when discovery failed or did
-not complete. It also gives a reason as `null` when an adapter that counts
+`skipped_events` follows `discovered`: a pass that reads Kafka gives each skip
+reason as `null` when `discovered` is `null`, such as when discovery failed or
+did not complete. It also gives a reason as `null` when an adapter that counts
 skipped events leaves that reason out or gives it a count that is not an
 integer from 0 to 2^53 - 1, such as `-1`, `True` or `False`, and still gives
 the other reasons as their counts. A pass whose execution context adapter
-counts no skipped events, such as Slurm, Kueue or KAI, has no `skipped`.
+counts no skipped events, such as Slurm, Kueue or KAI, has no
+`skipped_events`.
 
 ## Reason codes
 
@@ -488,7 +484,7 @@ discovery returns no executions:
     "failed": 0,
     "conflicted": 0
   },
-  "skipped": {
+  "skipped_events": {
     "filtered": 3,
     "malformed": 1,
     "redeliveries": 0,

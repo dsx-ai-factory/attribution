@@ -370,7 +370,7 @@ class PassReporter:
         """Report how the pass ended: interrupted, stopped by ``error``, discovery incomplete, or as ``stats`` say."""
         fields: dict[str, object] = {"counts": self._pass_counts(stats)}
         if self._counting:
-            fields["skipped"] = self._skips()
+            fields["skipped_events"] = self._skipped_events()
         if isinstance(error, KeyboardInterrupt):
             self._finish("interrupted", stage=self._stage, **fields)
             return
@@ -389,7 +389,7 @@ class PassReporter:
         """Return the pass's ``counts`` from its run statistics, with ``discovered`` None when it was not measured."""
         return {name: self._discovered if name is Count.DISCOVERED else stats[name] for name in Count}
 
-    def _skips(self) -> dict[str, int | None]:
+    def _skipped_events(self) -> dict[str, int | None]:
         """Return the counts of the events that discovery skipped, by reason, summed over the adapters.
 
         Each is None when discovery did not return or did not complete. A reason is None when an adapter leaves it out
