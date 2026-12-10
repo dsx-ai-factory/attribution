@@ -19,7 +19,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from io import FileIO
 from time import monotonic_ns
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from loguru import logger
 from opentelemetry import metrics
@@ -43,7 +43,7 @@ from attribution_blueprint.operations import (
     new_record,
     validate_record,
 )
-from attribution_blueprint.types import ExecutionContext, SkipCountingAdapter
+from attribution_blueprint.types import ExecutionContext
 
 if TYPE_CHECKING:  # a run-time import would register the eca framework early and reorder the MCA help
     from attribution_blueprint.connectors.execution_contexts import ExecutionContextAdapter
@@ -309,6 +309,18 @@ def _contained(method: Callable[..., None]) -> Callable[..., None]:
             self._log.drop(error)  # logs the error class only, since a traceback can show a rejected value
 
     return contained
+
+
+@runtime_checkable
+class SkipCountingAdapter(Protocol):
+    """An execution context adapter that counts the events that its last discovery skipped on purpose.
+
+    Once a discovery returns, ``last_discovery_stats`` counts the events of each
+    ``attribution_blueprint.operations.SkippedEventReason`` that it read and did not return. Operational reporting
+    gives these counts as ``skipped_events`` in the pass's ``pass_finished`` record.
+    """
+
+    last_discovery_stats: Mapping[str, int]
 
 
 class PassReporter:

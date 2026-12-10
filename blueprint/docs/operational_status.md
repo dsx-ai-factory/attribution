@@ -268,8 +268,9 @@ the record is written, such as one that an interrupt stopped, counts in
 not return on purpose, by reason. They are events, not executions: they are
 not in `counts`, and they change neither the status of the pass nor the exit
 code. Only the Kafka execution context adapter counts them. An adapter counts
-them when it subclasses `attribution_blueprint.types.SkipCountingAdapter` and
-sets its `last_discovery_stats` to an integer count for each reason.
+them when it has a `last_discovery_stats` mapping with an integer count for
+each reason, as the `attribution_blueprint.reporting.SkipCountingAdapter`
+protocol describes.
 
 | Reason | Meaning |
 | --- | --- |

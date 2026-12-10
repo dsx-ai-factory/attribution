@@ -40,7 +40,6 @@ from attribution_blueprint.connectors.execution_contexts.kafka.telemetry import 
     PartitionChange,
     SkipReason,
 )
-from attribution_blueprint.types import SkipCountingAdapter
 
 if TYPE_CHECKING:
     from confluent_kafka import Consumer, Message
@@ -78,7 +77,7 @@ class _PartitionBatch:
     contexts: list[KafkaExecutionContext] = field(default_factory=list)
 
 
-class KafkaExecutionContextAdapter(SkipCountingAdapter):
+class KafkaExecutionContextAdapter:
     """Consume CloudEvents with automatic commits disabled and earliest reset.
 
     Revocation/loss drops that partition's uncommitted batch; Kafka replays it
