@@ -122,17 +122,14 @@ exits nonzero when any attributed context's `evidence_status` is not
 abandoned-session handling.
 
 `AttributionOrchestrator` takes an optional `observer`, which implements
-`attribution_blueprint.observer.PassObserver`. The orchestrator tells it when
-the pass starts, before discovery; when discovery returns, with
-`last_run_stats`; when each context starts, which begins the context's
-`collect` stage; when the context enters its `attribute` and `output` stages;
-and when the pass ends, with `last_run_stats` and the exception that ended it,
-if any, such as an error, `KeyboardInterrupt` or `SystemExit`, before that
-reaches the caller. An observer must not change the pass or raise. When
-reporting is off, the CLI passes `NO_REPORTING`, whose methods do nothing.
-With a reporting `installation_id` set, it passes an observer that writes the
-operational status records of the pass. Such an observer reports one pass
-only, so the CLI builds an orchestrator and an observer for each pass.
+`attribution_blueprint.observer.PassObserver`, whose methods are the events of
+a pass that the orchestrator reports. The observer learns of the exception that
+ends a pass, if any, before the caller does. An observer must not change the
+pass or raise. When reporting is off, the CLI passes `NO_REPORTING`, whose
+methods do nothing. With a reporting `installation_id` set, it passes an
+observer that writes the operational status records of the pass. Such an
+observer reports one pass only, so the CLI builds an orchestrator and an
+observer for each pass.
 
 ## Connector frameworks
 
