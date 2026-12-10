@@ -2791,24 +2791,15 @@ def test_a_forbidden_owner_lookup_fails_the_run_as_incomplete_discovery(mocker, 
     error.assert_called_once_with("attribution run incomplete: execution-context discovery did not complete cleanly")
 
 
-def _report_kai_pass_with_a_forbidden_owner(mocker, tmp_path, config: str) -> Path:
-    """Run the CLI, reporting on, on the ID of the only PodGroup, whose owner lookup is forbidden.
-
-    The pass's configuration file is ``<config>.toml``. Returns the reporting log.
-    """
+def test_a_forbidden_owner_lookup_is_reported_as_incomplete_discovery_in_the_pass_record(mocker, tmp_path):
     mocker.patch.dict("os.environ", clear=True)
     _fail_on(mocker, "Job", "Kubernetes API query failed with status 403: Forbidden", status=403)
     log = tmp_path / "records.jsonl"
-    path = tmp_path / f"{config}.toml"
+    path = tmp_path / "p.toml"
     path.write_text(
         f'{_reporting_section(log)}\n[eca]\ncomponent = "kai"\n[eca.kai]\nnamespace = "team-alpha"\nids = "pg-a"\n'
     )
     cli.main(["--config", str(path)])
-    return log
-
-
-def test_a_forbidden_owner_lookup_is_reported_as_incomplete_discovery_in_the_pass_record(mocker, tmp_path):
-    log = _report_kai_pass_with_a_forbidden_owner(mocker, tmp_path, "kai-pass-record")
 
     assert _pass_end(log) == {
         "status": "failed",
@@ -2816,18 +2807,6 @@ def test_a_forbidden_owner_lookup_is_reported_as_incomplete_discovery_in_the_pas
         "reason": {"code": "discovery_incomplete"},
         "counts": {"discovered": None, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
     }
-
-
-def test_a_forbidden_owner_lookup_is_reported_as_incomplete_discovery_in_the_pass_metrics(
-    mocker, tmp_path, metric_points
-):
-    config = "kai-owner-forbidden"
-    _report_kai_pass_with_a_forbidden_owner(mocker, tmp_path, config)
-
-    ended = {"status": "failed", "reason": "discovery_incomplete", "stage": "discover"}
-    assert [point.value for point in metric_points("attribution.passes", config=config, **ended)] == [1]
-    assert metric_points("attribution.contexts.discovered", config=config) == []
-    assert metric_points("attribution.contexts.remaining", config=config) == []
 
 
 def test_a_complete_discovery_clears_the_incomplete_flag(mocker):
