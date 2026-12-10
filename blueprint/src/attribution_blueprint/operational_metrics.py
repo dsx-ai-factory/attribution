@@ -19,7 +19,7 @@ from loguru import logger
 from opentelemetry import metrics
 from opentelemetry.metrics import CallbackOptions, Observation
 
-from attribution_blueprint.operations import SKIP_REASONS, STATUSES_BY_KIND, Count, Kind, OperationalRecord
+from attribution_blueprint.operations import STATUSES_BY_KIND, Count, Kind, OperationalRecord, SkippedEventReason
 
 # The label value for a field that the pass_finished record leaves out.
 NO_VALUE = "none"
@@ -118,8 +118,8 @@ _oldest = _AgeGauge(
     unit="s",
     description="Seconds since the running pass of the configuration discovered the executions that remain.",
 )
-_skipped = RetainedGauge(
-    "attribution.discovery.skipped",
+_skipped_events = RetainedGauge(
+    "attribution.discovery.skipped_events",
     unit="{event}",
     description="Events that the discovery of the last pass of the configuration skipped on purpose, by reason.",
 )
@@ -167,7 +167,7 @@ class PassMetrics:
         _last_started.set(time.time(), self._labels)
         for gauge in (_discovered, _remaining, _oldest):
             gauge.clear(self._labels)
-        self._show_skipped(None)
+        self._show_skipped_events(None)
         self._show_counts(_NOTHING_STARTED)
 
     @_contained
@@ -189,7 +189,7 @@ class PassMetrics:
         _last_finished.set(time.time(), {**self._labels, "status": status})
         self._show_counts(record["counts"])
         _oldest.clear(self._labels)
-        self._show_skipped(record.get("skipped"))
+        self._show_skipped_events(record.get("skipped_events"))
 
     @_contained
     def skipped(self) -> None:
@@ -215,12 +215,12 @@ class PassMetrics:
         else:
             _oldest.clear(self._labels)
 
-    def _show_skipped(self, skipped: Mapping[str, int | None] | None) -> None:
-        """Show the events that discovery skipped by reason, or none when ``skipped`` or the reason's count is None."""
-        for reason in SKIP_REASONS:
+    def _show_skipped_events(self, skipped_events: Mapping[str, int | None] | None) -> None:
+        """Show the events that discovery skipped by reason, or none when ``skipped_events`` or a reason's count is None."""
+        for reason in SkippedEventReason:
             labels = {**self._labels, "reason": reason}
-            count = None if skipped is None else skipped[reason]
+            count = None if skipped_events is None else skipped_events[reason]
             if count is None:
-                _skipped.clear(labels)
+                _skipped_events.clear(labels)
             else:
-                _skipped.set(count, labels)
+                _skipped_events.set(count, labels)
