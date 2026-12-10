@@ -266,7 +266,7 @@ depends on the destination:
   flushes stdout when it closes at the end of the run. A process that ends
   before then without a normal exit, for example on `SIGKILL`, loses the lines
   still in its buffer. When the flush at close fails, for example because the
-  reader closed the pipe or the device is full, the orchestrator logs the
+  reader closed the pipe, the orchestrator logs the
   warning `StdoutOutput.close failed: <error>`. Python flushes stdout again at
   exit, and when that flush also fails, the process exits with
   [status 120](https://docs.python.org/3/library/sys.html#sys.exit). Set

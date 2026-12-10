@@ -445,7 +445,7 @@ causes the reason names, refer to
 The stdout output now flushes stdout when it closes at the end of a run.
 Before this change, when stdout was a pipe or a file, the result lines could
 stay in Python's buffer until the process exited. A failure to write them, for
-example because the reader closed the pipe or the device was full, was not
+example because the reader closed the pipe, was not
 reported by the Blueprint; at most Python printed its own message at exit. Now
 the orchestrator logs it when the output closes, as the warning
 `StdoutOutput.close failed: <error>`.
