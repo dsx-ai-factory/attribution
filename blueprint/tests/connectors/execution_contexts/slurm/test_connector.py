@@ -111,6 +111,7 @@ def test_unreadable_sacct_rows_mark_discovery_incomplete_and_keep_the_readable_r
         pytest.param("/o\nut", "/e\nrr", "train", id="two-newlines-in-std-out-and-std-err"),
         pytest.param("/o\n \nut", "/e", "train", id="a-blank-line-in-std-out-path"),
         pytest.param("/o\rut", "/e\r\nrr", "tr\rain\r\nv2", id="carriage-returns-in-std-out-std-err-and-job-name"),
+        pytest.param("/o", "/e", "train\n9201", id="a-line-with-no-pipe-after-a-full-row-even-a-job-id"),
     ],
 )
 def test_a_sacct_row_split_by_newlines_in_its_fields_is_read_whole(tmp_path, std_out, std_err, name):
