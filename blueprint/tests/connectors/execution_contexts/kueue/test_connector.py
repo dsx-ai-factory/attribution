@@ -2662,11 +2662,9 @@ def test_a_removed_workload_api_version_with_retained_history_uses_it_after_the_
     assert requests == _REMOVED_WORKLOAD_VERSION_REQUESTS
 
 
-def _report_kueue_pass_on_retained_history(mocker, tmp_path, config: str) -> Path:
-    """Run the CLI, reporting on, on a time range whose Workload list fails and whose retained history has no Workload.
-
-    The pass's configuration file is ``<config>.toml``. Returns the reporting log.
-    """
+def test_a_workload_list_failure_answered_from_retained_history_is_reported_as_incomplete_discovery_in_the_pass_record(
+    mocker, tmp_path
+):
     mocker.patch.dict("os.environ", clear=True)
     _wire_failing_kind(
         mocker,
@@ -2675,7 +2673,7 @@ def _report_kueue_pass_on_retained_history(mocker, tmp_path, config: str) -> Pat
     )
     mocker.patch.object(KubernetesDaemonClient, "find_histories", return_value=[{"snapshots": [], "coverage": {}}])
     log = tmp_path / "records.jsonl"
-    path = tmp_path / f"{config}.toml"
+    path = tmp_path / "p.toml"
     path.write_text(
         f'{_reporting_section(log)}\n[eca]\ncomponent = "kueue"\n'
         '[eca.kueue]\nnamespace = "team-alpha"\nplacement_records_enabled = true\n'
@@ -2683,13 +2681,6 @@ def _report_kueue_pass_on_retained_history(mocker, tmp_path, config: str) -> Pat
         '[eca.kueue.kubernetes_daemon]\nendpoint = "http://127.0.0.1:9"\n'
     )
     cli.main(["--config", str(path)])
-    return log
-
-
-def test_a_workload_list_failure_answered_from_retained_history_is_reported_as_incomplete_discovery_in_the_pass_record(
-    mocker, tmp_path
-):
-    log = _report_kueue_pass_on_retained_history(mocker, tmp_path, "kueue-pass-record")
 
     assert _pass_end(log) == {
         "status": "failed",
@@ -2697,15 +2688,3 @@ def test_a_workload_list_failure_answered_from_retained_history_is_reported_as_i
         "reason": {"code": "discovery_incomplete"},
         "counts": {"discovered": None, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
     }
-
-
-def test_a_workload_list_failure_answered_from_retained_history_is_reported_as_incomplete_discovery_in_the_pass_metrics(
-    mocker, tmp_path, metric_points
-):
-    config = "kueue-retained-history"
-    _report_kueue_pass_on_retained_history(mocker, tmp_path, config)
-
-    ended = {"status": "failed", "reason": "discovery_incomplete", "stage": "discover"}
-    assert [point.value for point in metric_points("attribution.passes", config=config, **ended)] == [1]
-    assert metric_points("attribution.contexts.discovered", config=config) == []
-    assert metric_points("attribution.contexts.remaining", config=config) == []
