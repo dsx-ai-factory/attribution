@@ -1533,10 +1533,10 @@ def test_a_heartbeat_reports_the_counts_of_the_pass_as_of_its_last_progress(tmp_
     reporter.beat()
 
     heartbeats = _of_kind(tmp_path / "records.jsonl", "heartbeat")
-    assert [(heartbeat.get("counts"), heartbeat.get("unavailable")) for heartbeat in heartbeats] == [
-        ({"started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0}, ["discovered"]),
-        ({"discovered": 2, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0}, None),
-        ({"discovered": 2, "started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0}, None),
+    assert [heartbeat["counts"] for heartbeat in heartbeats] == [
+        {"discovered": None, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
+        {"discovered": 2, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
+        {"discovered": 2, "started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0},
     ]
 
 

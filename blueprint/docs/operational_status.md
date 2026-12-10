@@ -145,7 +145,7 @@ each required field that is missing.
 | --- | --- | --- |
 | Every kind | `schema_version`, `record_id`, `kind`, `installation_id`, `component`, `source`, `status`, `observed_at` | `path` |
 | `pass_started` | `pass_id`, `seq` | `config` |
-| `heartbeat` | `pass_id`, `seq`, `stage` | `config`, `progress_at`, `counts`, `unavailable` |
+| `heartbeat` | `pass_id`, `seq`, `stage` | `config`, `progress_at`, `counts` |
 | `context_started` | `pass_id`, `seq`, `execution` | `config` |
 | `context_finished` | `pass_id`, `seq`, `execution`, `stage`, `stage_ms`, `duration_ms` | `config`, `reason` |
 | `evidence` | None | None |
@@ -483,11 +483,10 @@ discovery returns. No heartbeat of a pass follows its `pass_finished` record.
 | --- | --- |
 | `stage` | The stage of the pass when the heartbeat is written: `discover` until its first execution starts, then the stage of the execution in processing. After an execution ends, the stage that it ended in, until the next execution starts, and `output` while the pass closes its outputs. |
 | `progress_at` | When the pass last progressed: discovery returned, an execution entered a stage, or an execution finished. Writing a heartbeat does not move it. |
-| `counts`, `unavailable` | The counts of the pass when it last progressed, with the meanings and the unavailable rule of a `pass_finished` record: `discovered` is in `unavailable` when discovery did not complete. A heartbeat has no `skipped` and does not list it. |
+| `counts` | The counts of the pass when it last progressed, with the meanings of a `pass_finished` record: `discovered` is `null` when discovery did not complete. A heartbeat has no `skipped`. |
 
 Before discovery returns, the pass has not progressed, so a heartbeat has no
-`progress_at`, lists `discovered` in `unavailable`, and has 0 for the other
-counts.
+`progress_at`, `discovered` is `null`, and the other counts are 0.
 
 Read the heartbeats of a pass against its `progress_at`:
 
