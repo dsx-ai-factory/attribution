@@ -427,10 +427,8 @@ configurations after the interrupted one get no record.
 
 ## What execution records cover
 
-Blueprint writes a `context_started` record when processing of an execution
-begins, and a `context_finished` record when it ends. The status of a
-`context_finished` record says how processing ended, and `stage` gives the
-stage that the execution had reached:
+The status of a `context_finished` record says how processing ended, and
+`stage` gives the stage that the execution had reached:
 
 | Processing of the execution | Status | Stage | Reason code |
 | --- | --- | --- | --- |

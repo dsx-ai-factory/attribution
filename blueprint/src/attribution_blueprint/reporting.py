@@ -448,10 +448,7 @@ class PassReporter:
 
     @_contained
     def context_finished(self, outcome: Count, error: Exception | None = None) -> None:
-        """Report that processing of the execution ended with ``outcome``, in the stage that it reached.
-
-        ``FAILED`` without ``error`` means that the Attribution Service gave no verdict.
-        """
+        """Report that processing of the execution ended with ``outcome``, in the stage that it reached."""
         execution, self._execution = self._execution, None
         stage_ms, duration_ms = execution.clock.stop()
         fields: dict[str, object] = {}
