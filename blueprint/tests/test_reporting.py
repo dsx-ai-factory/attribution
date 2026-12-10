@@ -876,6 +876,7 @@ def test_the_end_record_of_a_pass_has_the_identity_of_its_start_and_the_next_seq
 def test_a_dropped_start_record_still_takes_seq_0_so_the_end_record_shows_the_gap(cli_env, tmp_path, mocker):
     built = [RuntimeError(), DEFAULT, DEFAULT]  # the start record, the heartbeat when discovery returns, the end record
     mocker.patch.object(reporting, "new_record", wraps=reporting.new_record, side_effect=built)
+    heartbeats = mocker.patch.object(reporting._Heartbeat, "start")
     (tmp_path / "hourly.toml").write_text(_reporting_section(tmp_path / "records.jsonl"))
 
     assert cli.main(["--config", "hourly.toml"]) == 0
@@ -886,6 +887,7 @@ def test_a_dropped_start_record_still_takes_seq_0_so_the_end_record_shows_the_ga
         ("pass_finished", 2),
     ]
     assert cli_env.warnings[-1] == "operational reporting dropped records: 1 (config: hourly)"
+    heartbeats.assert_called_once_with()
 
 
 def test_duration_ms_is_the_monotonic_time_from_the_start_of_the_pass_to_its_end(cli_env, tmp_path, mocker):
