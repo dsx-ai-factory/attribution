@@ -319,11 +319,11 @@ no counts.
 
 `skipped` follows `discovered`: a pass that reads Kafka gives each skip reason
 as `null` when `discovered` is `null`, such as when discovery failed or did
-not complete. It also gives each one as `null` when an adapter that counts
-skipped events leaves a reason out or gives a count that is not an integer
-from 0 to 2^53 - 1, such as `-1`, `True` or `False`. A pass whose execution
-context adapter counts no skipped events, such as Slurm, Kueue or KAI, has no
-`skipped`.
+not complete. It also gives a reason as `null` when an adapter that counts
+skipped events leaves that reason out or gives it a count that is not an
+integer from 0 to 2^53 - 1, such as `-1`, `True` or `False`, and still gives
+the other reasons as their counts. A pass whose execution context adapter
+counts no skipped events, such as Slurm, Kueue or KAI, has no `skipped`.
 
 ## Reason codes
 
