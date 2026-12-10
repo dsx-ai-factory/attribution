@@ -118,7 +118,7 @@ exits nonzero when any attributed context's `evidence_status` is not
 abandoned-session handling.
 
 `AttributionOrchestrator` takes an optional `observer`, which implements
-`attribution_blueprint.reporting.PassObserver`. The orchestrator tells it when
+`attribution_blueprint.observer.PassObserver`. The orchestrator tells it when
 the pass starts, before discovery. An observer must not change the pass or
 raise. When reporting is off, the CLI passes `NO_REPORTING`, whose methods do
 nothing. With a reporting `installation_id` set, it passes an observer that
