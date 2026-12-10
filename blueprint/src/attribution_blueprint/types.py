@@ -145,9 +145,9 @@ def assert_aware(dt: datetime, field: str) -> datetime:
 class SkipCountingAdapter:
     """Base class of an execution context adapter that counts the events that its last discovery skipped on purpose.
 
-    Once a discovery returns, ``last_discovery_stats`` counts the events of each of
-    ``attribution_blueprint.operations.SKIP_REASONS`` that it read and did not return. A subclass sets it; operational
-    reporting gives these counts as ``skipped_events`` in the pass's ``pass_finished`` record.
+    Once a discovery returns, ``last_discovery_stats`` counts the events of each
+    ``attribution_blueprint.operations.SkippedEventReason`` that it read and did not return. A subclass sets it;
+    operational reporting gives these counts as ``skipped_events`` in the pass's ``pass_finished`` record.
     """
 
     last_discovery_stats: Mapping[str, int]

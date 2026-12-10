@@ -13,8 +13,8 @@ This page defines the record format. Its values and code are in
 - `Kind`, `Component` and `SignalSource` name the kinds, components and
   sources.
 - `Stage`, `Count` and `ReasonCode` name the stages, counts and reason codes,
-  and `Reason` is the type of a reason. `SKIP_REASONS` names the reasons in
-  `skipped_events`.
+  and `Reason` is the type of a reason. `SkippedEventReason` names the reasons
+  in `skipped_events`.
 - `STATUSES_BY_KIND` gives the statuses of each kind.
 - `OperationalRecord` is the type of a record.
 - `new_record` builds a record and validates it, and raises

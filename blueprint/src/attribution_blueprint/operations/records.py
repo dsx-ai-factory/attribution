@@ -81,11 +81,19 @@ class ReasonCode(StrEnum):
     SESSION_CONFLICT = "session_conflict"
 
 
-# The names of the counts in skipped_events: the events that the discovery of a pass read and did not return on purpose,
-# because event_types does not select their type (filtered), they are not valid events (malformed), an earlier event
-# that is neither had the same source and id (redeliveries), or a later event of the same workload attempt replaced
-# them (superseded). filtered and malformed are the values of the Kafka execution context adapter's SkipReason.
-SKIP_REASONS = ("filtered", "malformed", "redeliveries", "superseded")
+class SkippedEventReason(StrEnum):
+    """Why the discovery of a pass read an event and did not return it on purpose: a name of ``skipped_events``.
+
+    ``event_types`` does not select its type (filtered), it is not a valid event (malformed), an earlier event that is
+    neither had the same source and id (redeliveries), or a later event of the same workload attempt replaced it
+    (superseded).
+    """
+
+    FILTERED = "filtered"
+    MALFORMED = "malformed"
+    REDELIVERIES = "redeliveries"
+    SUPERSEDED = "superseded"
+
 
 # Each kind has its own values, so these tables are written out; tests check their kinds against Kind and their
 # sources against SignalSource. They hold plain strings, as a record read from JSON does.
@@ -199,6 +207,7 @@ _COMPONENTS = frozenset(component.value for component in Component)
 _STAGES = frozenset(stage.value for stage in Stage)
 _REASON_CODES = frozenset(code.value for code in ReasonCode)
 _COUNTS = tuple(count.value for count in Count)
+_SKIPPED_EVENT_REASONS = tuple(reason.value for reason in SkippedEventReason)
 _REASON_FIELDS = frozenset(Reason.__annotations__)
 _DETAILS_FIELDS = frozenset(ReasonDetails.__annotations__)
 # An ASCII Python class name.
@@ -363,7 +372,7 @@ def _pass_end_problems(record: dict[str, object]) -> list[str]:
     if "counts" in record:
         problems += _measured_counts_problems("counts", record["counts"], _COUNTS)
     if "skipped_events" in record:
-        problems += _measured_counts_problems("skipped_events", record["skipped_events"], SKIP_REASONS)
+        problems += _measured_counts_problems("skipped_events", record["skipped_events"], _SKIPPED_EVENT_REASONS)
     if "reason" in record:
         problems += _reason_problems(record["reason"])
     return problems

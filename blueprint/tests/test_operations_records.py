@@ -12,7 +12,6 @@ from types import MappingProxyType
 import pytest
 
 from attribution_blueprint.operations import (
-    SKIP_REASONS,
     STATUSES_BY_KIND,
     Component,
     Count,
@@ -22,6 +21,7 @@ from attribution_blueprint.operations import (
     OperationalRecord,
     ReasonCode,
     SignalSource,
+    SkippedEventReason,
     Stage,
     error_reason,
     new_record,
@@ -154,15 +154,12 @@ def test_reference_page_status_meanings_match_the_statuses_of_each_kind():
         pytest.param(Kind, "## Record kinds", None, id="kinds"),
         pytest.param(ReasonCode, "## Reason codes", None, id="reason-codes"),
         pytest.param(SignalSource, "## Record fields", "source", id="signal-sources"),
+        pytest.param(SkippedEventReason, "## Skipped events", None, id="skipped-event-reasons"),
         pytest.param(Stage, "## Stages", None, id="stages"),
     ],
 )
 def test_reference_page_documents_exactly_the_values_of_each_enum_in_order(enum, heading, field):
     assert _documented_values(heading, field) == [member.value for member in enum]
-
-
-def test_reference_page_documents_exactly_the_skip_reasons_in_order():
-    assert _documented_values("## Skipped events", None) == list(SKIP_REASONS)
 
 
 # The tables keyed by kind
