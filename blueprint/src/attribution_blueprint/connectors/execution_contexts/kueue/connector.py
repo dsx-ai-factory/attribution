@@ -55,6 +55,7 @@ from typing import NamedTuple, NotRequired, TypedDict
 
 from loguru import logger
 
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.connectors.execution_contexts.kueue.attempts import (
     WorkloadAttempt,
     attempts_from_live_resources,
@@ -909,15 +910,12 @@ class KueueExecutionContextAdapter:
             and callable(getattr(placement_reader, "find_histories", None))
             else None
         )
-        # Set when the live API could not be read and a discovery had to rely on retained history or skip a
-        # Workload, so the pass reports incomplete discovery instead of looking complete.
-        self.discovery_incomplete = False
         self.event_max_age_seconds = event_max_age_seconds
         self.prometheus_placement_resolver = prometheus_placement_resolver
 
     # --- public protocol ---------------------------------------------------
 
-    def discover(self) -> list[KueueExecutionContext]:
+    def discover(self) -> DiscoveryResult:
         """No-runtime-selector entrypoint.
 
         Like the Slurm adapter, there is no defensible "all workloads" default
@@ -925,17 +923,17 @@ class KueueExecutionContextAdapter:
         unbounded result. Callers use `discover_by_ids` or
         `discover_by_time_range` to pick a window.
         """
-        return []
+        return DiscoveryResult([])
 
-    def discover_by_ids(self, ids: list[str]) -> list[KueueExecutionContext]:
+    def discover_by_ids(self, ids: list[str]) -> DiscoveryResult:
         """Look up workloads by `<namespace>/<name>` (or bare `<name>` when the
         adapter is namespace-scoped).
 
-        Returns the same list shape `discover_by_time_range` does. Without retained
+        Returns the same result shape `discover_by_time_range` does. Without retained
         history, a Workload that the API reports as NotFound is skipped; a 404 that
-        does not name it also skips it and sets `discovery_incomplete`.
+        does not name it also skips it and marks the result incomplete.
         """
-        self.discovery_incomplete = False
+        incomplete = False
         workloads: list[dict] = []
         retained_evidence: list[_AttemptEvidence] = []
         for ref in ids:
@@ -975,19 +973,19 @@ class KueueExecutionContextAdapter:
                     # complete answer; any other failure, including a 404 for a path the server no longer serves, is not.
                     if not error.object_missing:
                         logger.warning(f"live Workload lookup failed for {ns}/{name}: {error}; using retained history")
-                        self.discovery_incomplete = True
+                        incomplete = True
                     continue
                 if error.status == 404:
                     if not error.object_missing:
                         # A path the server does not serve, such as an API version removed after the client last
                         # read its API discovery: the Workload may exist, so discovery is not complete.
                         logger.warning(f"live Workload lookup failed for {ns}/{name}: {error}; skipping it")
-                        self.discovery_incomplete = True
+                        incomplete = True
                     continue
                 raise
             if obj is not None:
                 workloads.append(obj)
-        return self._finalize(workloads, retained_evidence)
+        return DiscoveryResult(self._finalize(workloads, retained_evidence), incomplete=incomplete)
 
     def _evidence_from_histories(
         self,
@@ -1068,7 +1066,7 @@ class KueueExecutionContextAdapter:
         start: datetime,
         end: datetime,
         nodelist: list[str] | None = None,
-    ) -> list[KueueExecutionContext]:
+    ) -> DiscoveryResult:
         """List workloads, then filter by (start_time, end_time) intersection.
 
         Kueue's API does NOT support server-side time filtering on Workloads,
@@ -1077,7 +1075,7 @@ class KueueExecutionContextAdapter:
         `start`/`end` must be tz-aware to compare against parsed condition
         times.
         """
-        self.discovery_incomplete = False
+        incomplete = False
         assert_aware(start, "discover_by_time_range.start")
         assert_aware(end, "discover_by_time_range.end")
         histories = []
@@ -1105,7 +1103,7 @@ class KueueExecutionContextAdapter:
             if not histories:
                 raise
             logger.warning(f"live Workload list failed: {error}; using retained history")
-            self.discovery_incomplete = True
+            incomplete = True
             listing = []
         # parse only the timestamps each workload object
         # already carries (conditions + creationTimestamp).
@@ -1122,13 +1120,13 @@ class KueueExecutionContextAdapter:
         contexts = self._finalize(survivors, retained_evidence)
         filtered = [context for context in contexts if context["start_time"] <= end and context["end_time"] >= start]
         if not nodelist:
-            return filtered
+            return DiscoveryResult(filtered, incomplete=incomplete)
         wanted: set[str] = set()
         for entry in nodelist:
             wanted.update(_split_csv(str(entry)))
         if not wanted:
-            return filtered
-        return [c for c in filtered if wanted.intersection(c["nodes"])]
+            return DiscoveryResult(filtered, incomplete=incomplete)
+        return DiscoveryResult([c for c in filtered if wanted.intersection(c["nodes"])], incomplete=incomplete)
 
     def _fetch_pods_for(self, workloads: list[dict]) -> list[dict]:
         """Fetch all pods that might belong to any workload in `workloads`.

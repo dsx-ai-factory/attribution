@@ -26,6 +26,7 @@ from loguru import logger
 
 from attribution_blueprint import cli, observer, operational_metrics, reporting
 from attribution_blueprint.connectors.attribution import AttributorConflictError
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.connectors.execution_contexts.slurm import SlurmExecutionContextAdapter
 from attribution_blueprint.mca import build_config
 from attribution_blueprint.operational_metrics import RetainedGauge
@@ -593,7 +594,7 @@ def test_each_pass_reports_its_start_with_its_own_identity_before_it_discovers_w
     (tmp_path / "daily.toml").write_text(_reporting_section(log_file, 'path = "test"'))
     (tmp_path / "hourly.toml").write_text(_reporting_section(log_file))
     lines_at_discovery: list[int] = []
-    discover = mocker.patch.object(SlurmExecutionContextAdapter, "discover", return_value=[])
+    discover = mocker.patch.object(SlurmExecutionContextAdapter, "discover", return_value=DiscoveryResult([]))
     discover.side_effect = lambda: lines_at_discovery.append(len(_records(log_file))) or DEFAULT
 
     assert cli.main(["--config", "daily.toml", "--config", "hourly.toml"]) == 0
@@ -679,7 +680,7 @@ def test_the_drop_warnings_of_each_log_name_the_configs_of_its_passes_so_far_onc
     for name, log_dir in [("a", shared), ("b", missing), ("c", shared), (TOKEN, missing)]:
         (tmp_path / f"{name}.toml").write_text(_reporting_section(log_dir / "records.jsonl"))
     # each pass removes the shared log's directory while it runs, so only the first record to that log is written
-    discover = mocker.patch.object(SlurmExecutionContextAdapter, "discover", return_value=[])
+    discover = mocker.patch.object(SlurmExecutionContextAdapter, "discover", return_value=DiscoveryResult([]))
     discover.side_effect = lambda: shutil.rmtree(shared, ignore_errors=True) or DEFAULT
 
     assert cli.main([f"--config={name}.toml" for name in ["a", "b", "c", TOKEN, "a"]]) == 0
@@ -718,8 +719,7 @@ class _StubbedRun:
         del self.stubs.eca.last_discovery_stats  # a stub adapter counts no skipped events unless a test sets them
         self.stubs.configure_mock(
             **{
-                "eca.discovery_incomplete": False,
-                "eca.discover_by_time_range.return_value": [_make_ctx("1")],
+                "eca.discover_by_time_range.return_value": DiscoveryResult([_make_ctx("1")]),
                 "collector.source": Source.APPLOG,
                 "collector.collect.return_value": [_make_obs(Source.APPLOG)],
                 **settings,
@@ -830,7 +830,9 @@ def _stubbed_pass(mocker, tmp_path, settings: Mapping[str, object], selection: s
 def _mixed_outcomes() -> dict[str, object]:
     """Four executions: delivered, without a verdict, with a verdict that no output accepted, and conflicted."""
     return {
-        "eca.discover_by_ids.return_value": [_make_ctx("1"), _make_ctx("2"), _make_ctx("3"), _make_ctx("4")],
+        "eca.discover_by_ids.return_value": DiscoveryResult(
+            [_make_ctx("1"), _make_ctx("2"), _make_ctx("3"), _make_ctx("4")]
+        ),
         "attribution.create_attributor.side_effect": ["attr-1", "attr-2", "attr-3", AttributorConflictError("4")],
         "attribution.get_attribution.side_effect": [{"verdict": {}}, RuntimeError("no verdict"), {"verdict": {}}],
         "output.write.side_effect": [None, RuntimeError("output down")],
@@ -840,9 +842,14 @@ def _mixed_outcomes() -> dict[str, object]:
 def _interrupted() -> dict[str, object]:
     """Two executions: the first is delivered, and Ctrl-C stops the pass while it collects evidence for the second."""
     return {
-        "eca.discover_by_time_range.return_value": [_make_ctx("1"), _make_ctx("2")],
+        "eca.discover_by_time_range.return_value": DiscoveryResult([_make_ctx("1"), _make_ctx("2")]),
         "collector.collect.side_effect": [[_make_obs(Source.APPLOG)], KeyboardInterrupt()],
     }
+
+
+def _incomplete_discovery() -> dict[str, object]:
+    """Return stub settings for a pass whose discovery returns one context and does not complete."""
+    return {"eca.discover_by_time_range.return_value": DiscoveryResult([_make_ctx("1")], incomplete=True)}
 
 
 def _kafka_boundary(mocker, consumer: FakeConsumer) -> None:
@@ -934,7 +941,7 @@ def test_an_error_that_ends_a_pass_gets_the_code_of_its_kind(error, code):
 
 
 def test_a_pass_that_attributes_failed_training_jobs_ends_succeeded_with_its_counts(cli_env, tmp_path, mocker):
-    failed_jobs = [{**_make_ctx("1"), "state": "FAILED"}, {**_make_ctx("2"), "state": "FAILED"}]
+    failed_jobs = DiscoveryResult([{**_make_ctx("1"), "state": "FAILED"}, {**_make_ctx("2"), "state": "FAILED"}])
 
     assert _stubbed_pass(mocker, tmp_path, {"eca.discover_by_time_range.return_value": failed_jobs}) == 0
 
@@ -983,7 +990,7 @@ def test_a_pass_whose_discovery_raises_ends_failed_at_discover_with_the_kind_of_
 def test_a_pass_with_incomplete_discovery_ends_failed_at_discover_with_discovered_null_and_exits_1(
     cli_env, tmp_path, mocker
 ):
-    assert _stubbed_pass(mocker, tmp_path, {"eca.discovery_incomplete": True}) == 1
+    assert _stubbed_pass(mocker, tmp_path, _incomplete_discovery()) == 1
 
     assert _pass_end(tmp_path / "records.jsonl") == {
         "status": "failed",
@@ -1014,7 +1021,7 @@ def test_a_pass_counts_each_started_execution_once_by_how_it_ended(cli_env, tmp_
 def test_an_interrupted_pass_ends_interrupted_at_the_stage_it_reached_and_the_interrupt_propagates(
     cli_env, tmp_path, mocker, stage, interrupted
 ):
-    two_contexts = [_make_ctx("1"), _make_ctx("2")]
+    two_contexts = DiscoveryResult([_make_ctx("1"), _make_ctx("2")])
     settings = {"eca.discover_by_time_range.return_value": two_contexts, interrupted: KeyboardInterrupt()}
 
     with pytest.raises(KeyboardInterrupt):
@@ -1047,7 +1054,7 @@ def test_a_pass_that_a_connector_ends_with_system_exit_ends_failed_and_the_comma
 def test_a_pass_interrupted_after_incomplete_discovery_ends_interrupted_at_collect_with_discovered_null(
     cli_env, tmp_path, mocker
 ):
-    settings = {"eca.discovery_incomplete": True, "collector.collect.side_effect": KeyboardInterrupt()}
+    settings = {**_incomplete_discovery(), "collector.collect.side_effect": KeyboardInterrupt()}
 
     with pytest.raises(KeyboardInterrupt):
         _stubbed_pass(mocker, tmp_path, settings)
@@ -1075,7 +1082,7 @@ def test_a_pass_that_raises_after_incomplete_discovery_ends_failed_with_its_erro
 ):
     mocker.patch("attribution_blueprint.orchestrator._summarize_result", side_effect=RuntimeError("summary bug"))
 
-    assert _stubbed_pass(mocker, tmp_path, {"eca.discovery_incomplete": True}) == 1
+    assert _stubbed_pass(mocker, tmp_path, _incomplete_discovery()) == 1
 
     assert _pass_end(tmp_path / "records.jsonl") == {
         "status": "failed",
@@ -1106,7 +1113,7 @@ REPORTING_COLUMNS = pytest.mark.parametrize(
         pytest.param(
             {"p": WINDOW},
             (),
-            lambda: {"eca.discover_by_time_range.return_value": []},
+            lambda: {"eca.discover_by_time_range.return_value": DiscoveryResult([])},
             0,
             [dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)],
             id="no-work-in-window",
@@ -1114,7 +1121,7 @@ REPORTING_COLUMNS = pytest.mark.parametrize(
         pytest.param(
             {"p": ""},
             (),
-            lambda: {"eca.discover.return_value": []},
+            lambda: {"eca.discover.return_value": DiscoveryResult([])},
             0,
             [dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)],
             id="no-selection",
@@ -1138,7 +1145,7 @@ REPORTING_COLUMNS = pytest.mark.parametrize(
         pytest.param(
             {"p": WINDOW},
             (),
-            lambda: {"eca.discovery_incomplete": True},
+            _incomplete_discovery,
             1,
             [dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0)],
             id="discovery-incomplete",
@@ -1162,7 +1169,12 @@ REPORTING_COLUMNS = pytest.mark.parametrize(
         pytest.param(
             {"a": WINDOW, "b": WINDOW, "c": "[eca.slurm\n", "d": WINDOW},
             (),
-            lambda: {"eca.discover_by_time_range.side_effect": [[_make_ctx("1")], RuntimeError("sacct failed")]},
+            lambda: {
+                "eca.discover_by_time_range.side_effect": [
+                    DiscoveryResult([_make_ctx("1")]),
+                    RuntimeError("sacct failed"),
+                ]
+            },
             1,
             [
                 dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0),
@@ -1467,7 +1479,7 @@ def test_a_pass_runs_its_heartbeat_at_the_configured_interval_from_its_start_unt
     cli_env, tmp_path, mocker, monkeypatch
 ):
     heartbeat = mocker.patch.object(reporting, "_Heartbeat")
-    discover = mocker.patch.object(SlurmExecutionContextAdapter, "discover", return_value=[])
+    discover = mocker.patch.object(SlurmExecutionContextAdapter, "discover", return_value=DiscoveryResult([]))
     discover.side_effect = lambda: heartbeat.call_args.args[0]() or DEFAULT  # a beat of the heartbeat thread
     monkeypatch.setenv("NVAB_REPORTING_HEARTBEAT_SECONDS", "15")
     (tmp_path / "hourly.toml").write_text(_reporting_section(tmp_path / "records.jsonl"))
@@ -1513,7 +1525,7 @@ def test_heartbeats_that_continue_without_progress_keep_the_same_progress_at(tmp
     _tick(mocker)
     reporter = _reporter(tmp_path / "records.jsonl")
 
-    reporter.discovered(STATS)
+    reporter.discovered(STATS, incomplete=False)
     reporter.beat()
     reporter.beat()
 
@@ -1529,7 +1541,7 @@ def test_a_heartbeat_reports_the_counts_of_the_pass_as_of_its_last_progress(tmp_
     reporter = _reporter(tmp_path / "records.jsonl")
 
     reporter.beat()
-    reporter.discovered(stats)
+    reporter.discovered(stats, incomplete=False)
     stats["started"] = 1  # the orchestrator counts each change before it tells the reporter
     reporter.context_started(_make_ctx("1"))
     stats.update(attributed=1, succeeded=1)
@@ -1596,7 +1608,7 @@ def test_a_stage_change_holds_the_pass_lock_so_no_heartbeat_pairs_the_new_stage_
     tmp_path, mocker
 ):
     reporter = _reporter(tmp_path / "records.jsonl")
-    reporter.discovered(STATS)
+    reporter.discovered(STATS, incomplete=False)
     free = _lock_seen_during(mocker, reporter._clock, "enter", reporter._lock)
 
     reporter._enter(Stage.ATTRIBUTE)
@@ -1662,7 +1674,7 @@ def test_execution_records_carry_exactly_the_identity_values_of_their_context(cl
         {**_make_ctx("3"), "job_id": "job 3", "cluster": TOKEN},  # values that records cannot hold
     ]
 
-    assert _stubbed_pass(mocker, tmp_path, {"eca.discover_by_time_range.return_value": contexts}) == 0
+    assert _stubbed_pass(mocker, tmp_path, {"eca.discover_by_time_range.return_value": DiscoveryResult(contexts)}) == 0
 
     identities = [
         {"context_id": "1", "scheduler": "slurm", "job_id": "1", "attempt_id": "a-1"},
@@ -1675,7 +1687,7 @@ def test_execution_records_carry_exactly_the_identity_values_of_their_context(cl
 
 
 def test_a_context_id_that_records_cannot_hold_drops_both_execution_records_and_counts_them(cli_env, tmp_path, mocker):
-    bad_id = {"eca.discover_by_time_range.return_value": [{**_make_ctx("1"), "id": "job 1"}]}
+    bad_id = {"eca.discover_by_time_range.return_value": DiscoveryResult([{**_make_ctx("1"), "id": "job 1"}])}
 
     assert _stubbed_pass(mocker, tmp_path, bad_id) == 0
 
@@ -1696,7 +1708,7 @@ def test_an_execution_whose_start_is_dropped_gets_no_end_record_with_the_identit
     mocker.patch.object(
         reporting, "_Execution", wraps=reporting._Execution, side_effect=[DEFAULT, RuntimeError("reporting bug")]
     )
-    two_contexts = {"eca.discover_by_time_range.return_value": [_make_ctx("1"), _make_ctx("2")]}
+    two_contexts = {"eca.discover_by_time_range.return_value": DiscoveryResult([_make_ctx("1"), _make_ctx("2")])}
 
     assert _stubbed_pass(mocker, tmp_path, two_contexts) == 0
 
@@ -1711,7 +1723,7 @@ def test_an_execution_whose_start_is_dropped_gets_no_end_record_with_the_identit
     ("settings", "ended"),
     [
         pytest.param(
-            {"eca.discover_by_time_range.return_value": [{**_make_ctx("1"), "state": "FAILED"}]},
+            {"eca.discover_by_time_range.return_value": DiscoveryResult([{**_make_ctx("1"), "state": "FAILED"}])},
             ("attributed", "output", None, ["collect", "attribute", "output"]),
             id="failed-training-job",
         ),
@@ -1783,7 +1795,7 @@ def test_a_pass_adds_up_the_stages_of_its_executions_and_counts_closing_its_outp
 ):
     clock = _Clock(mocker)
     timed = {
-        "eca.discover_by_time_range.return_value": [_make_ctx("1"), _make_ctx("2")],
+        "eca.discover_by_time_range.return_value": DiscoveryResult([_make_ctx("1"), _make_ctx("2")]),
         "eca.discover_by_time_range.side_effect": clock.advance(5_000),
         "collector.collect.side_effect": clock.advance(30_000),
         "attribution.get_attribution.side_effect": clock.advance(20_000),

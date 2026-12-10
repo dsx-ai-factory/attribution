@@ -121,8 +121,8 @@ only entries at the window start, and `request_error`.
 ## Kueue, KAI and Slurm incomplete discovery
 
 When the live Kubernetes API cannot be read and the Kueue or KAI adapter falls
-back to retained history from the Kubernetes daemon, the adapter now sets
-`discovery_incomplete`, as the Kafka adapter does. The KAI adapter also sets it
+back to retained history from the Kubernetes daemon, the adapter now reports
+discovery as incomplete, as the Kafka adapter does. The KAI adapter also does so
 when the API forbids (HTTP 403) the lookup of a PodGroup's owner, or the Job
 list for a JobSet owner; as before, that PodGroup is skipped or taken only from
 retained history. A time-range pass reads every PodGroup in the namespace,
@@ -130,7 +130,7 @@ including PodGroups outside the window, so grant `get` access to each
 supported owner kind used there, not only to the kinds you attribute. The command still
 attributes what it found, then logs that execution-context discovery did not
 complete cleanly and exits with code 1. Retained history can miss workloads
-that were never recorded, so such a pass is not complete. A later pass without such a failure clears the flag. A
+that were never recorded, so such a pass is not complete. A
 lookup by ID that the API answers with its NotFound status for the deleted
 Workload or PodGroup is not a failure: when retained history has that
 object, the pass uses it and stays complete.
@@ -154,15 +154,14 @@ each of these cases, the command exits with code 1, and later configurations do
 not run. For Kueue, set `eca.kueue.workload_api_version` to a version the
 server serves.
 
-When `sacct` exits with a non-zero code, the Slurm adapter now sets
-`discovery_incomplete` too. It still logs a warning with the exit code and the
+When `sacct` exits with a non-zero code, the Slurm adapter now reports
+discovery as incomplete too. It still logs a warning with the exit code and the
 `sacct` error output and returns no execution contexts. The command then logs
 that execution-context discovery did not complete cleanly and exits with
 code 1. Before, it exited 0, as for a query that found no jobs. `sacct` exits
 0 with no rows when nothing matches, so a non-zero exit means that `sacct`
 could not run the accounting query, such as when `slurmdbd` cannot be reached,
-or that the command line is not valid. A later discovery whose `sacct` query
-succeeds, or a call to `discover()`, clears the flag. When discovery is
+or that the command line is not valid. When discovery is
 incomplete and found no execution contexts, the command no longer logs
 `Attribution complete: 0 execution contexts discovered.` for any adapter.
 When the command runs more than one configuration,
@@ -440,13 +439,17 @@ The Blueprint orchestrator records these collections as `partial` or `error` in
 causes the reason names, refer to
 [Kubectl Pod Logs](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/CONFIGURATION.md#kubectl-pod-logs).
 
-## Execution context adapters declare discovery_incomplete
+## Execution context adapters return DiscoveryResult
 
-An execution context adapter registered outside Blueprint must set
-`discovery_incomplete`: `True` when its last discovery did not complete
-cleanly, otherwise `False`. Without it, the command raises `AttributeError`
-after the pass, once the outputs have its verdicts, and the configurations
-after it do not run. Before, such an adapter counted as complete.
+`discover()`, `discover_by_ids()` and `discover_by_time_range()` return a
+`DiscoveryResult` from `attribution_blueprint.connectors.execution_contexts`
+instead of a list: the contexts are in `contexts`, and `incomplete` is `True`
+when discovery did not complete. No adapter has `discovery_incomplete` any
+more, including Kafka; after a pass, read
+`AttributionOrchestrator.last_discovery_incomplete` instead. Update an adapter
+registered outside Blueprint to return `DiscoveryResult(contexts,
+incomplete=...)`. A pass with an adapter that still returns a list fails at
+discovery with `AttributeError`, and the command exits 1.
 
 ## Run statistics
 

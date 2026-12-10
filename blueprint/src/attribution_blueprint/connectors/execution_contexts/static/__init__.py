@@ -17,6 +17,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from attribution_blueprint import mca_registry as _registry
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.mca_registry import _PARAM
 from attribution_blueprint.types import ExecutionContext
@@ -44,8 +45,6 @@ def _iana_timezone_key(value: object, field: str) -> str:
 
 
 class StaticExecutionContextAdapter:
-    discovery_incomplete = False
-
     def __init__(
         self,
         *,
@@ -130,9 +129,9 @@ class StaticExecutionContextAdapter:
             _iana_timezone_key(timezone, "static ECA: timezone") if timezone is not None and timezone != "" else None
         )
 
-    def discover(self) -> list[ExecutionContext]:
+    def discover(self) -> DiscoveryResult:
         if self._contexts is not None:
-            return [dict(ctx) for ctx in self._contexts]
+            return DiscoveryResult([dict(ctx) for ctx in self._contexts])
 
         ctx: ExecutionContext = {
             "id": self._id,
@@ -164,9 +163,9 @@ class StaticExecutionContextAdapter:
             ctx["gpu_count"] = self._gpu_count
         if self._timezone is not None:
             ctx["timezone"] = self._timezone
-        return [ctx]
+        return DiscoveryResult([ctx])
 
-    def discover_by_ids(self, ids: list[str]) -> list[ExecutionContext]:
+    def discover_by_ids(self, ids: list[str]) -> DiscoveryResult:
         if self._contexts is not None:
             if ids == []:
                 raise ValueError("static ECA requires at least one --ids value")
@@ -174,7 +173,7 @@ class StaticExecutionContextAdapter:
             missing = [id_ for id_ in ids if id_ not in by_id]
             if missing != []:
                 raise ValueError(f"static ECA id mismatch: unknown --ids values {missing!r}")
-            return [dict(by_id[id_]) for id_ in ids]
+            return DiscoveryResult([dict(by_id[id_]) for id_ in ids])
 
         if len(ids) != 1:
             raise ValueError(f"static ECA supports exactly one --ids value, got {ids!r}")
@@ -187,7 +186,7 @@ class StaticExecutionContextAdapter:
         start: datetime,
         end: datetime,
         nodelist: list[str] | None = None,
-    ) -> list[ExecutionContext]:
+    ) -> DiscoveryResult:
         raise NotImplementedError("static ECA does not scan time ranges; use --ids with --execution-context static")
 
 

@@ -20,7 +20,9 @@ def patched_pipeline(mocker, tmp_path, monkeypatch):
     # `cli.main` consults `pipeline.last_run_stats` to decide the exit code
     # after analyze(): default it to a successful single-context run so the
     # MagicMock auto-attribute doesn't break the int comparisons in cli.py.
+    # A bare MagicMock attribute is truthy, so default discovery to complete too.
     patched.return_value.last_run_stats = {"attempted": 1, "succeeded": 1}
+    patched.return_value.last_discovery_incomplete = False
     return patched
 
 
@@ -558,8 +560,6 @@ def test_cli_recognises_new_runtime_eca_registered_at_runtime(patched_pipeline, 
     from attribution_blueprint.mca_registry import _PARAM
 
     class DummyRuntimeECA:
-        discovery_incomplete = False
-
         def __init__(self, marker: str):
             self.marker = marker
 
@@ -614,8 +614,6 @@ def test_non_slurm_eca_does_not_require_slurm_runtime(patched_pipeline, clean_en
     from attribution_blueprint.mca_registry import _PARAM
 
     class DummyECA:
-        discovery_incomplete = False
-
         def __init__(self, marker: str):
             self.marker = marker
 
@@ -2014,6 +2012,7 @@ def test_multiple_configs_aggregate_conflicts(patched_pipeline, tmp_path, clean_
         pipeline = mocker.Mock()
         pipeline.last_run_stats = run_stats
         pipeline.last_run_summaries = []
+        pipeline.last_discovery_incomplete = False
         pipelines.append(pipeline)
     patched_pipeline.side_effect = pipelines
     info = mocker.patch("attribution_blueprint.cli.logger.info")
@@ -2077,26 +2076,14 @@ def test_only_attributed_summaries_count_as_evidence_verdicts(mocker, non_verdic
         warning.assert_not_called()
 
 
-def test_incomplete_discovery_returns_failure_even_after_output_succeeds(
-    patched_pipeline,
-    clean_env,
-    monkeypatch,
-):
-    from types import SimpleNamespace
+def test_incomplete_discovery_returns_failure_even_after_output_succeeds(patched_pipeline, clean_env):
+    patched_pipeline.return_value.last_discovery_incomplete = True
 
-    build = cli.build_config
-
-    def incomplete_config(merged):
-        config = build(merged)
-        config.execution_context_adapters[:] = [SimpleNamespace(discovery_incomplete=True)]
-        return config
-
-    monkeypatch.setattr(cli, "build_config", incomplete_config)
     assert cli.main(["--connector", "eca", "slurm", "ids", "1"]) == 1
     patched_pipeline.return_value.analyze.assert_called_once()
 
 
-def test_an_adapter_without_discovery_incomplete_raises_after_its_pass_and_stops_the_later_configurations(
+def test_an_adapter_that_returns_a_list_fails_its_pass_at_discovery_and_stops_the_later_configurations(
     clean_env, monkeypatch, tmp_path, mocker
 ):
     from types import SimpleNamespace
@@ -2108,22 +2095,14 @@ def test_an_adapter_without_discovery_incomplete_raises_after_its_pass_and_stops
     output = _ListOutput()
     pipeline = _make_pipeline(adapter, [], output=output)
     orchestrator = mocker.patch.object(cli, "AttributionOrchestrator", return_value=pipeline)
-    build = cli.build_config
-
-    def config_without_the_flag(merged):
-        config = build(merged)
-        config.execution_context_adapters[:] = [adapter]
-        return config
-
-    monkeypatch.setattr(cli, "build_config", config_without_the_flag)
+    exception = mocker.patch("attribution_blueprint.cli.logger.exception")
     for name in ["first", "second"]:
         (tmp_path / f"{name}.toml").write_text('[eca.slurm]\nids = "1"\n')
 
-    with pytest.raises(AttributeError, match="discovery_incomplete"):
-        cli.main(["--config", "first.toml", "--config", "second.toml"])
+    assert cli.main(["--config", "first.toml", "--config", "second.toml"]) == 1
 
-    written = [(ctx["id"], result["verdict"]["attribution_outcome"]) for ctx, result in output.entries]
-    assert (written, orchestrator.call_count) == ([("1", "Fail User")], 1)  # the second configuration never ran
+    exception.assert_called_once_with("attribution run failed: 'list' object has no attribute 'contexts'")
+    assert (output.entries, orchestrator.call_count) == ([], 1)  # the second configuration never ran
 
 
 @pytest.mark.parametrize(
