@@ -38,7 +38,7 @@ FINISHED = "attribution.contexts.finished"
 SUCCEEDED = "attribution.contexts.succeeded"
 REMAINING = "attribution.contexts.remaining"
 OLDEST = "attribution.contexts.oldest_remaining_age"
-SKIPPED = "attribution.discovery.skipped"
+SKIPPED_EVENTS = "attribution.discovery.skipped_events"
 COUNT_METRICS = {"discovered": DISCOVERED, "started": STARTED, "succeeded": SUCCEEDED, "remaining": REMAINING}
 SACCT_SECONDS = 0.1  # how long the stand-in sacct of a pass runs
 VERDICT = {"verdict": {"attribution_outcome": "Fail User"}}
@@ -375,9 +375,10 @@ def test_a_pass_shows_each_reason_of_the_events_that_its_discovery_skipped_with_
     cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW, "q": WINDOW}, section, settings).argv)
 
     shown = {
-        point.attributes["reason"]: point.value for point in metric_points(SKIPPED, installation="skips", config="p")
+        point.attributes["reason"]: point.value
+        for point in metric_points(SKIPPED_EVENTS, installation="skips", config="p")
     }
     assert shown == {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": 4}
-    assert metric_points(SKIPPED, installation="skips", config="q") == []
-    labels = {frozenset(point.attributes) for point in metric_points(SKIPPED, installation="skips")}
+    assert metric_points(SKIPPED_EVENTS, installation="skips", config="q") == []
+    labels = {frozenset(point.attributes) for point in metric_points(SKIPPED_EVENTS, installation="skips")}
     assert labels == {frozenset({"installation", "config", "reason"})}

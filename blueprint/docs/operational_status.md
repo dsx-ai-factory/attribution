@@ -333,8 +333,8 @@ reason that it does not give as a count that records accept is `null`, as
 compares these counts with the
 [`attribution.kafka.consumer.skipped`](./CONFIGURATION.md#kafka-input-consumer-metrics)
 metric. With metrics on,
-[`attribution.discovery.skipped`](./CONFIGURATION.md#progress-metrics) gives
-all four reasons for the last pass.
+[`attribution.discovery.skipped_events`](./CONFIGURATION.md#progress-metrics)
+gives all four reasons for the last pass.
 
 Items that other execution context adapters leave out of discovery are not
 counted; one that can hide work makes discovery incomplete instead.

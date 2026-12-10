@@ -824,7 +824,7 @@ that Blueprint already has, and do not count the same thing twice:
 | --- | --- | --- |
 | `AttributionOrchestrator.last_run_stats` | The counts of the executions of each pass, which also decide the exit code | Give these counts as `counts`, with its `attempted` as `discovered` when discovery completed, and as the `attribution.contexts` [progress metrics](#progress-metrics) |
 | The `discovery_incomplete` flag of the execution context adapters | That discovery did not complete, which also makes the exit code `1` | End the pass `failed` with `discovery_incomplete`, and give `discovered` as `null` |
-| `last_discovery_stats` of the Kafka execution context adapter | The events that its last discovery skipped, by reason | Give these counts as `skipped_events` in the `pass_finished` record and as `attribution.discovery.skipped` |
+| `last_discovery_stats` of the Kafka execution context adapter | The events that its last discovery skipped, by reason | Give these counts as `skipped_events` in the `pass_finished` record and as `attribution.discovery.skipped_events` |
 | [`attribution.kafka.consumer.skipped`](#kafka-input-consumer-metrics) | `filtered` and `malformed` events of every pass of the process, by topic and partition | Leave it unchanged; `skipped_events` gives the same reasons for one pass |
 | [Connector metrics](#connector-metrics), such as `attribution.connector.requests` | Requests, successes and errors of each connector | Leave them unchanged, beside the pass metrics |
 | `attribution.reporting.dropped` and `attribution.reporting.last_dropped.timestamp` | Records that reporting dropped | Keep their names and values |
@@ -906,19 +906,19 @@ every pass.
 | `attribution.contexts.succeeded` | Gauge | `{context}` | `installation`, `config` | Attributed executions whose result at least one output accepted |
 | `attribution.contexts.remaining` | Gauge | `{context}` | `installation`, `config` | `discovered` minus the executions that finished: those waiting and any in processing. Once the pass ends, the executions that it left unfinished, such as one that an interrupt stopped, which counts in `started` and never in `finished` |
 | `attribution.contexts.oldest_remaining_age` | Gauge | `s` | `installation`, `config` | Seconds since discovery returned the executions that remain, measured at each collection |
-| `attribution.discovery.skipped` | Gauge | `{event}` | `installation`, `config`, `reason` | Events that the discovery of the pass read and did not return on purpose, by reason, as its `pass_finished` record gives them |
+| `attribution.discovery.skipped_events` | Gauge | `{event}` | `installation`, `config`, `reason` | Events that the discovery of the pass read and did not return on purpose, by reason, as its `pass_finished` record gives them |
 
 On the built-in scrape endpoint they are `attribution_contexts_discovered`,
 `attribution_contexts_started`, `attribution_contexts_finished`,
 `attribution_contexts_succeeded`, `attribution_contexts_remaining`,
 `attribution_contexts_oldest_remaining_age_seconds` and
-`attribution_discovery_skipped`.
+`attribution_discovery_skipped_events`.
 
 `installation` and `config` are as for the [pass metrics](#pass-metrics).
 [Counts](./operational_status.md#counts) defines `discovered`, `started`,
 `succeeded` and each `outcome`. The `reason` values of
-`attribution.discovery.skipped` are `filtered`, `malformed`, `redeliveries`
-and `superseded`, as [Skipped events](./operational_status.md#skipped-events)
+`attribution.discovery.skipped_events` are `filtered`, `malformed`,
+`redeliveries` and `superseded`, as [Skipped events](./operational_status.md#skipped-events)
 defines them; only the Kafka execution context adapter counts them. They are
 not the values of the `reason` label of `attribution.passes`.
 
@@ -926,7 +926,7 @@ Blueprint takes the values from the counts of the records. Right after its
 `pass_started` record, a pass shows `started`, `finished` and `succeeded` at 0
 and none of an earlier pass's values. When the pass progresses, the gauges
 show its counts then. Right after its `pass_finished` record, they show the
-`counts` and `skipped` of that record. The pass progresses when discovery
+`counts` and `skipped_events` of that record. The pass progresses when discovery
 returns, when an execution enters a stage (`collect`, `attribute` or
 `output`), and when an execution finishes.
 
@@ -940,10 +940,10 @@ and no point in a push; it is not shown as 0:
   returned are still processed.
 - `oldest_remaining_age` also has no value when nothing remains, and after the
   `pass_finished` record of the pass.
-- `attribution.discovery.skipped` has no value until the pass ends, nor for a
-  reason that its `pass_finished` record does not count: the record has no
-  `skipped` for an execution context adapter that counts no skipped events,
-  and gives a reason as `null` when it is not measured, as
+- `attribution.discovery.skipped_events` has no value until the pass ends, nor
+  for a reason that its `pass_finished` record does not count: the record has
+  no `skipped_events` for an execution context adapter that counts no skipped
+  events, and gives a reason as `null` when it is not measured, as
   [Unmeasured counts](./operational_status.md#unmeasured-counts) says.
 
 A receiver of pushed metrics may keep showing a value of an earlier run for
@@ -960,7 +960,8 @@ being collected: `discovered` is 10, `started` 6,
 The [`attribution.kafka.consumer.skipped`](#kafka-input-consumer-metrics)
 counter counts `filtered` and `malformed` records by topic, partition and
 consumer group across the process. Use it for rates;
-`attribution.discovery.skipped` gives the four reasons of the last pass only.
+`attribution.discovery.skipped_events` gives the four reasons of the last pass
+only.
 
 To read them with the pass metrics:
 
