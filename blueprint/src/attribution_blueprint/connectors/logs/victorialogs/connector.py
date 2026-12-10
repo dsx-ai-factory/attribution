@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import UTC, datetime
+from ipaddress import ip_address
 from typing import Mapping
 
 from loguru import logger
@@ -16,7 +17,7 @@ from urllib3.util.retry import Retry
 from attribution_blueprint.connectors import request_failure_reason, without_tracebacks
 from attribution_blueprint.connectors.auth import Auth
 from attribution_blueprint.connectors.cluster import query_cluster
-from attribution_blueprint.connectors.logs import log_observation, unix_ns
+from attribution_blueprint.connectors.logs import log_observation, merge_address_nodes, unix_ns
 from attribution_blueprint.connectors.logs.envelope import extract_body_and_node
 from attribution_blueprint.connectors.logs.victorialogs.templates import TEMPLATES
 from attribution_blueprint.exceptions import MCAError, PartialCollectionError
@@ -75,6 +76,7 @@ class VictoriaLogsConnector:
         limit: int = DEFAULT_LIMIT,
         max_pages: int = MAX_PAGES,
         node_field: str | None = DEFAULT_NODE_FIELD,
+        ip_field: str | None = None,
         cluster_from_context: bool = False,
     ):
         """Configure queries, connection security, row limits and the maximum pages per query."""
@@ -92,6 +94,7 @@ class VictoriaLogsConnector:
         self._timeout = timeout_seconds
         self._limit = limit
         self._node_field = node_field or None
+        self._ip_field = ip_field or None
         self._cluster_from_context = cluster_from_context
         self._auth = auth
         self.not_queried, self.truncated = False, False
@@ -132,6 +135,8 @@ class VictoriaLogsConnector:
         limit or when a later page failed, and ``first_failure`` to the error of the first query that failed while
         another query answered. A later page that fails sets only ``truncated``.
 
+        With an ``ip_field``, also merge each address's node into the job's ``context["address_nodes"]``.
+
         Args:
             context: Workload identity, nodes, cluster and collection interval.
 
@@ -149,7 +154,9 @@ class VictoriaLogsConnector:
         start_ns = unix_ns(start)
         end_ns = unix_ns(end) + 1
         rows, issues = self._collect_queries(context, start_ns, end_ns)
-        entries, skipped = _rows_to_entries(rows, self._node_field)
+        entries, skipped, address_nodes = _rows_to_entries(rows, self._node_field, self._ip_field)
+        if address_nodes:
+            merge_address_nodes(context, address_nodes)
         if skipped:
             issues.append(f"skipped {skipped} row(s) with invalid _time or non-string _msg")
         observations = [log_observation(source=self._source, entries=entries, context=context)] if entries else []
@@ -375,18 +382,23 @@ def _format_timestamp_ns(timestamp_ns: int) -> str:
     return f"{timestamp}.{nanoseconds:09d}Z"
 
 
-def _rows_to_entries(rows: list[dict], node_field: str | None) -> tuple[list[TimeseriesEntry], int]:
+def _rows_to_entries(
+    rows: list[dict], node_field: str | None, ip_field: str | None = None
+) -> tuple[list[TimeseriesEntry], int, dict[str, set[str]]]:
     """Normalize valid rows and order entries by timestamp.
 
     Args:
         rows: Rows already deduplicated across queries and page boundaries.
         node_field: Row field containing the node hostname, or None.
+        ip_field: Row field containing the address of the process that wrote the row, or None.
 
     Returns:
-        Timestamp-ordered entries and the count of rows dropped during normalization.
+        Timestamp-ordered entries, the count of rows dropped during normalization, and each
+        address mapped to every node its rows name.
     """
     entries_with_timestamps = []
     skipped = 0
+    address_node_sets: dict[str, set[str]] = {}
     for row in rows:
         timestamp = _timestamp_ns(row.get("_time"))
         message = row.get("_msg")
@@ -408,7 +420,25 @@ def _rows_to_entries(rows: list[dict], node_field: str | None) -> tuple[list[Tim
         if resources:
             entry["resources"] = resources
         entries_with_timestamps.append((timestamp, entry))
+        address = _row_ip(row, ip_field) if ip_field else None
+        if address is not None and node is not None:
+            # Envelope hostnames are not normalized; one node spelled two ways must not look ambiguous.
+            address_node_sets.setdefault(address, set()).add(node.lower())
 
     entries_with_timestamps.sort(key=lambda item: item[0])
     entries = [entry for _, entry in entries_with_timestamps]
-    return entries, skipped
+    return entries, skipped, address_node_sets
+
+
+def _row_ip(row: dict, ip_field: str) -> str | None:
+    """Return the row's ``ip_field`` value in canonical form, or None if it is not an IP address.
+
+    The service rejects a job whose address map has a non-IP key, so one bad row must not reach it.
+    """
+    value = row.get(ip_field)
+    if not isinstance(value, str):
+        return None
+    try:
+        return str(ip_address(value))
+    except ValueError:
+        return None
