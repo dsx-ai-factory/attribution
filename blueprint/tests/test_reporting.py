@@ -89,7 +89,7 @@ KAFKA = (
     f'[eca]\ncomponent = "kafka"\n[eca.kafka]\nbootstrap_servers = "localhost:9092"\ntopic = "{TOPIC}"\n'
     f'group_id = "attribution"\nevent_types = ["{EVENT_TYPE}"]\npoll_timeout_seconds = 0.01\n'
 )
-END_FIELDS = ("status", "stage", "reason", "counts", "skipped")
+END_FIELDS = ("status", "stage", "reason", "counts", "skipped_events")
 # logger.add, but no LOGURU_* variable in the shell changes what a sink keeps once the caller gives level and filter
 _add_sink = partial(
     logger.add, format="{message}", colorize=False, serialize=False, backtrace=True, diagnose=True, enqueue=False
@@ -1226,7 +1226,7 @@ def test_a_kafka_pass_reports_the_events_its_discovery_skipped_by_reason_apart_f
     assert cli.main(_configs(tmp_path / "configs", {"k": KAFKA}, _reporting_section(log_file))) == 0
 
     [finished] = _of_kind(log_file, "pass_finished")
-    assert (finished["skipped"], finished["counts"]["discovered"]) == (
+    assert (finished["skipped_events"], finished["counts"]["discovered"]) == (
         {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": 4},
         2,
     )
@@ -1265,7 +1265,7 @@ def test_a_skip_count_that_the_adapter_leaves_out_or_that_records_do_not_accept_
         {
             "status": "succeeded",
             "counts": {"discovered": 1, "started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0},
-            "skipped": skipped,
+            "skipped_events": skipped,
         },
         [],
     )
@@ -1280,7 +1280,7 @@ def test_a_skip_counting_adapter_that_skipped_nothing_reports_0_for_each_reason(
         {
             "status": "succeeded",
             "counts": {"discovered": 1, "started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0},
-            "skipped": {"filtered": 0, "malformed": 0, "redeliveries": 0, "superseded": 0},
+            "skipped_events": {"filtered": 0, "malformed": 0, "redeliveries": 0, "superseded": 0},
         },
         [],
     )
@@ -1301,7 +1301,7 @@ def test_a_kafka_pass_whose_discovery_fails_or_does_not_complete_gives_discovere
     assert cli.main(_configs(tmp_path / "configs", {"k": KAFKA}, _reporting_section(log_file))) == 1
 
     [finished] = _of_kind(log_file, "pass_finished")
-    assert (finished["counts"]["discovered"], finished["skipped"]) == (None, dict.fromkeys(NO_SKIPS))
+    assert (finished["counts"]["discovered"], finished["skipped_events"]) == (None, dict.fromkeys(NO_SKIPS))
 
 
 @pytest.mark.parametrize(

@@ -221,7 +221,7 @@ def test_new_record_keeps_the_optional_fields_it_is_given():
         "config": "hourly",
         "stage": Stage.ATTRIBUTE,
         "counts": COUNTS,
-        "skipped": SKIPPED,
+        "skipped_events": SKIPPED,
         "duration_ms": 0,
         "reason": {"code": ReasonCode.EXCEPTION},
     }
@@ -263,14 +263,15 @@ def test_new_record_raises_type_error_for_a_generated_field_or_a_keyword_that_is
         pytest.param(EVIDENCE | {"observed_at": "0001-01-01T00:00:00.000Z"}, id="first-moment"),
         pytest.param(EVIDENCE | {"observed_at": "9999-12-31T23:59:59.999Z"}, id="last-moment"),
         pytest.param(PASS_STARTED | {"seq": 2**53 - 1}, id="largest-seq"),
-        pytest.param(PASS_FINISHED | {"skipped": SKIPPED}, id="pass-finished-with-every-field"),
+        pytest.param(PASS_FINISHED | {"skipped_events": SKIPPED}, id="pass-finished-with-every-field"),
         pytest.param(PASS_FINISHED | {"duration_ms": 2**53 - 1}, id="largest-duration"),
         pytest.param(
             {k: v for k, v in PASS_FINISHED.items() if k != "reason"} | {"status": "interrupted"},
             id="interrupted-pass-without-a-reason",
         ),
         pytest.param(
-            PASS_FINISHED | {"counts": dict.fromkeys(COUNTS), "skipped": dict.fromkeys(SKIPPED)}, id="no-count-measured"
+            PASS_FINISHED | {"counts": dict.fromkeys(COUNTS), "skipped_events": dict.fromkeys(SKIPPED)},
+            id="no-count-measured",
         ),
         pytest.param(PASS_STARTED | {"kind": "pass_finished", "status": "skipped"}, id="skipped-pass-without-counts"),
         pytest.param(
@@ -385,18 +386,18 @@ def test_a_record_at_the_edges_of_the_format_is_valid(record):
             id="count-left-out",
         ),
         pytest.param(
-            PASS_FINISHED | {"skipped": SKIPPED | {"filtered": -1}},
-            ["skipped.filtered must be an integer from 0 to 9007199254740991"],
+            PASS_FINISHED | {"skipped_events": SKIPPED | {"filtered": -1}},
+            ["skipped_events.filtered must be an integer from 0 to 9007199254740991"],
             id="negative-skipped-count",
         ),
         pytest.param(
-            PASS_FINISHED | {"skipped": SKIPPED | {"duplicate": 1}},
-            ["skipped has an undocumented name 'duplicate'"],
+            PASS_FINISHED | {"skipped_events": SKIPPED | {"duplicate": 1}},
+            ["skipped_events has an undocumented name 'duplicate'"],
             id="undocumented-skip-reason",
         ),
         pytest.param(
-            PASS_FINISHED | {"skipped": {k: v for k, v in SKIPPED.items() if k != "superseded"}},
-            ["skipped.superseded is required"],
+            PASS_FINISHED | {"skipped_events": {k: v for k, v in SKIPPED.items() if k != "superseded"}},
+            ["skipped_events.superseded is required"],
             id="skip-reason-left-out",
         ),
         pytest.param(PASS_FINISHED | {"reason": "exception"}, [REASON_PROBLEM], id="reason-not-an-object"),

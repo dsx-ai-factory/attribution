@@ -565,7 +565,7 @@ and their offsets commit too. Each call logs counts in `last_discovery_stats`
 (`consumed`, `accepted`, `filtered`, `malformed`, `redeliveries`, `superseded`, `returned`,
 `commit_failed_partitions`, `dropped_partitions`). With [`[reporting]`](#reporting) set,
 the `pass_finished` record of a pass whose discovery completes gives the
-`filtered`, `malformed`, `redeliveries` and `superseded` counts as `skipped`,
+`filtered`, `malformed`, `redeliveries` and `superseded` counts as `skipped_events`,
 as [Skipped events](./operational_status.md#skipped-events) describes. Filtered
 event types and their counts appear in `last_unmatched_event_types`. A filtered-only batch succeeds
 with zero contexts. The CLI exits 1 on operational or commit failure, including
@@ -823,8 +823,8 @@ that Blueprint already has, and do not count the same thing twice:
 | --- | --- | --- |
 | `AttributionOrchestrator.last_run_stats` | The counts of the executions of each pass, which also decide the exit code | Give these counts as `counts`, with its `attempted` as `discovered` when discovery completed |
 | The `discovery_incomplete` flag of the execution context adapters | That discovery did not complete, which also makes the exit code `1` | End the pass `failed` with `discovery_incomplete`, and give `discovered` as `null` |
-| `last_discovery_stats` of the Kafka execution context adapter | The events that its last discovery skipped, by reason | Give these counts as `skipped` in the `pass_finished` record |
-| [`attribution.kafka.consumer.skipped`](#kafka-input-consumer-metrics) | `filtered` and `malformed` events of every pass of the process, by topic and partition | Leave it unchanged; `skipped` gives the same reasons for one pass |
+| `last_discovery_stats` of the Kafka execution context adapter | The events that its last discovery skipped, by reason | Give these counts as `skipped_events` in the `pass_finished` record |
+| [`attribution.kafka.consumer.skipped`](#kafka-input-consumer-metrics) | `filtered` and `malformed` events of every pass of the process, by topic and partition | Leave it unchanged; `skipped_events` gives the same reasons for one pass |
 | [Connector metrics](#connector-metrics), such as `attribution.connector.requests` | Requests, successes and errors of each connector | Leave them unchanged, beside the pass metrics |
 | `attribution.reporting.dropped` and `attribution.reporting.last_dropped.timestamp` | Records that reporting dropped | Keep their names and values |
 | The `Attribution complete: N/M execution contexts succeeded.` line logged after a pass whose discovery returned executions. With more than one configuration, when none fails and their discovery returned executions, the command then logs one more with the totals of its passes | The executions that discovery returned (`M`) and those that succeeded (`N`) | Leave it unchanged. When discovery completed, `M` is `discovered` and `N` is `succeeded` of the pass. The line with the totals maps to no single pass |
