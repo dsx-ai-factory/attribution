@@ -715,3 +715,56 @@ rule    = "the process completes"
 [[extractor.cases]]
 expect = "none"
 line   = "SC run started: {'train_steps': 0}"
+
+# Ray memory-monitor OOM kills. Ray names the node that ran low on memory only by
+# IP, and the head node usually logs the kill, so node_from_ip puts the symptom on
+# the job node at that IP, or makes it job-level. The first stanza matches the kill
+# details: on the error's first line from Ray 2.55 ("used" and "limit" from 2.59),
+# and through 2.54 on the line after "Task was killed ...", which names no node and
+# is not matched ("where the lease" from 2.50). The second matches the raylet's
+# periodic kill summary, which is context only: it counts kills for every job on
+# the Ray cluster, Ray forwards it to every driver, and the killed task may have
+# been retried, so it never sets the verdict.
+[[extractor]]
+name     = "RayMemoryMonitorOomKill"
+match_re = 'Memory on the node \(IP: (?P<ip>\d+(?:\.\d+){3}), ID: [0-9a-fA-F]+\) (?:where the (?:task|lease) \(.*?\) was running )?was \d+(?:\.\d+)?GB (?:used )?/ \d+(?:\.\d+)?GB'
+emit     = { type = "bad_node", symptom = "OOM kill of user task", node_from_ip = "ip" }
+[[extractor.cases]]
+description = "Ray 2.59 memory monitor kill emits user task OOM kill"
+expect      = "bad"
+line        = "ray.exceptions.OutOfMemoryError: 1 worker(s) were killed due to the node running low on memory. Memory on the node (IP: 192.0.2.24, ID: 5e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a5) was 29.12GB used / 30.00GB limit (0.970671)"
+symptom     = "OOM kill of user task"
+[[extractor.cases]]
+description = "Ray 2.56 memory monitor kill emits user task OOM kill"
+expect      = "bad"
+line        = "ray.exceptions.OutOfMemoryError: 1 worker(s) were killed due to the node running low on memory. Memory on the node (IP: 192.0.2.24, ID: 5e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a5) was 29.12GB / 30.00GB (0.970671); OOM kill reason: Memory usage 31267487744B exceeded threshold of 30601641984B (95.0% of 32212254720B total)"
+symptom     = "OOM kill of user task"
+[[extractor.cases]]
+description = "Ray 2.55 memory monitor kill emits user task OOM kill"
+expect      = "bad"
+line        = "ray.exceptions.OutOfMemoryError: 1 worker(s) were killed due to the node running low on memory. Memory on the node (IP: 192.0.2.24, ID: 5e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a5) was 29.12GB / 30.00GB (0.970671), which exceeds the memory usage threshold of 0.950000"
+symptom     = "OOM kill of user task"
+[[extractor.cases]]
+description = "Ray 2.54 memory monitor lease details line emits user task OOM kill"
+expect      = "bad"
+line        = "Memory on the node (IP: 192.0.2.24, ID: 5e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a5) where the lease (lease ID: 01000000b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3, name=TrainWorker.__init__, pid=4321, memory used=12.40GB) was running was 29.12GB / 30.00GB (0.970671), which exceeds the memory usage threshold of 0.95. Ray killed this worker (ID: b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3) because it was the most recently scheduled task; to see more information about memory usage on this node, use `ray logs raylet.out -ip 192.0.2.24`. To see the logs of the worker, use `ray logs worker-b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3*out -ip 192.0.2.24. Top 10 memory users:"
+symptom     = "OOM kill of user task"
+[[extractor.cases]]
+description = "Ray 2.49 memory monitor task details line emits user task OOM kill"
+expect      = "bad"
+line        = "Memory on the node (IP: 192.0.2.24, ID: 5e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a5) where the task (task ID: 0f1e2d3c4b5a6978ffffffffffffffffffffffff01000000, name=preprocess_shard, pid=4321, memory used=12.40GB) was running was 29.12GB / 30.00GB (0.970671), which exceeds the memory usage threshold of 0.95. Ray killed this worker (ID: b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3) because it was the most recently scheduled task; to see more information about memory usage on this node, use `ray logs raylet.out -ip 192.0.2.24`. To see the logs of the worker, use `ray logs worker-b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3f4051627b0c1d2e3*out -ip 192.0.2.24. Top 10 memory users:"
+symptom     = "OOM kill of user task"
+[[extractor.cases]]
+description = "Ray 2.54 memory monitor kill first line names no node"
+expect      = "none"
+line        = "ray.exceptions.OutOfMemoryError: Task was killed due to the node running low on memory."
+
+[[extractor]]
+name     = "RayletOomKillSummary"
+match_re = '\d+ Workers \(tasks / actors\) killed due to memory pressure \(OOM\), \d+ Workers crashed due to other reasons at node \(ID: [0-9a-fA-F]+, IP: (?P<ip>\d+(?:\.\d+){3})\b'
+emit     = { type = "interesting_node", symptom = "OOM kill of user task", node_from_ip = "ip" }
+[[extractor.cases]]
+description = "Ray raylet OOM summary forwarded to the driver is context for a user task OOM kill"
+expect      = "interesting"
+line        = "\u001b[33m(raylet, ip=192.0.2.24)\u001b[0m [2026-03-13 10:15:42,123 E 4321 4321] (raylet) node_manager.cc:3388: 1 Workers (tasks / actors) killed due to memory pressure (OOM), 0 Workers crashed due to other reasons at node (ID: 5e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a596875e1d2c3b4a5, IP: 192.0.2.24) over the last time period. To see more information about the Workers killed on this node, use `ray logs raylet.out -ip 192.0.2.24`"
+symptom     = "OOM kill of user task"
