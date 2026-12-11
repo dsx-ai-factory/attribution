@@ -1273,6 +1273,15 @@ context with no `pod_names` or no `namespace` runs no command and still reports
 Refer to the
 [upgrade guide](../../docs/blueprint-upgrading.md#kubectl-pod-log-read-failures-and-capped-output) for caller changes.
 
+The connector decodes kubectl's output and error text as UTF-8 and replaces
+bytes that are not valid UTF-8 with U+FFFD, the Unicode replacement character.
+A pod whose output has such bytes counts as read. A failed command whose error
+text has them still counts with its cause. `max_bytes_per_pod` counts the bytes
+that kubectl writes, before they are decoded. When the cap cuts a character,
+the kept log leaves out the rest of it. Refer to the
+[upgrade guide](../../docs/blueprint-upgrading.md#kubectl-pod-logs-that-are-not-valid-utf-8)
+for caller changes.
+
 ## Metrics Collection
 
 PromQL metrics are optional. Configure them when node metrics are available from Prometheus, Mimir, or a compatible endpoint.

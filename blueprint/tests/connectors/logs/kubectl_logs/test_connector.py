@@ -5,13 +5,16 @@
 
 The connector shells to `kubectl logs <pod> ...` for each pod listed on the
 ExecutionContext's `pod_names` field. Tests stub `subprocess.run` and inspect
-the resulting argv plus the emitted Observations.
+the resulting argv plus the emitted Observations. Tests of output decoding run
+a stand-in kubectl script instead, so kubectl's bytes pass through subprocess.run.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
@@ -31,6 +34,8 @@ from attribution_blueprint.exceptions import BlueprintComponentError, MCAError, 
 from attribution_blueprint.mca import build_config
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.types import Source
+
+from ....test_telemetry import points
 
 _POD_0, _POD_1 = "train-abc-trainer-0-0", "train-abc-trainer-0-1"
 # kubectl can print a warning before its error, whose text names the user; the reason and warning must not copy it.
@@ -102,7 +107,7 @@ def _ctx(**extra) -> dict:
 
 def _stub_logs(mocker, by_pod: dict[str, str], *, errors: dict[str, Exception] | None = None):
     """Make `subprocess.run` return per-pod stdout, or raise the pod's
-    exception from `errors`."""
+    exception from `errors`, with kubectl's text encoded as UTF-8."""
     errors = errors or {}
 
     def _side_effect(cmd, **_kwargs):
@@ -113,11 +118,23 @@ def _stub_logs(mocker, by_pod: dict[str, str], *, errors: dict[str, Exception] |
             pod = argv[argv.index("logs") + 1]
         except (ValueError, IndexError):  # pragma: no cover - defensive
             pod = ""
-        if pod in errors:
-            raise errors[pod]
-        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=by_pod.get(pod, ""), stderr="")
+        error = errors.get(pod)
+        if isinstance(error, subprocess.CalledProcessError):
+            raise subprocess.CalledProcessError(error.returncode, error.cmd, stderr=error.stderr.encode())
+        if error is not None:
+            raise error
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=by_pod.get(pod, "").encode(), stderr=b"")
 
     return mocker.patch("subprocess.run", side_effect=_side_effect)
+
+
+def _stand_in_kubectl(tmp_path, commands: dict[str, str]) -> str:
+    """Write a kubectl that runs, for each pod in `commands`, its shell command."""
+    arms = "".join(f"{pod}) {command} ;;\n" for pod, command in commands.items())
+    kubectl = tmp_path / "kubectl"
+    kubectl.write_text(f"#!/bin/sh\ncase $2 in\n{arms}esac\n")
+    kubectl.chmod(0o755)
+    return str(kubectl)
 
 
 def test_emits_one_observation_per_pod(mocker):
@@ -452,6 +469,64 @@ def test_pod_read_outcomes_reach_the_connector_report_and_evidence_status(mocker
     ) == report
 
 
+def test_bytes_that_are_not_valid_utf8_become_replacement_characters(tmp_path):
+    """Output with them counts as read, and a failed command whose error text has them counts with its cause."""
+    kubectl = _stand_in_kubectl(
+        tmp_path,
+        {
+            _POD_0: r"printf 'rank=0 \377 loss=nan\n'",
+            _POD_1: r"""printf 'Error from server (NotFound): pods "\377" not found\n' >&2; exit 1""",
+        },
+    )
+
+    with pytest.raises(PartialCollectionError) as excinfo:
+        KubectlLogsConnector(kubectl_path=kubectl).collect(_ctx())
+
+    assert str(excinfo.value) == "kubectl logs: exited 1 (NotFound) for 1 of 2 pods"
+    assert [_text(o) for o in excinfo.value.observations] == ["rank=0 \ufffd loss=nan\n"]
+
+
+def test_crlf_and_cr_end_a_line_as_in_text_mode(tmp_path):
+    kubectl = _stand_in_kubectl(tmp_path, {_POD_0: r"printf 'step 1\rstep 2\r\nloss=nan\n'"})
+
+    [observation] = KubectlLogsConnector(kubectl_path=kubectl).collect(_ctx(pod_names=[_POD_0]))
+
+    assert _text(observation) == "step 1\nstep 2\nloss=nan\n"
+
+
+def test_the_cap_and_the_response_size_count_the_bytes_that_kubectl_writes(tmp_path, reader):
+    """kubectl writes 4 bytes that decode to three U+FFFD and a newline, 10 bytes in UTF-8, within a 4-byte cap."""
+    kubectl = _stand_in_kubectl(tmp_path, {_POD_0: r"printf '\377\377\377\n'"})
+
+    def size():
+        return sum(point.value for point in points(reader, "kubectl_logs", "response.size"))
+
+    before = size()
+    observations = KubectlLogsConnector(kubectl_path=kubectl, max_bytes_per_pod=4).collect(_ctx(pod_names=[_POD_0]))
+
+    assert ([_text(o) for o in observations], size() - before) == (["\ufffd\ufffd\ufffd\n"], 4)
+
+
+def test_output_is_decoded_as_utf8_where_the_default_text_encoding_is_ascii(tmp_path):
+    """A new process under the C locale with UTF-8 mode off, where Python's default text encoding is ASCII."""
+    kubectl = _stand_in_kubectl(tmp_path, {_POD_0: r"printf '\342\226\210\n'"})
+    script = (
+        "import codecs, locale, sys\nfrom datetime import datetime, timezone\n"
+        "from attribution_blueprint.connectors.logs.kubectl_logs import KubectlLogsConnector\n"
+        "now = datetime.now(timezone.utc)\n"
+        f"context = {{'namespace': 'ns', 'pod_names': [{_POD_0!r}], 'start_time': now, 'end_time': now}}\n"
+        "[observation] = KubectlLogsConnector(kubectl_path=sys.argv[1]).collect(context)\n"
+        "print(codecs.lookup(locale.getpreferredencoding(False)).name)\nprint(observation['body'])\n"
+    )
+    env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+
+    result = subprocess.run(
+        [sys.executable, "-c", script, kubectl], env=env, capture_output=True, text=True, timeout=60
+    )
+
+    assert result.stdout == 'ascii\n[{"body": "\\u2588"}, {"body": ""}]\n', result.stderr
+
+
 def test_returns_empty_when_pod_names_absent(mocker):
     """If the ECA didn't populate `pod_names` (e.g. all pods gc'd before
     discovery), the connector returns [] without issuing any kubectl call."""
@@ -537,14 +612,26 @@ def test_truncates_large_bodies_to_last_n_bytes_and_reports_partial(mocker):
     # survives. The byte-length assertion above is the load-bearing check.
 
 
-def test_a_configured_cap_of_one_byte_keeps_the_last_byte(mocker):
-    _stub_logs(mocker, {"train-abc-trainer-0-0": "rank=1"})
+@pytest.mark.parametrize(
+    ("cap", "log", "kept"),
+    [
+        pytest.param(1, b"rank=1", ["1"], id="last-byte"),
+        # The 3-byte cap cuts the 4-byte character after its first byte, the 1-byte cap after its third.
+        pytest.param(3, "rank=\U0001f600".encode(), [], id="cut-character-adds-no-observation"),
+        pytest.param(1, "rank=\U0001f600".encode(), [], id="character-cut-after-its-third-byte"),
+        # The kept bytes continue no character, or one that is not valid UTF-8.
+        pytest.param(1, b"A\x80", ["\ufffd"], id="byte-after-ascii-is-replaced"),
+        pytest.param(3, b"\xe2\x82AB", ["\ufffdAB"], id="byte-of-incomplete-sequence-is-replaced"),
+    ],
+)
+def test_a_configured_cap_keeps_the_last_bytes_without_the_rest_of_a_cut_character(mocker, cap, log, kept):
+    mocker.patch("subprocess.run", return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout=log))
     conn = mca_registry.get_component("log", "kubectl_logs").build(
-        {"max_bytes_per_pod": 1}, ctx={"framework": "log", "source": Source.APPLOG}
+        {"max_bytes_per_pod": cap}, ctx={"framework": "log", "source": Source.APPLOG}
     )
     with pytest.raises(PartialCollectionError) as excinfo:
         conn.collect(_ctx(pod_names=["train-abc-trainer-0-0"]))
-    assert [_text(o) for o in excinfo.value.observations] == ["1"]
+    assert [_text(o) for o in excinfo.value.observations] == kept
 
 
 @pytest.mark.parametrize(

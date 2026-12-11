@@ -125,17 +125,16 @@ def _parse_size(value: int | str) -> int:
         size = int(float(number) * _SIZE_SUFFIXES[suffix])
     else:
         raise TypeError(f"size must be int or str, got {type(value).__name__}")
-    # `_tail_bytes` would keep the whole body for 0 (`raw[-0:]`) and cut its head for a negative cap.
+    # `_tail_bytes` would keep no bytes for 0 and fail for a negative cap.
     if size <= 0:
         raise ValueError(f"size must be positive, got {value!r}")
     return size
 
 
 def _exit_error(
-    error: subprocess.CalledProcessError,
+    returncode: int, stderr: str
 ) -> KubectlLogsPermissionError | KubectlLogsConnectionError | KubectlLogsRuntimeError:
     """Return the error for a failed `kubectl logs`, typed by its cause, keeping at most the Kubernetes reason."""
-    stderr = error.stderr or ""
     if _NOT_LOGGED_IN_RE.search(stderr):
         return KubectlLogsPermissionError("permission denied (Unauthorized)")
     if _NO_CREDENTIALS_RE.search(stderr):
@@ -146,22 +145,35 @@ def _exit_error(
         return KubectlLogsConnectionError("unable to connect to the server")
     match = _SERVER_REASON_RE.search(stderr)
     if match is None:
-        return KubectlLogsRuntimeError(f"exited {error.returncode}")
+        return KubectlLogsRuntimeError(f"exited {returncode}")
     if match[1] == _FORBIDDEN:
         return KubectlLogsPermissionError(f"permission denied ({_FORBIDDEN})")
-    cause = f"exited {error.returncode} ({match[1]})"
+    cause = f"exited {returncode} ({match[1]})"
     return KubectlLogsConnectionError(cause) if match[1] in _UNAVAILABLE_REASONS else KubectlLogsRuntimeError(cause)
 
 
-def _tail_bytes(body: str, cap: int) -> str:
-    """Keep only the trailing `cap` bytes of `body`. Crash symptoms
-    (CUDA errors, NCCL aborts, OOM kills) typically land near the end of
-    a training log, so tailing is the right truncation direction.
+def _decode(raw: bytes) -> str:
+    """Decode kubectl's output as UTF-8, with U+FFFD in place of bytes that are not valid UTF-8.
+
+    Like ``subprocess`` text mode, it turns CRLF and CR into LF.
     """
-    raw = body.encode("utf-8")
-    if len(raw) <= cap:
-        return body
-    return raw[-cap:].decode("utf-8", errors="replace")
+    return raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _tail_bytes(raw: bytes, cap: int) -> bytes:
+    """Keep only the trailing `cap` bytes of `raw`. Crash symptoms
+    (CUDA errors, NCCL aborts, OOM kills) typically land near the end of
+    a training log, so tailing is the right truncation direction. The
+    rest of a UTF-8 character that the cut splits is left out too.
+    """
+    cut = len(raw) - cap
+    # A UTF-8 character has at most 4 bytes, so a character that the cut splits starts in the 3 bytes before it.
+    for start in range(max(0, cut - 3), cut):
+        # Decoded and encoded again, the bytes at `start` stay the same only when they are a valid character.
+        char = raw[start : start + 4].decode("utf-8", errors="replace")[0].encode("utf-8")
+        if start + len(char) > cut and raw.startswith(char, start):
+            return raw[start + len(char) :]
+    return raw[cut:]
 
 
 class KubectlLogsConnector:
@@ -246,17 +258,18 @@ class KubectlLogsConnector:
         pods_read = 0
         for pod in pod_names:
             try:
-                body = self._read_pod_logs(pod, namespace, context)
+                raw = self._read_pod_logs(pod, namespace, context)
             except _READ_ERRORS as error:
                 issues[str(error)] += 1
                 failure_types.add(type(error))
                 continue
             pods_read += 1
-            if not body:
-                continue
-            if self._max_bytes is not None and len(body.encode("utf-8")) > self._max_bytes:
-                body = _tail_bytes(body, self._max_bytes)
+            if self._max_bytes is not None and len(raw) > self._max_bytes:
+                raw = _tail_bytes(raw, self._max_bytes)
                 issues[f"kept the last {self._max_bytes} bytes (max_bytes_per_pod)"] += 1
+            if not raw:
+                continue
+            body = _decode(raw)
 
             entries = _ENTRIES_FOR_SOURCE[self._source](body, context, pod_nodes.get(pod))
             obs = log_observation(source=self._source, entries=entries, context=context)
@@ -296,10 +309,11 @@ class KubectlLogsConnector:
             argv += [f"--since-time={start.strftime('%Y-%m-%dT%H:%M:%SZ')}"]
         return argv
 
-    def _read_pod_logs(self, pod: str, namespace: str, context: ExecutionContext) -> str:
-        """Return the pod's `kubectl logs` stdout, or an empty string when it has no previous container.
+    def _read_pod_logs(self, pod: str, namespace: str, context: ExecutionContext) -> bytes:
+        """Return the pod's `kubectl logs` stdout, or no bytes when it has no previous container.
 
-        The message of an error raised here, which the warning repeats, keeps at most the
+        kubectl's error text is decoded with :func:`_decode`, since a credential plugin's error text can hold
+        any bytes. The message of an error raised here, which the warning repeats, keeps at most the
         Kubernetes reason from kubectl's error text.
 
         Raises:
@@ -316,16 +330,16 @@ class KubectlLogsConnector:
                 result = subprocess.run(
                     argv,
                     check=True,
-                    text=True,
                     capture_output=True,
                     timeout=self._timeout_seconds,
                 )
-                call.response_bytes = len(result.stdout.encode())
+                call.response_bytes = len(result.stdout)
         except subprocess.CalledProcessError as e:
-            if _NO_PREVIOUS_CONTAINER_RE.search(e.stderr or ""):
+            stderr = _decode(e.stderr or b"")
+            if _NO_PREVIOUS_CONTAINER_RE.search(stderr):
                 logger.info(f"kubectl_logs: `kubectl logs {pod} -n {namespace}` found no previous container")
-                return ""
-            error = _exit_error(e)
+                return b""
+            error = _exit_error(e.returncode, stderr)
             logger.warning(f"kubectl_logs: `kubectl logs {pod} -n {namespace}` {error}")
             raise error from e
         except subprocess.TimeoutExpired as e:
@@ -333,7 +347,7 @@ class KubectlLogsConnector:
                 f"kubectl_logs: `kubectl logs {pod} -n {namespace}` timed out after {self._timeout_seconds}s"
             )
             raise KubectlLogsTimeoutError(f"timed out after {self._timeout_seconds}s") from e
-        return result.stdout or ""
+        return result.stdout
 
 
 # --- MCA registration -----------------------------------------------------
