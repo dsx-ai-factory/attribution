@@ -30,6 +30,10 @@ def test_write_emits_one_json_line(capsys):
     assert parsed["attribution"] == {"verdict": "ok"}
 
 
+def test_write_returns_no_reference(capsys):
+    assert StdoutOutput().write(_make_context(), {"verdict": "ok"}) is None
+
+
 def test_two_writes_two_lines(capsys):
     out = StdoutOutput()
     out.write(_make_context(), {"verdict": "a"})

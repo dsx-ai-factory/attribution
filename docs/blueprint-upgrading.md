@@ -447,3 +447,12 @@ An execution context adapter registered outside Blueprint must set
 cleanly, otherwise `False`. Without it, the command raises `AttributeError`
 after the pass, once the outputs have its verdicts, and the configurations
 after it do not run. Before, such an adapter counted as complete.
+
+## Output write references
+
+`SQLiteOutput.write()` and `KafkaOutput.write()` now return a reference to the
+result they wrote instead of `None`. `KafkaDeliveryUncertainError` is now also
+a `DeliveryUncertainError` and a `BlueprintComponentError`, so code that
+catches `BlueprintComponentError` around a Kafka output's `write()` or
+`close()` now also catches an uncertain delivery. For details, refer to
+[Write references](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/output_schema.md#write-references).
