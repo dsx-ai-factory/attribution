@@ -2159,7 +2159,11 @@ def test_an_ingestion_record_counts_each_observation_and_entry_by_what_the_servi
 def test_each_evidence_source_reports_its_collection_and_its_ingestion_apart(
     cli_env, tmp_path, mocker, settings, outcomes
 ):
-    node_metrics = {"node_metrics.source": Source.NODE_METRICS, "node_metrics.collect.return_value": [_make_obs()]}
+    node_metrics = {
+        "node_metrics.source": Source.NODE_METRICS,
+        "node_metrics.collect.return_value": [_make_obs()],
+        "node_metrics.truncated": False,
+    }
     run = _StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, RECORDS, node_metrics | settings)
     run.metrics_connectors.append(run.stubs.node_metrics)
 
