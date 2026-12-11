@@ -268,14 +268,14 @@ def test_explicit_empty_accumulator_source_filters_override_rule_sources(tmp_pat
                 "",
                 "rule_sources = {ObservationSource.APPLOG}",
                 "",
-                "@extractor_accumulator_def('ExplicitEmpty', 'trigger', source_filters=set())",
+                "@extractor_accumulator_def('ExplicitEmpty', 'trigger', body_patterns=('trigger',), source_filters=set())",
                 "class ExplicitEmpty(ExtractorAccumulator):",
                 "    def process_line(self, source): pass",
                 "    @property",
                 "    def is_consuming(self): return False",
                 "    def finalize(self): return []",
                 "",
-                "@extractor_accumulator_def('Omitted', 'trigger')",
+                "@extractor_accumulator_def('Omitted', 'trigger', body_patterns=('trigger',))",
                 "class Omitted(ExplicitEmpty): pass",
             ]
         )

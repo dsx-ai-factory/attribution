@@ -109,10 +109,11 @@ class ExtractorEngine(SubEngineBase[ExtractorRule]):
             h.update(str(sorted(sf.value for sf in rule.source_filters)).encode())
             h.update(self.declarative_emit.get(name, "").encode())
         for name in sorted(self.extractor_accumulator_rules):
-            rule = self.extractor_accumulator_rules[name]
+            acc_rule = self.extractor_accumulator_rules[name]
             h.update(name.encode())
-            h.update(rule.match_re.encode())
-            h.update(str(sorted(sf.value for sf in rule.source_filters)).encode())
+            h.update(acc_rule.match_re.encode())
+            h.update(str(acc_rule.body_patterns).encode())
+            h.update(str(sorted(sf.value for sf in acc_rule.source_filters)).encode())
         return h.hexdigest()
 
 
@@ -129,13 +130,15 @@ class ExtractorLoader(LoaderBase[ExtractorRule]):
 
     def register(self, rule: ExtractorRule | ExtractorAccumulatorRule) -> None:
         """Route to the right store based on rule type."""
-        _require_anchor(rule)
+        _require_anchor(rule, rule.match_re, "match_re")
         if isinstance(rule, ExtractorAccumulatorRule):
             self._register_accumulator(rule)
             return
         super().register(rule)
 
     def _register_accumulator(self, rule: ExtractorAccumulatorRule) -> None:
+        for pattern in rule.body_patterns:
+            _require_anchor(rule, pattern, "body pattern")
         existing = self.find_by_name(rule.name)
         if existing is not None:
             raise DuplicateRuleError(
@@ -178,18 +181,17 @@ class ExtractorLoader(LoaderBase[ExtractorRule]):
         )
 
 
-def _require_anchor(rule: ExtractorRule | ExtractorAccumulatorRule) -> None:
-    """Reject a rule whose match_re leaves the pre-filter no literal to find its lines by."""
+def _require_anchor(rule: ExtractorRule | ExtractorAccumulatorRule, pattern: str, field: str) -> None:
+    """Reject a rule pattern that leaves the pre-filter no literal to find its lines by."""
     try:
-        anchored = has_required_literal(rule.match_re)
+        anchored = has_required_literal(pattern)
     except re.error as exc:
         raise RuleIngestionError(
-            f"Rule '{rule.name}' at {rule.location.file}:{rule.location.line}: "
-            f"invalid match_re {rule.match_re!r}: {exc}"
+            f"Rule '{rule.name}' at {rule.location.file}:{rule.location.line}: invalid {field} {pattern!r}: {exc}"
         ) from exc
     if not anchored:
         raise RuleIngestionError(
             f"Rule '{rule.name}' at {rule.location.file}:{rule.location.line}: "
-            f"match_re {rule.match_re!r} needs a literal of at least {MIN_LITERAL_LENGTH} "
+            f"{field} {pattern!r} needs a literal of at least {MIN_LITERAL_LENGTH} "
             "characters that every match contains, one in each branch of an alternation"
         )

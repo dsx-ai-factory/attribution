@@ -20,8 +20,8 @@ from attribution_lib.sources import Source
 
 # Example: [rank0]:[E118 15:31:43.493196954 ProcessGroupNCCL.cpp:603] Stack trace of the failed collective:
 STACK_TRACE_HEADER_PATTERN = re.compile(r"\[rank(\d+)\]:\[(E\d+ [\d:.]+)[^\]]*\] Stack trace of the failed collective:")
-# Example: #0 at /opt/pytorch/pytorch/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp:603
-STACK_TRACE_LINE_PATTERN = re.compile(r"#\d+\s+")
+# Example: #0 c10d::ProcessGroupNCCL::watchdogHandler() from /opt/pytorch/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp:603
+STACK_TRACE_LINE_PATTERN = re.compile(r"#\d+\s+.* from ")
 
 # Example: [rank0]:[E1014 22:57:41.268311790 ProcessGroupNCCL.cpp:685] [Rank 0] Watchdog caught collective operation timeout: WorkNCCL(...)
 WATCHDOG_PATTERN = re.compile(

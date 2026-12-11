@@ -69,6 +69,7 @@ def test_active_accumulator_is_not_retriggered():
         location=RuleLocation(__file__, 0),
         match_re="start",
         factory=factory,
+        body_patterns=("stop",),
         source_filters=frozenset({ObservationSource.APPLOG}),
     )
     engine = ExtractorEngine(accumulator_rules={rule.name: rule})
