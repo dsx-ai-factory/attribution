@@ -100,9 +100,10 @@ processor           = "applog:NCCLCudaVersion"
 derived_rules       = ["extract nccl cuda"]
 derived_event_types = ["Application.nccl.version"]
 
+# Dots written out so the loader sees the literal "...."
 [[extractor]]
 name                = "MegatronRuntimeArgs"
-match_re            = '\s+(?P<key>\S+)\s+\.{3,}\s+(?P<value>\S+)'
+match_re            = '\s+(?P<key>\S+)\s+\.\.\.\.\.*\s+(?P<value>\S+)'
 processor           = "applog:MegatronRuntimeArgs"
 derived_rules       = ["megatron runtime args"]
 
