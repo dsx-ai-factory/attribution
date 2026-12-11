@@ -6,23 +6,19 @@
 Blueprint records them only when reporting is on (``[reporting] installation_id``); they reach a backend only when a
 metrics export is on. The instruments are process-global, as every OpenTelemetry instrument is. Their labels are
 limited to installation, config, status, reason, outcome and stage, whose values are labels or documented codes, with
-config empty for a pass whose records carry no config, so identifiers stay in the records.
+config, reason and stage empty when the records carry none, so identifiers stay in the records.
 """
 
-import functools
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from time import monotonic
 
-from loguru import logger
 from opentelemetry import metrics
 from opentelemetry.metrics import CallbackOptions, Observation
 
 from attribution_blueprint.operations import STATUSES_BY_KIND, Count, Kind, OperationalRecord, SkippedEventReason, Stage
 
-# The label value for a field that the pass_finished record leaves out.
-NO_VALUE = "none"
 # The outcomes of an execution whose processing ended, as its counts name them.
 _OUTCOMES = tuple(sorted(STATUSES_BY_KIND[Kind.CONTEXT_FINISHED]))
 # The counts of a pass before its first execution starts; discovered is None until discovery returns.
@@ -145,30 +141,6 @@ _stage_duration = _meter.create_histogram(
 )
 
 
-def _contained(method: Callable[..., None]) -> Callable[..., None]:
-    """Keep a metrics failure away from the pass and its records.
-
-    The first failure of a pass is logged as a warning that names the error class and the config label of the pass;
-    the pass, its records and the exit code do not change. No traceback is logged, since its frames can show values
-    that records leave out.
-    """
-
-    @functools.wraps(method)
-    def contained(self: "PassMetrics", *args: object, **kwargs: object) -> None:
-        try:
-            method(self, *args, **kwargs)
-        except Exception as error:  # the boundary between metrics and the pass: metrics never stop attribution
-            if not self._failed:
-                self._failed = True
-                logger.warning(
-                    "operational metrics failed, the metrics of this pass may be incomplete: {} (config: {})",
-                    type(error).__name__,
-                    self._labels["config"] or NO_VALUE,
-                )
-
-    return contained
-
-
 class PassMetrics:
     """Export one pass's start, progress, stages and end, with the values of its records.
 
@@ -178,10 +150,8 @@ class PassMetrics:
     def __init__(self, *, installation: str, config: str | None) -> None:
         """Label the metrics of the pass with ``installation`` and with ``config``, empty when it is None."""
         self._labels = {"installation": installation, "config": "" if config is None else config}
-        self._failed = False
         self._discovered_at: float | None = None  # the monotonic time that discovery returned the pass's executions
 
-    @_contained
     def started(self) -> None:
         """Set the time that the pass started, show it discovering, and reset the progress gauges of an earlier pass."""
         _last_started.set(time.time(), self._labels)
@@ -191,49 +161,42 @@ class PassMetrics:
         self._show_counts(_NOTHING_STARTED)
         self._show_stage(Stage.DISCOVER)
 
-    @_contained
     def progressed(self, counts: Mapping[str, int | None], progress_at: float) -> None:
         """Set the Unix time ``progress_at`` that the pass progressed, and show its counts then, as its records do."""
         _last_progress.set(progress_at, self._labels)
         self._show_counts(counts)
 
-    @_contained
     def entered(self, stage: Stage) -> None:
         """Show that the pass is in ``stage`` now."""
         self._show_stage(stage)
 
-    @_contained
     def timed(self, stage_ms: Mapping[str, int]) -> None:
         """Record one visit of each stage in ``stage_ms``, with the milliseconds that the records give it."""
         for stage, ms in stage_ms.items():
             self._time_stage(stage, ms)
 
-    @_contained
     def finished(self, record: OperationalRecord) -> None:
         """Count the pass by how its pass_finished ``record`` says it ended, and show that record's counts and skips.
 
         It also sets the time that the pass ended under its status, and times its discovery only, from the ``discover``
         entry of the record's ``stage_ms``: ``timed`` times the stages of its executions. The work that the pass left no
-        longer ages, and the pass is in no stage, even when one of the other metrics fails.
+        longer ages, and the pass is in no stage.
         """
         status = record["status"]
         reason = record.get("reason")
-        reason_label = NO_VALUE if reason is None else reason["code"]
-        stage_label = record.get("stage", NO_VALUE)
-        try:
-            _passes.add(1, {**self._labels, "status": status, "reason": reason_label, "stage": stage_label})
-            _last_finished.set(time.time(), {**self._labels, "status": status})
-            self._show_counts(record["counts"])
-            self._show_skipped_events(record.get("skipped_events"))
-            self._time_stage(Stage.DISCOVER, record["stage_ms"][Stage.DISCOVER])
-        finally:
-            _oldest.clear(self._labels)
-            self._show_stage(None)
+        reason_label = "" if reason is None else reason["code"]
+        stage_label = record.get("stage", "")
+        _passes.add(1, {**self._labels, "status": status, "reason": reason_label, "stage": stage_label})
+        _last_finished.set(time.time(), {**self._labels, "status": status})
+        self._show_counts(record["counts"])
+        _oldest.clear(self._labels)
+        self._show_skipped_events(record.get("skipped_events"))
+        self._time_stage(Stage.DISCOVER, record["stage_ms"][Stage.DISCOVER])
+        self._show_stage(None)
 
-    @_contained
     def skipped(self) -> None:
         """Count the pass of a configuration that never ran. It sets no time, since the pass never started."""
-        _passes.add(1, {**self._labels, "status": "skipped", "reason": NO_VALUE, "stage": NO_VALUE})
+        _passes.add(1, {**self._labels, "status": "skipped", "reason": "", "stage": ""})
 
     def _show_counts(self, counts: Mapping[str, int | None]) -> None:
         """Show the pass's counts, and its remaining work and the age of that work when ``discovered`` is measured."""

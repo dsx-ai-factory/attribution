@@ -24,12 +24,11 @@ from unittest.mock import DEFAULT, MagicMock, call
 import pytest
 from loguru import logger
 
-from attribution_blueprint import cli, observer, operational_metrics, reporting
+from attribution_blueprint import cli, observer, reporting
 from attribution_blueprint.connectors.attribution import AttributorConflictError
 from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.connectors.execution_contexts.slurm import SlurmExecutionContextAdapter
 from attribution_blueprint.mca import build_config
-from attribution_blueprint.operational_metrics import RetainedGauge
 from attribution_blueprint.operations import OperationalRecord, Stage
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.reporting import PassReporter, RecordLog, RecordLogs, ReportingSettings
@@ -69,7 +68,6 @@ SECOND_LINE = (
     '"component":"blueprint","source":"report","status":"ok","observed_at":"2026-11-10T08:00:00.000Z"}\n'
 )
 FIRST_DROP = "operational reporting failed, records are dropped: "
-METRICS_FAILED = "operational metrics failed, the metrics of this pass may be incomplete: "
 UNLESS_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root can read a file without read permission")
 LABEL_RULE = (
     "a label of 1 to 64 ASCII letters, digits, '.', '_' and '-' that starts with a letter or digit "
@@ -787,12 +785,6 @@ def _break_reporting(mocker) -> None:
     mocker.patch.object(reporting, "new_record", side_effect=RuntimeError("reporting bug"))
 
 
-def _break_metrics(mocker) -> None:
-    mocker.patch.object(RetainedGauge, "set", side_effect=RuntimeError("metrics bug"))
-    mocker.patch.object(operational_metrics, "_passes", **{"add.side_effect": RuntimeError("metrics bug")})
-    mocker.patch.object(operational_metrics, "_stage_duration", **{"record.side_effect": RuntimeError("metrics bug")})
-
-
 def _beat_after_each_record(mocker) -> None:
     """Make each pass write a heartbeat after each of its other records, as its heartbeat thread can at any moment."""
     emit = PassReporter._emit
@@ -1100,7 +1092,6 @@ REPORTING_COLUMNS = pytest.mark.parametrize(
         pytest.param(REPORTING, lambda mocker: None, '"kind":"pass_started"', id="on"),
         pytest.param(UNWRITABLE, lambda mocker: None, FIRST_DROP + "FileNotFoundError", id="log-unwritable"),
         pytest.param(RECORDS, _break_reporting, FIRST_DROP + "RuntimeError", id="reporting-raises"),
-        pytest.param(RECORDS, _break_metrics, METRICS_FAILED, id="metrics-raise"),
         # a heartbeat before discovery returns: stage discover without progress_at
         pytest.param(REPORTING, _beat_after_each_record, '"stage":"discover","counts"', id="heartbeats"),
     ],
@@ -1208,7 +1199,6 @@ def test_selected_jobs_verdicts_outputs_counters_and_the_exit_code_are_the_same_
     assert [stats for stats, _ in off.seen()[1]] == pass_stats
     logged = capsys.readouterr().err + "".join(cli_env.texts)
     assert (off_code, proof in logged) == (exit_code, True)
-    assert (METRICS_FAILED in logged) == (break_reporting is _break_metrics)  # no metrics failure is hidden
 
 
 @REPORTING_COLUMNS
@@ -1227,7 +1217,6 @@ def test_an_interrupted_run_raises_after_the_same_calls_with_reporting_on_or_off
 
     logged = capsys.readouterr().err + "".join(cli_env.texts)
     assert (on.seen(), proof in logged) == (off.seen(), True)
-    assert (METRICS_FAILED in logged) == (break_reporting is _break_metrics)  # no metrics failure is hidden
 
 
 def test_the_logs_close_before_the_final_metrics_push(cli_env, mocker):
@@ -1636,35 +1625,6 @@ def test_a_record_log_holds_its_lock_while_it_writes_drops_or_closes_so_no_other
     assert free == [False]
 
 
-@pytest.mark.parametrize(
-    ("instrument", "update", "other", "other_update"),
-    [
-        pytest.param("_dropped", "add", "_last_drop", "set", id="counter"),
-        pytest.param("_last_drop", "set", "_dropped", "add", id="gauge"),
-    ],
-)
-def test_only_the_first_failure_of_the_drop_metrics_of_each_log_is_warned_by_its_class_and_the_pass_continues(
-    cli_env, tmp_path, mocker, instrument, update, other, other_update
-):
-    failing = mocker.patch.object(reporting, instrument, **{f"{update}.side_effect": RuntimeError("drop metrics bug")})
-    kept = mocker.spy(getattr(reporting, other), other_update)
-    configs = {name: f"{_reporting_section(f'missing-dir/{name}.jsonl')}\n{WINDOW}" for name in ("a", "b")}
-
-    assert cli.main(_StubbedRun(mocker, tmp_path / "configs", configs, "", {}).argv) == 0
-
-    assert cli_env.warnings == [
-        FIRST_DROP + "FileNotFoundError (No such file or directory) (config: a)",
-        "operational metrics failed, the drop metrics may be incomplete: RuntimeError",
-        FIRST_DROP + "FileNotFoundError (No such file or directory) (config: b)",
-        "operational metrics failed, the drop metrics may be incomplete: RuntimeError",
-        "operational reporting dropped records: 5 (config: a)",
-        "operational reporting dropped records: 5 (config: b)",
-    ]
-    assert kept.call_count == getattr(failing, update).call_count  # each drop still updates the other metric
-    assert not cli_env.mention("drop metrics bug")
-    assert not cli_env.mention("missing-dir")
-
-
 # Execution records
 
 
@@ -1863,14 +1823,6 @@ def test_a_pass_without_executions_counts_closing_its_outputs_only_when_discover
             5,
             ["discover", "collect", "attribute", "output"],
             id="progress-clock-raises",
-        ),
-        pytest.param(
-            lambda mocker: mocker.patch.object(
-                reporting.PassMetrics, "progressed", side_effect=RuntimeError("no gauge")
-            ),
-            5,
-            ["discover", "collect", "attribute", "output"],
-            id="progress-raises",
         ),
         pytest.param(
             lambda mocker: mocker.patch.object(reporting._StageClock, "enter", side_effect=RuntimeError("no clock")),
