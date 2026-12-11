@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for regex literal extraction"""
 
+import re
+
 import pytest
 
 from attribution_lib.regex_accelerator import (
@@ -271,5 +273,9 @@ class TestRequiredLiteralCovers:
     def test_required_repeat_and_group_are_kept(self):
         assert required_literal_covers(r"(?:abcd)+(?P<x>efgh)") == [frozenset({"abcd"}), frozenset({"efgh"})]
 
-    def test_invalid_pattern_yields_nothing(self):
-        assert required_literal_covers(r"[invalid") == []
+    def test_case_insensitive_literals_are_returned_as_written(self):
+        assert required_literal_covers(r"(?i)NCCL error") == [frozenset({"NCCL error"})]
+
+    def test_invalid_pattern_raises(self):
+        with pytest.raises(re.error):
+            required_literal_covers(r"[invalid")

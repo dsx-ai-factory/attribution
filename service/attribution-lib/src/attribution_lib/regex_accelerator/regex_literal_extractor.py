@@ -133,20 +133,21 @@ def required_literal_covers(pattern: str) -> list[frozenset[str]]:
     Unlike extract_literals_from_regex, this keeps the structure of an
     alternation: a branch only yields a set when every alternative has a
     literal, and the set then holds one literal per alternative. Optional
-    parts, lookarounds, and conditional groups yield nothing.
+    parts, lookarounds, and conditional groups yield nothing. Literals are
+    returned as written; for a case-insensitive pattern, compare them
+    case-folded.
 
     Args:
         pattern: The regex pattern string
 
     Returns:
         list of literal sets, strongest first (longest shortest literal, then
-        fewest literals); empty when no literal is guaranteed or the pattern
-        cannot be parsed
+        fewest literals); empty when no literal is guaranteed
+
+    Raises:
+        re.error: If the pattern is not a valid regex
     """
-    try:
-        parsed = sre_parse.parse(pattern)
-    except re.error:
-        return []
+    parsed = sre_parse.parse(pattern)
     return sorted(_covers_from_parsed(parsed), key=_cover_strength, reverse=True)
 
 
