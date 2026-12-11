@@ -18,6 +18,7 @@ from attribution_blueprint.connectors.attribution import (
     ObservationConflictError,
     ObservationRejectedError,
 )
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.exceptions import BlueprintComponentError
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.webui.attribution_detail import _validate_graph
@@ -110,14 +111,16 @@ def test_create_attributor_posts_and_returns_id(mocker):
 def _orchestrator(mocker, collectors: list, output) -> AttributionOrchestrator:
     """Return an orchestrator over one discovered context with a real connector; tests stub only its HTTP transport."""
     eca = mocker.Mock()
-    eca.discover.return_value = [
-        {
-            "id": "ctx-1",
-            "nodes": ["node-001"],
-            "start_time": datetime(2026, 5, 1, 12, tzinfo=timezone.utc),
-            "end_time": datetime(2026, 5, 1, 12, 30, tzinfo=timezone.utc),
-        }
-    ]
+    eca.discover.return_value = DiscoveryResult(
+        [
+            {
+                "id": "ctx-1",
+                "nodes": ["node-001"],
+                "start_time": datetime(2026, 5, 1, 12, tzinfo=timezone.utc),
+                "end_time": datetime(2026, 5, 1, 12, 30, tzinfo=timezone.utc),
+            }
+        ]
+    )
     return AttributionOrchestrator(
         execution_context_adapters=[eca],
         log_connectors=collectors,

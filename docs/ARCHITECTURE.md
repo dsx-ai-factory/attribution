@@ -88,7 +88,7 @@ This is the bounded CLI flow. Long-lived applications can instead use the
 [explicit acknowledgement API](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/kafka_lifecycle.md)
 to keep consuming while processing separately, then acknowledge handled work.
 
-1. **Discover.** Execution-context adapters return one or more `ExecutionContext` objects. Slurm queries `sacct`, Kueue and KAI query Kubernetes APIs, Static uses supplied workload metadata, and Kafka reads a bounded batch of completion CloudEvents. Kafka commits offsets per partition before attribution. Only contexts from successfully committed partitions are returned.
+1. **Discover.** Execution-context adapters return a `DiscoveryResult`: the `ExecutionContext` objects that they found, and `incomplete` when discovery did not complete, such as after a failed query. Slurm queries `sacct`, Kueue and KAI query Kubernetes APIs, Static uses supplied workload metadata, and Kafka reads a bounded batch of completion CloudEvents. Kafka commits offsets per partition before attribution. Only contexts from successfully committed partitions are returned.
 2. **Collect.** For each context, every configured log and metric collector runs `collect(ctx)` and returns zero or more `Observation` objects. Each `Observation` carries a `Source` enum value (`applog`, `syslog`, `health_check`, `node_metrics`) and an `entry_timeseries` body; the entry shape is in [Observation entry format](https://github.com/dsx-ai-factory/attribution/blob/main/service/service-app/docs/api/observation-format.md).
 3. **Open attributor.** `POST /v2/attributor` creates a per-context handle. On a duplicate-session 409, the connector raises `AttributorConflictError` with the original HTTP error as its cause. The Blueprint preserves the existing session, records that context as `conflicted` in the run statistics and summaries, and continues with other contexts. Retry after the existing session's owner finishes and deletes it.
 4. **Submit observations.** Each `Observation` goes via `POST /v2/attributor/{id}/observation`. Individual failures are logged and skipped. A duplicate-observation 409 counts as delivered. Per-connector delivery outcomes land in `ingestion_reports`.
@@ -112,7 +112,7 @@ an attribution verdict. `attributed` means a verdict was obtained; the
 The CLI prints these summaries and conflict totals for each run and across
 multiple configuration files. After completed discovery, a configuration with
 attempted contexts but no successful output exits 1; partial success or no
-discovered contexts exits zero. If any adapter reports `discovery_incomplete`,
+discovered contexts exits zero. If the discovery of any adapter is incomplete,
 the CLI exits 1 even when some contexts succeeded. Scheduling systems that need
 to detect partial conflicts must inspect the summaries; a zero exit code alone
 does not mean every context was attributed. With `--strict`, the CLI also

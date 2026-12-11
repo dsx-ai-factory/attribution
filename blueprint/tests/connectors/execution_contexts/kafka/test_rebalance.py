@@ -103,7 +103,7 @@ def _discover_with_assignment(adapter):
         original_close()
 
     adapter.close = close
-    return adapter.discover(), assignment
+    return adapter.discover().contexts, assignment
 
 
 def _peer_run(spec, first_read):
@@ -182,6 +182,6 @@ def test_live_rebalance_drops_revoked_partition_without_duplicate_or_missing_eve
 
     restarted = _build(kafka_spec, {})
     try:
-        assert restarted.discover() == []
+        assert restarted.discover().contexts == []
     finally:
         restarted.close()

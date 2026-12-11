@@ -9,6 +9,7 @@ from unittest.mock import DEFAULT, MagicMock
 import pytest
 
 from attribution_blueprint import cli, operational_metrics, reporting
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.operational_metrics import PassMetrics, RetainedGauge
 from attribution_blueprint.operations import is_label
 
@@ -23,6 +24,7 @@ from .test_reporting import (
     _break_reporting,
     _Clock,
     _configs,
+    _incomplete_discovery,
     _mixed_outcomes,
     _reporter,
     _slurm_pass,
@@ -107,7 +109,7 @@ def test_each_discovery_outcome_is_counted_once_under_the_status_reason_and_stag
     [
         pytest.param(
             {"p": WINDOW},
-            lambda: {"eca.discovery_incomplete": True},
+            _incomplete_discovery,
             "incomplete",
             {"status": "failed", "reason": "discovery_incomplete", "stage": "discover"},
             id="discovery-incomplete",
@@ -192,7 +194,9 @@ def test_passes_whose_records_cannot_be_built_set_no_pass_metric(cli_env, reader
 def test_only_the_first_metrics_failure_of_each_pass_is_warned_by_its_class_and_config(cli_env, tmp_path, mocker):
     _break_metrics(mocker)  # fails for a and b, and when the configuration that never runs is counted
     section = '[reporting]\ninstallation_id = "warned"'
-    then_discovery_raises = {"eca.discover_by_time_range.side_effect": [[_make_ctx("1")], RuntimeError("sacct failed")]}
+    then_discovery_raises = {
+        "eca.discover_by_time_range.side_effect": [DiscoveryResult([_make_ctx("1")]), RuntimeError("sacct failed")]
+    }
     configs = {"a": WINDOW, "b": WINDOW, "never ran": WINDOW}  # the last name is not a label
 
     cli.main(_StubbedRun(mocker, tmp_path / "configs", configs, section, then_discovery_raises).argv)
@@ -232,7 +236,7 @@ def test_two_passes_with_different_statuses_keep_the_end_time_of_each_status_and
     section = '[reporting]\ninstallation_id = "two-passes"'
     cli.main(_StubbedRun(mocker, tmp_path / "first", {"p": WINDOW}, section, {}).argv)
     between = time.time()
-    cli.main(_StubbedRun(mocker, tmp_path / "second", {"p": WINDOW}, section, {"eca.discovery_incomplete": True}).argv)
+    cli.main(_StubbedRun(mocker, tmp_path / "second", {"p": WINDOW}, section, _incomplete_discovery()).argv)
 
     [started] = metric_points(LAST_STARTED, installation="two-passes")
     [succeeded] = metric_points(LAST_FINISHED, installation="two-passes", status="succeeded")
@@ -253,7 +257,7 @@ def test_mid_pass_the_metrics_show_ten_discovered_four_attributed_one_failed_and
         return DEFAULT
 
     settings = {
-        "eca.discover_by_time_range.return_value": contexts,
+        "eca.discover_by_time_range.return_value": DiscoveryResult(contexts),
         "collector.collect.side_effect": collect,
         "attribution.get_attribution.side_effect": [VERDICT, VERDICT, None, *[VERDICT] * 7],  # the third has none
         "output.write.side_effect": [None, None, OSError("disk full"), *[None] * 6],  # the fourth reaches no output
@@ -276,8 +280,7 @@ def test_executions_of_an_incomplete_discovery_are_counted_while_discovered_and_
 ):
     section = '[reporting]\ninstallation_id = "incomplete-work"'
     settings = {
-        "eca.discovery_incomplete": True,
-        "eca.discover_by_time_range.return_value": [_make_ctx("1"), _make_ctx("2")],
+        "eca.discover_by_time_range.return_value": DiscoveryResult([_make_ctx("1"), _make_ctx("2")], incomplete=True)
     }
     cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, settings).argv)
 
@@ -289,7 +292,7 @@ def test_a_pass_whose_discovery_returns_nothing_shows_0_discovered_and_0_remaini
     cli_env, metric_points, tmp_path, mocker
 ):
     section = '[reporting]\ninstallation_id = "nothing-found"'
-    settings = {"eca.discover_by_time_range.return_value": []}
+    settings = {"eca.discover_by_time_range.return_value": DiscoveryResult([])}
     cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, settings).argv)
 
     assert _counts_shown(metric_points, "nothing-found") == {**NONE_STARTED, "discovered": 0, "remaining": 0}
@@ -331,7 +334,7 @@ def test_the_oldest_remaining_age_has_no_value_once_nothing_remains(metric_point
 def test_a_pass_that_ends_with_work_left_shows_it_as_remaining_with_no_oldest_remaining_age(metric_points, tmp_path):
     stats = {"attempted": 3, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0}
     reporter = _reporter(tmp_path / "records.jsonl", "work-left")
-    reporter.discovered(stats)
+    reporter.discovered(stats, incomplete=False)
     stats.update(started=2, attributed=1, succeeded=1)  # two started and one finished, with no progress reported
 
     reporter.pass_finished(stats, error=KeyboardInterrupt())
@@ -344,7 +347,7 @@ def test_progress_time_is_the_instant_of_the_last_progress_by_the_clock_of_the_r
     _tick(mocker)
     reporter = _reporter(tmp_path / "records.jsonl", "progress-time")
 
-    reporter.discovered(STATS)
+    reporter.discovered(STATS, incomplete=False)
     [discovery_returned] = metric_points(LAST_PROGRESS, installation="progress-time")
     reporter.context_started(_make_ctx("1"))
     [execution_started] = metric_points(LAST_PROGRESS, installation="progress-time")
@@ -364,7 +367,7 @@ def test_progress_time_stays_put_across_heartbeats_metric_collections_and_the_en
     _tick(mocker)
     reporter = _reporter(tmp_path / "records.jsonl", "no-progress")
 
-    reporter.discovered(STATS)
+    reporter.discovered(STATS, incomplete=False)
     first = metric_points(LAST_PROGRESS, installation="no-progress")
     reporter.beat()
     reporter.beat()
@@ -400,7 +403,9 @@ def test_a_pass_shows_counts_of_0_and_none_of_an_earlier_passes_values_under_the
     cli_env, reader, metric_points, tmp_path, mocker
 ):
     section = '[reporting]\ninstallation_id = "same-labels"'
-    discoveries = MagicMock(side_effect=[[_make_ctx("1"), _make_ctx("2")], RuntimeError("sacct failed")])
+    discoveries = MagicMock(
+        side_effect=[DiscoveryResult([_make_ctx("1"), _make_ctx("2")]), RuntimeError("sacct failed")]
+    )
     shown = []
 
     def discover(*args: object) -> object:
@@ -438,7 +443,7 @@ def test_a_pass_shows_each_reason_of_the_events_that_its_discovery_skipped_with_
     settings = {
         "eca.last_discovery_stats": SKIPS,
         # The discovery of q raises, so its pass_finished record gives each skip reason as null, and q shows none.
-        "eca.discover_by_time_range.side_effect": [[_make_ctx("1")], RuntimeError("sacct failed")],
+        "eca.discover_by_time_range.side_effect": [DiscoveryResult([_make_ctx("1")]), RuntimeError("sacct failed")],
     }
     cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW, "q": WINDOW}, section, settings).argv)
 
@@ -465,7 +470,7 @@ def test_a_running_pass_shows_1_for_the_stage_it_is_in_and_0_for_the_others_and_
 
     section = '[reporting]\ninstallation_id = "stages"'
     settings = {
-        "eca.discover_by_time_range.return_value": [_make_ctx("1"), _make_ctx("2")],
+        "eca.discover_by_time_range.return_value": DiscoveryResult([_make_ctx("1"), _make_ctx("2")]),
         "eca.discover_by_time_range.side_effect": snapshot,
         "collector.collect.side_effect": snapshot,
         "attribution.get_attribution.side_effect": [VERDICT, None],  # the second gets no verdict and ends in attribute
@@ -501,7 +506,7 @@ def test_a_pass_interrupted_with_work_left_shows_no_stage_and_no_age_once_it_end
     mocker.patch.object(operational_metrics, instrument, **{f"{update}.side_effect": RuntimeError("metrics bug")})
     section = f'[reporting]\ninstallation_id = "{installation}"'
     settings = {
-        "eca.discover_by_time_range.return_value": [_make_ctx("1"), _make_ctx("2"), _make_ctx("3")],
+        "eca.discover_by_time_range.return_value": DiscoveryResult([_make_ctx("1"), _make_ctx("2"), _make_ctx("3")]),
         "collector.collect.side_effect": KeyboardInterrupt(),
     }
     with pytest.raises(KeyboardInterrupt):
@@ -520,7 +525,7 @@ def test_each_stage_an_execution_entered_and_each_discovery_are_timed_with_the_m
 ):
     clock = _Clock(mocker)
     timed = {
-        "eca.discover_by_time_range.return_value": [_make_ctx("1"), _make_ctx("2")],
+        "eca.discover_by_time_range.return_value": DiscoveryResult([_make_ctx("1"), _make_ctx("2")]),
         "eca.discover_by_time_range.side_effect": clock.advance(5_000),
         "collector.collect.side_effect": clock.advance(30_000),
         "attribution.get_attribution.side_effect": [VERDICT, None],  # the second gets no verdict and ends in attribute

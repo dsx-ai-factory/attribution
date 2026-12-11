@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from attribution_blueprint.connectors.attribution import AttributorConflictError, ObservationConflictError
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.exceptions import PartialCollectionError
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.types import Source
@@ -88,7 +89,7 @@ def _make_pipeline(eca, log_collectors, attribution=None, output=None, outputs=N
 def test_analyze_full_flow_calls_per_context_and_per_collector():
     contexts = [_make_ctx("1"), _make_ctx("2"), _make_ctx("3")]
     eca = MagicMock()
-    eca.discover_by_ids.return_value = contexts
+    eca.discover_by_ids.return_value = DiscoveryResult(contexts)
 
     coll_a = MagicMock(source="APPLOG")
     coll_a.collect.return_value = [_make_obs(Source.APPLOG)]
@@ -119,7 +120,7 @@ def test_analyze_records_run_summaries():
     ctx = _make_ctx("1")
     ctx["attempt_id"] = "0"
     eca = MagicMock()
-    eca.discover_by_ids.return_value = [ctx]
+    eca.discover_by_ids.return_value = DiscoveryResult([ctx])
     attr = _make_attribution_mock()
     attr.get_attribution.return_value = {
         "verdict": {
@@ -151,7 +152,7 @@ def test_analyze_summary_preserves_incomplete_scheduler_history():
     ctx = _make_ctx("history-gap")
     ctx["history_complete"] = False
     eca = MagicMock()
-    eca.discover_by_ids.return_value = [ctx]
+    eca.discover_by_ids.return_value = DiscoveryResult([ctx])
     pipeline = _make_pipeline(eca, [])
 
     pipeline.analyze(ids=["history-gap"])
@@ -335,7 +336,7 @@ def test_analyze_continues_when_get_attribution_raises_for_one_ctx():
     trigger. The bad context's attributor is still cleaned up."""
     contexts = [_make_ctx("1"), _make_ctx("2"), _make_ctx("3")]
     eca = MagicMock()
-    eca.discover_by_ids.return_value = contexts
+    eca.discover_by_ids.return_value = DiscoveryResult(contexts)
 
     obs = _make_obs()
     coll = MagicMock(source="APPLOG")
@@ -361,7 +362,7 @@ def test_analyze_continues_when_get_attribution_raises_for_one_ctx():
 def test_analyze_skips_failing_collector_other_contexts_unaffected():
     contexts = [_make_ctx("1"), _make_ctx("2"), _make_ctx("3")]
     eca = MagicMock()
-    eca.discover_by_ids.return_value = contexts
+    eca.discover_by_ids.return_value = DiscoveryResult(contexts)
 
     obs = _make_obs()
     coll = MagicMock(source="APPLOG")
@@ -387,7 +388,7 @@ def test_dump_observations_writes_files(tmp_path):
 
     ctx = _make_ctx("ctxA")
     eca = MagicMock()
-    eca.discover_by_ids.return_value = [ctx]
+    eca.discover_by_ids.return_value = DiscoveryResult([ctx])
 
     obs = {
         "context": {
@@ -419,7 +420,7 @@ def test_dump_observations_writes_files(tmp_path):
 
 def test_analyze_uses_time_range_when_no_ids():
     eca = MagicMock()
-    eca.discover_by_time_range.return_value = []
+    eca.discover_by_time_range.return_value = DiscoveryResult([])
 
     pipeline = _make_pipeline(eca, [])
     since = datetime(2026, 5, 1, 0, 0, 0, tzinfo=timezone.utc)
@@ -435,7 +436,7 @@ def test_analyze_uses_time_range_when_no_ids():
 def test_analyze_uses_connector_discover_when_no_runtime_selector():
     contexts = [_make_ctx("static-1")]
     eca = MagicMock()
-    eca.discover.return_value = contexts
+    eca.discover.return_value = DiscoveryResult(contexts)
 
     attr = _make_attribution_mock()
     output = _ListOutput()
@@ -449,6 +450,38 @@ def test_analyze_uses_connector_discover_when_no_runtime_selector():
     assert len(output.entries) == 1
     assert results[0]["verdict"]["attribution_outcome"] == "Fail User"
     assert results[0]["terminal_state"] == "fail"
+
+
+def test_a_pass_processes_the_contexts_of_every_adapter_and_is_incomplete_when_any_adapter_is():
+    discoveries = [
+        DiscoveryResult([_make_ctx("1")]),
+        DiscoveryResult([_make_ctx("2")], incomplete=True),
+        DiscoveryResult([_make_ctx("3")]),
+    ]
+    adapters = [MagicMock(**{"discover.return_value": discovery}) for discovery in discoveries]
+    output = _ListOutput()
+    observer = MagicMock()
+    pipeline = AttributionOrchestrator(adapters, [], [], _make_attribution_mock(), [output], observer=observer)
+
+    pipeline.analyze()
+
+    assert [ctx["id"] for ctx, _ in output.entries] == ["1", "2", "3"]
+    assert pipeline.last_discovery_incomplete is True
+    assert observer.discovered.call_args.kwargs == {"incomplete": True}
+
+
+def test_a_pass_whose_discovery_raises_does_not_keep_the_incomplete_discovery_of_the_pass_before():
+    eca = MagicMock()
+    eca.discover.return_value = DiscoveryResult([], incomplete=True)
+    pipeline = _make_pipeline(eca, [])
+    pipeline.analyze()
+    assert pipeline.last_discovery_incomplete is True
+
+    eca.discover.side_effect = RuntimeError("discovery failed")
+    with pytest.raises(RuntimeError, match="discovery failed"):
+        pipeline.analyze()
+
+    assert pipeline.last_discovery_incomplete is False
 
 
 def test_build_attributor_info_shape():
@@ -582,7 +615,7 @@ def test_build_attributor_info_rejects_non_positive_gpus_per_node():
 def test_outputs_receive_workload_gpu_defaults():
     contexts = [_make_ctx("ctx-gpu")]
     eca = MagicMock()
-    eca.discover_by_ids.return_value = contexts
+    eca.discover_by_ids.return_value = DiscoveryResult(contexts)
     output = _ListOutput()
     pipeline = AttributionOrchestrator(
         execution_context_adapters=[eca],
@@ -605,7 +638,7 @@ def test_outputs_preserve_scheduler_gpu_count():
     ctx["gpu_count"] = 6
     contexts = [ctx]
     eca = MagicMock()
-    eca.discover_by_ids.return_value = contexts
+    eca.discover_by_ids.return_value = DiscoveryResult(contexts)
     output = _ListOutput()
     pipeline = AttributionOrchestrator(
         execution_context_adapters=[eca],
@@ -651,7 +684,7 @@ def test_partial_collection_preserves_available_evidence_and_reason(observations
 def test_failing_ingest_is_recorded_and_does_not_block_other_observations():
     contexts = [_make_ctx("1")]
     eca = MagicMock()
-    eca.discover_by_ids.return_value = contexts
+    eca.discover_by_ids.return_value = DiscoveryResult(contexts)
 
     obs = _make_obs()
     coll = MagicMock(source="APPLOG")
@@ -705,7 +738,7 @@ def test_ingestion_report_status_follows_delivery_outcomes(
     ingest_outcomes, expected_report, expected_reason, expected_evidence
 ):
     eca = MagicMock()
-    eca.discover_by_ids.return_value = [_make_ctx("1")]
+    eca.discover_by_ids.return_value = DiscoveryResult([_make_ctx("1")])
     coll = MagicMock(source="APPLOG")
     coll.collect.return_value = [_make_obs(), _make_obs()]
     attr = _make_attribution_mock()
@@ -725,7 +758,7 @@ def test_ingestion_report_status_follows_delivery_outcomes(
 
 def test_every_ingest_failing_persists_verdict_flagged_no_evidence():
     eca = MagicMock()
-    eca.discover_by_ids.return_value = [_make_ctx("1")]
+    eca.discover_by_ids.return_value = DiscoveryResult([_make_ctx("1")])
     coll = MagicMock(source="APPLOG")
     # A malformed observation counts as a failed ingest instead of aborting the context.
     coll.collect.return_value = [_make_obs(), {**_make_obs(), "context": None}]
@@ -748,7 +781,7 @@ def test_every_ingest_failing_persists_verdict_flagged_no_evidence():
 def test_analyze_returns_results_in_context_order(ids):
     contexts = [_make_ctx(i) for i in ids]
     eca = MagicMock()
-    eca.discover_by_ids.return_value = contexts
+    eca.discover_by_ids.return_value = DiscoveryResult(contexts)
 
     attr = _make_attribution_mock()
     attr.get_attribution.side_effect = [{"v": ctx_id} for ctx_id in ids]
@@ -790,7 +823,7 @@ def test_output_write_failure_does_not_abort_batch():
     """If one context's output.write raises, the other contexts still process."""
     contexts = [_make_ctx("1"), _make_ctx("2"), _make_ctx("3")]
     eca = MagicMock()
-    eca.discover_by_ids.return_value = contexts
+    eca.discover_by_ids.return_value = DiscoveryResult(contexts)
 
     flaky_output = MagicMock()
     # Second write raises; first and third must still be attempted.
@@ -810,7 +843,7 @@ def test_all_output_write_failures_do_not_count_as_success():
     context succeeded."""
     contexts = [_make_ctx("1"), _make_ctx("2")]
     eca = MagicMock()
-    eca.discover_by_ids.return_value = contexts
+    eca.discover_by_ids.return_value = DiscoveryResult(contexts)
 
     failing_output = MagicMock()
     failing_output.write.side_effect = RuntimeError("disk full")
@@ -830,7 +863,7 @@ def test_one_failing_sink_does_not_skip_other_sinks_for_same_ctx():
     isolation tested above."""
     ctx = _make_ctx("1")
     eca = MagicMock()
-    eca.discover_by_ids.return_value = [ctx]
+    eca.discover_by_ids.return_value = DiscoveryResult([ctx])
 
     ok_a = MagicMock()
     raising = MagicMock()
@@ -861,7 +894,7 @@ def test_analyze_continues_when_create_attributor_raises(error, failed, conflict
     contexts = [_make_ctx("1"), _make_ctx("2"), _make_ctx("3")]
     contexts[1].update(job_id="job-2", attempt_id=0)
     eca = MagicMock()
-    eca.discover_by_ids.return_value = contexts
+    eca.discover_by_ids.return_value = DiscoveryResult(contexts)
 
     attr = _make_attribution_mock()
     # Second context's create fails hard; first and third must still process.
@@ -902,7 +935,7 @@ def test_analyze_continues_when_create_attributor_raises(error, failed, conflict
 
 def test_conflict_stats_and_summaries_reset_between_runs():
     eca = MagicMock()
-    eca.discover.return_value = [_make_ctx("1"), _make_ctx("2")]
+    eca.discover.return_value = DiscoveryResult([_make_ctx("1"), _make_ctx("2")])
     attr = _make_attribution_mock()
     attr.create_attributor.side_effect = [AttributorConflictError("active-1"), AttributorConflictError("active-2")]
     output = MagicMock()
@@ -920,7 +953,7 @@ def test_conflict_stats_and_summaries_reset_between_runs():
     output.close.assert_called_once_with()
 
     # An explicit later retry must replace the previous run's conflict report.
-    eca.discover.return_value = [_make_ctx("1")]
+    eca.discover.return_value = DiscoveryResult([_make_ctx("1")])
     attr.create_attributor.side_effect = None
     attr.create_attributor.return_value = "owned-1"
     assert len(pipeline.analyze()) == 1
@@ -938,7 +971,7 @@ def test_conflict_stats_and_summaries_reset_between_runs():
     assert (observer.pass_finished.call_args.args, pipeline.last_run_summaries) == ((zero,), [])
 
     eca.discover.side_effect = None
-    eca.discover.return_value = []
+    eca.discover.return_value = DiscoveryResult([])
     assert pipeline.analyze() == []
     assert pipeline.last_run_stats == dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
     assert pipeline.last_run_summaries == []
@@ -947,7 +980,7 @@ def test_conflict_stats_and_summaries_reset_between_runs():
 def test_the_observer_is_told_how_each_context_ended_after_the_run_statistics_count_it():
     error = RuntimeError("create failed")
     eca = MagicMock()
-    eca.discover.return_value = [_make_ctx("1"), _make_ctx("2"), _make_ctx("3"), _make_ctx("4")]
+    eca.discover.return_value = DiscoveryResult([_make_ctx("1"), _make_ctx("2"), _make_ctx("3"), _make_ctx("4")])
     attr = _make_attribution_mock()
     attr.create_attributor.side_effect = ["attr-1", "attr-2", error, AttributorConflictError("attr-4")]
     attr.get_attribution.side_effect = [{"verdict": {}}, RuntimeError("no verdict")]
@@ -979,7 +1012,7 @@ def test_dump_observations_tolerates_non_json_body(tmp_path):
 
     ctx = _make_ctx("dumpme")
     eca = MagicMock()
-    eca.discover_by_ids.return_value = [ctx]
+    eca.discover_by_ids.return_value = DiscoveryResult([ctx])
 
     raw_text_obs = {
         "context": {
@@ -1010,7 +1043,7 @@ def test_dump_observations_tolerates_non_json_body(tmp_path):
 
 def test_dump_observations_tolerates_missing_context(tmp_path):
     eca = MagicMock()
-    eca.discover_by_ids.return_value = [_make_ctx("dumpme")]
+    eca.discover_by_ids.return_value = DiscoveryResult([_make_ctx("dumpme")])
     coll = MagicMock(source="APPLOG")
     coll.collect.return_value = [{"body": "line"}]
     output = _ListOutput()

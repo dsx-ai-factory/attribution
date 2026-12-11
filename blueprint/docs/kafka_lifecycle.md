@@ -3,8 +3,8 @@
 The Kafka input supports bounded discovery and long-lived consumption through the same registered component
 and [connection configuration](CONFIGURATION.md#ecakafka):
 
-- `discover()` reads a bounded batch, commits, closes, and returns contexts. The
-  existing Blueprint CLI uses this best-effort path.
+- `discover()` reads a bounded batch, commits, closes, and returns its contexts in a
+  `DiscoveryResult`. The existing Blueprint CLI uses this best-effort path.
 - `open_consumer()` opens an independent long-lived consumer using the same
   configuration. Its `poll(max_records, timeout_seconds)` returns a list of
   `KafkaReceipt` records without committing offsets. An empty list can mean an

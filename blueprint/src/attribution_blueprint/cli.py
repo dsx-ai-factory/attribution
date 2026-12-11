@@ -185,7 +185,7 @@ def _validate_eca_runtime(merged: dict, cli_dict: dict, parser: argparse.Argumen
         if nodelist is not None and (start_time is None or end_time is None):
             parser.error(f"eca.{component}.nodelist is only valid with time-range mode (start_time/end_time)")
     # No ids and no start_time is allowed: the orchestrator routes to
-    # eca.discover() (which returns [] by default for runtime-selectable
+    # eca.discover() (which returns no contexts by default for runtime-selectable
     # components) and the pipeline runs to completion with zero verdicts.
     # This is the documented loopback-demo path.
 
@@ -334,7 +334,7 @@ def _run_config(
         aggregate_runs.append((stats, summaries))
     # Kafka can return committed contexts despite a later commit/close failure.
     # Process those contexts, then surface the incomplete discovery.
-    incomplete = any(adapter.discovery_incomplete for adapter in config.execution_context_adapters)
+    incomplete = pipeline.last_discovery_incomplete
     # With nothing discovered, the summary would claim a complete run that found no contexts.
     if attempted > 0 or not incomplete:
         _write_run_summary(stats, summaries)
