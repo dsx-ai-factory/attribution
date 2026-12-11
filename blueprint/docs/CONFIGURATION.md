@@ -815,6 +815,12 @@ On the [built-in scrape endpoint](#built-in-scrape-endpoint) they are
 update them is logged for each log file or standard error, as a warning that
 names the error class, and the command continues.
 
+Reporting does not change attribution when `log_file` names none of the files
+that Blueprint reads or writes. With reporting on or off, and when its records
+or metrics fail, Blueprint selects the same jobs, sends the same requests to
+the Attribution Service, writes the same results to its outputs, and ends with
+the same exit code or interruption.
+
 #### Signals that reporting reuses
 
 The records and metrics of a pass build on the processing counters and logs
