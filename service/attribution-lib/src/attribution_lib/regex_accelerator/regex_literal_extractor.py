@@ -19,6 +19,9 @@ from typing import Any, Optional, cast
 
 LiteralScore = tuple[Optional[str], float]
 
+# Shortest literal worth indexing; shorter ones hit too many lines to filter anything.
+MIN_LITERAL_LENGTH = 4
+
 
 def extract_literals_from_regex(pattern: str) -> list[str]:
     """
@@ -149,6 +152,19 @@ def required_literal_covers(pattern: str) -> list[frozenset[str]]:
     """
     parsed = sre_parse.parse(pattern)
     return sorted(_covers_from_parsed(parsed), key=_cover_strength, reverse=True)
+
+
+def has_required_literal(pattern: str, min_length: int = MIN_LITERAL_LENGTH) -> bool:
+    """
+    Say whether every match of the pattern contains a literal at least min_length long.
+
+    True when some set from required_literal_covers holds only literals of at
+    least min_length characters, so each alternative of a branch has one.
+
+    Raises:
+        re.error: If the pattern is not a valid regex
+    """
+    return any(min(len(lit) for lit in cover) >= min_length for cover in required_literal_covers(pattern))
 
 
 def _covers_from_parsed(parsed: Any) -> list[frozenset[str]]:
