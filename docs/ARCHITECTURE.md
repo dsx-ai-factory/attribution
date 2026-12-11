@@ -97,8 +97,12 @@ to keep consuming while processing separately, then acknowledge handled work.
 7. **Enrich.** The Blueprint's `result.enrich_attribution_result()` maps the service verdict to `(terminal_state, sub_domain)` via `taxonomy.py`, and attaches a `ConnectorReport` per collector.
 8. **Write.** Each configured output sink (`stdout`, `sqlite`, `kafka`) persists the enriched result.
 
-The orchestrator exposes conflict counts in `last_run_stats["conflicted"]`
-and records every attributed or conflicting context in `last_run_summaries`.
+The orchestrator counts the contexts of each run in `last_run_stats`, from 0
+when the run starts:
+`attempted` (the contexts that discovery returned), `started`, `attributed`
+(a verdict was obtained), `succeeded`, `failed` (processing ended without a
+verdict, other than a conflict) and `conflicted`. It records every attributed
+or conflicting context in `last_run_summaries`.
 Each summary identifies the context, job, and attempt, with a `status` of
 `attributed` or `conflicted`. Attributed entries include verdict fields;
 conflict entries include the existing `attributor_id` and do not represent
@@ -118,11 +122,14 @@ exits nonzero when any attributed context's `evidence_status` is not
 abandoned-session handling.
 
 `AttributionOrchestrator` takes an optional `observer`, which implements
-`attribution_blueprint.observer.PassObserver`. The orchestrator tells it when
-the pass starts, before discovery. An observer must not change the pass or
-raise. When reporting is off, the CLI passes `NO_REPORTING`, whose methods do
-nothing. With a reporting `installation_id` set, it passes an observer that
-writes the `pass_started` record of each pass.
+`attribution_blueprint.observer.PassObserver`, whose methods are the events of
+a pass that the orchestrator reports. The observer learns of the exception that
+ends a pass, if any, before the caller does. An observer must not change the
+pass or raise. When reporting is off, the CLI passes `NO_REPORTING`, whose
+methods do nothing. With a reporting `installation_id` set, it passes an
+observer that writes the operational status records of the pass. Such an
+observer reports one pass only, so the CLI builds an orchestrator and an
+observer for each pass.
 
 ## Connector frameworks
 

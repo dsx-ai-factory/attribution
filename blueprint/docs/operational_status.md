@@ -35,10 +35,12 @@ This page defines the record format. Its values and code are in
 - `error_reason` builds a reason with a code and an error's class name, never
   its message. It leaves the class name out when records do not accept it.
 
-Blueprint writes a `pass_started` record at the start of each pass when
-`[reporting] installation_id` is set, as
-[`[reporting]`](./CONFIGURATION.md#reporting) describes. It writes no other
-kind of record.
+When `[reporting] installation_id` is set, as
+[`[reporting]`](./CONFIGURATION.md#reporting) describes, Blueprint writes a
+`pass_started` record at the start of each pass and a `pass_finished` record
+when the pass ends. It writes no other kind of record.
+[How Blueprint ends a pass](#how-blueprint-ends-a-pass) gives the
+`pass_finished` record of each way that a pass ends.
 
 ## Record fields
 
@@ -149,8 +151,8 @@ each required field that is missing.
   - `seq` is the position of the record among the records of its pass, from
     `0`. It orders the records of one pass only, never the records of
     different passes. A gap in `seq` means that a record of the pass is
-    missing. Blueprint writes one record for each pass, its `pass_started`
-    record, with `seq` `0`.
+    missing. Blueprint writes the `pass_started` record of a pass with `seq`
+    `0` and its `pass_finished` record with `seq` `1`.
   - `config` is the configuration's TOML file name without `.toml`, such as
     `hourly` for `hourly.toml`. It is absent when the pass runs without a
     configuration file, or when the name is not a label or contains
@@ -291,6 +293,29 @@ A `pass_started` record without a `pass_finished` record of the same pass
 says only that the pass started: the pass may still be running, or may have
 ended without a `pass_finished` record, such as when its process was killed.
 It does not mean that the pass succeeded.
+
+## How Blueprint ends a pass
+
+Blueprint takes the counts of a `pass_finished` record from the run
+statistics of the pass, and counts discovery as complete unless an execution
+context adapter reports that it did not complete. What ends the pass gives its
+row of [How a pass ends](#how-a-pass-ends):
+
+- The pass returns: the row that discovery and the counts give.
+- An error: `failed`, with the reason code of the error's kind and its class
+  name.
+- `SystemExit`, or another exception that is neither an error nor an
+  interrupt: `failed`, with `exception` and the exception's class name.
+- An interrupt that Python raises as `KeyboardInterrupt`, such as Ctrl-C:
+  `interrupted`.
+- SIGTERM or SIGKILL: no `pass_finished` record.
+
+Reporting does not change how the command ends: the exception or interrupt
+still reaches it, and the exit code follows the
+[CLI exit rules](../../docs/ARCHITECTURE.md#end-to-end-flow-for-one-workload),
+not the status. Without job IDs or a time window, the Slurm, Kueue and KAI
+adapters query nothing, so their pass is `no_work` whatever the jobs of the
+cluster.
 
 ## Examples
 
