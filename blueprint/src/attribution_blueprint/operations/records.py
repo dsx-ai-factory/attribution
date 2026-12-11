@@ -164,6 +164,7 @@ class OperationalRecord(TypedDict):
     execution: NotRequired[ExecutionIdentity]
     stage: NotRequired[str]
     stage_ms: NotRequired[dict[str, int]]
+    progress_at: NotRequired[str]
     counts: NotRequired[dict[str, int | None]]
     skipped_events: NotRequired[dict[str, int | None]]
     duration_ms: NotRequired[int]
@@ -208,6 +209,9 @@ _OPTIONAL = ("path",)  # the fields that every record can also have
 _FIELDS_BY_KIND: dict[str, _KindFields] = {
     **{kind.value: _KindFields() for kind in Kind},
     Kind.PASS_STARTED.value: _KindFields(required=("pass_id", "seq"), optional=("config",)),
+    Kind.HEARTBEAT.value: _KindFields(
+        required=("pass_id", "seq", "stage"), optional=("config", "progress_at", "counts")
+    ),
     Kind.CONTEXT_STARTED.value: _KindFields(required=("pass_id", "seq", "execution"), optional=("config",)),
     Kind.CONTEXT_FINISHED.value: _KindFields(
         required=("pass_id", "seq", "execution", "stage", "stage_ms", "duration_ms"), optional=("config", "reason")
@@ -269,6 +273,7 @@ def new_record(
     execution: ExecutionIdentity | None = None,
     stage: Stage | None = None,
     stage_ms: dict[str, int] | None = None,
+    progress_at: str | None = None,
     counts: dict[str, int | None] | None = None,
     skipped_events: dict[str, int | None] | None = None,
     duration_ms: int | None = None,
@@ -301,6 +306,7 @@ def new_record(
         "execution": execution,
         "stage": stage,
         "stage_ms": stage_ms,
+        "progress_at": progress_at,
         "counts": counts,
         "skipped_events": skipped_events,
         "duration_ms": duration_ms,
@@ -373,7 +379,7 @@ def validate_record(record: object) -> list[str]:
 
 
 def _format_problems(record: dict[str, object]) -> list[str]:
-    """Return the problems of the labels, identifiers, ``seq``, ``duration_ms`` and ``observed_at`` of ``record``."""
+    """Return the problems of the labels, identifiers, ``seq``, ``duration_ms`` and timestamps of ``record``."""
     problems: list[str] = []
     for key, pattern in _FORMATS:
         if key in record:
@@ -383,8 +389,9 @@ def _format_problems(record: dict[str, object]) -> list[str]:
     for key in ("seq", "duration_ms"):
         if key in record and not is_count(record[key]):
             problems.append(f"{key} must be an integer from 0 to {_MAX_COUNT}")
-    if "observed_at" in record and not _is_timestamp(record["observed_at"]):
-        problems.append("observed_at must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp")
+    for key in ("observed_at", "progress_at"):
+        if key in record and not _is_timestamp(record[key]):
+            problems.append(f"{key} must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp")
     return problems
 
 

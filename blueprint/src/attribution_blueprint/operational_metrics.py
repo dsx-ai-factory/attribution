@@ -92,6 +92,11 @@ _last_finished = RetainedGauge(
     unit="s",
     description="Unix time a pass of the configuration last ended with this status.",
 )
+_last_progress = RetainedGauge(
+    "attribution.pass.last_progress.timestamp",
+    unit="s",
+    description="Unix time the running or last pass of the configuration last progressed.",
+)
 _discovered = RetainedGauge(
     "attribution.contexts.discovered",
     unit="{context}",
@@ -180,15 +185,16 @@ class PassMetrics:
     def started(self) -> None:
         """Set the time that the pass started, show it discovering, and reset the progress gauges of an earlier pass."""
         _last_started.set(time.time(), self._labels)
-        for gauge in (_discovered, _remaining, _oldest):
+        for gauge in (_discovered, _remaining, _oldest, _last_progress):
             gauge.clear(self._labels)
         self._show_skipped_events(None)
         self._show_counts(_NOTHING_STARTED)
         self._show_stage(Stage.DISCOVER)
 
     @_contained
-    def progressed(self, counts: Mapping[str, int | None]) -> None:
-        """Show the counts of the pass when it progressed, as its records count them."""
+    def progressed(self, counts: Mapping[str, int | None], progress_at: float) -> None:
+        """Set the Unix time ``progress_at`` that the pass progressed, and show its counts then, as its records do."""
+        _last_progress.set(progress_at, self._labels)
         self._show_counts(counts)
 
     @_contained
