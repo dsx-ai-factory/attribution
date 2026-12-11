@@ -19,7 +19,7 @@ from loguru import logger
 from opentelemetry import metrics
 from opentelemetry.metrics import CallbackOptions, Observation
 
-from attribution_blueprint.operations import STATUSES_BY_KIND, Count, Kind, OperationalRecord, SkippedEventReason
+from attribution_blueprint.operations import STATUSES_BY_KIND, Count, Kind, OperationalRecord, SkippedEventReason, Stage
 
 # The label value for a field that the pass_finished record leaves out.
 NO_VALUE = "none"
@@ -27,6 +27,10 @@ NO_VALUE = "none"
 _OUTCOMES = tuple(sorted(STATUSES_BY_KIND[Kind.CONTEXT_FINISHED]))
 # The counts of a pass before its first execution starts; discovered is None until discovery returns.
 _NOTHING_STARTED = {Count.DISCOVERED: None, Count.STARTED: 0, Count.SUCCEEDED: 0, **dict.fromkeys(_OUTCOMES, 0)}
+# The bucket bounds of a stage visit, in seconds: discovery and collection, such as sacct and paged log queries, take
+# seconds to minutes, and writing a result takes milliseconds.
+_STAGE_SECONDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600)
+_MS_PER_SECOND = 10**3
 
 _meter = metrics.get_meter("attribution_blueprint")
 
@@ -123,6 +127,17 @@ _skipped_events = RetainedGauge(
     unit="{event}",
     description="Events that the discovery of the last pass of the configuration skipped on purpose, by reason.",
 )
+_running = RetainedGauge(
+    "attribution.pass.running",
+    unit="{pass}",
+    description="1 for the stage that the running pass of the configuration is in, and 0 for the other stages.",
+)
+_stage_duration = _meter.create_histogram(
+    "attribution.stage.duration",
+    unit="s",
+    description="Seconds of one stage visit: the discovery of a pass, or a stage that an execution entered.",
+    explicit_bucket_boundaries_advisory=_STAGE_SECONDS,
+)
 
 
 def _contained(method: Callable[..., None]) -> Callable[..., None]:
@@ -150,7 +165,7 @@ def _contained(method: Callable[..., None]) -> Callable[..., None]:
 
 
 class PassMetrics:
-    """Export one pass's start, progress and end, with the values of its records.
+    """Export one pass's start, progress, stages and end, with the values of its records.
 
     A pass whose configuration never ran is counted by ``skipped`` instead.
     """
@@ -163,12 +178,13 @@ class PassMetrics:
 
     @_contained
     def started(self) -> None:
-        """Set the time that the pass started, and show none of an earlier pass's values under the same labels."""
+        """Set the time that the pass started, show it discovering, and reset the progress gauges of an earlier pass."""
         _last_started.set(time.time(), self._labels)
         for gauge in (_discovered, _remaining, _oldest):
             gauge.clear(self._labels)
         self._show_skipped_events(None)
         self._show_counts(_NOTHING_STARTED)
+        self._show_stage(Stage.DISCOVER)
 
     @_contained
     def progressed(self, counts: Mapping[str, int | None]) -> None:
@@ -176,10 +192,23 @@ class PassMetrics:
         self._show_counts(counts)
 
     @_contained
+    def entered(self, stage: Stage) -> None:
+        """Show that the pass is in ``stage`` now."""
+        self._show_stage(stage)
+
+    @_contained
+    def timed(self, stage_ms: Mapping[str, int]) -> None:
+        """Record one visit of each stage in ``stage_ms``, with the milliseconds that the records give it."""
+        for stage, ms in stage_ms.items():
+            self._time_stage(stage, ms)
+
+    @_contained
     def finished(self, record: OperationalRecord) -> None:
         """Count the pass by how its pass_finished ``record`` says it ended, and show that record's counts and skips.
 
-        It also sets the time that the pass ended under its status. The work that the pass left no longer ages.
+        It also sets the time that the pass ended under its status, and times its discovery only, from the ``discover``
+        entry of the record's ``stage_ms``: ``timed`` times the stages of its executions. The work that the pass left no
+        longer ages, and the pass is in no stage.
         """
         status = record["status"]
         reason = record.get("reason")
@@ -190,6 +219,8 @@ class PassMetrics:
         self._show_counts(record["counts"])
         _oldest.clear(self._labels)
         self._show_skipped_events(record.get("skipped_events"))
+        self._time_stage(Stage.DISCOVER, record["stage_ms"][Stage.DISCOVER])
+        self._show_stage(None)
 
     @_contained
     def skipped(self) -> None:
@@ -224,3 +255,16 @@ class PassMetrics:
                 _skipped_events.clear(labels)
             else:
                 _skipped_events.set(count, labels)
+
+    def _show_stage(self, stage: Stage | None) -> None:
+        """Show 1 for ``stage`` and 0 for every other stage, or 0 for all when ``stage`` is None.
+
+        Each series is set on its own, as the count gauges are, so a collection during a change of stage can see it
+        half done; the next collection shows it whole.
+        """
+        for each in Stage:
+            _running.set(int(each == stage), {**self._labels, "stage": each})
+
+    def _time_stage(self, stage: str, ms: int) -> None:
+        """Record one visit of ``stage`` that lasted ``ms`` milliseconds."""
+        _stage_duration.record(ms / _MS_PER_SECOND, {**self._labels, "stage": stage})
