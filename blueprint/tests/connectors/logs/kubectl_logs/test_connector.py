@@ -347,6 +347,18 @@ def test_a_pod_with_no_previous_container_logs_info_not_a_warning(mocker):
     ]
 
 
+def test_the_first_failed_pod_read_beside_a_read_one_is_kept_without_its_traceback_or_cause(mocker):
+    _stub_logs(mocker, {_POD_1: "rank=1\n"}, errors={_POD_0: _FORBIDDEN, "train-abc-trainer-0-2": _NOT_FOUND})
+    conn = KubectlLogsConnector()
+
+    with pytest.raises(PartialCollectionError):
+        conn.collect(_ctx(pod_names=[_POD_0, "train-abc-trainer-0-2", _POD_1]))
+
+    failure = conn.first_failure
+    assert type(failure) is KubectlLogsPermissionError
+    assert (failure.__traceback__, failure.__cause__, failure.__context__) == (None, None, None)
+
+
 def test_an_empty_read_beside_a_failed_one_reports_partial_without_observations(mocker):
     """An empty log is a successful read, so one failed pod makes the collection partial, not failed."""
     _stub_logs(mocker, {_POD_1: ""}, errors={_POD_0: _NOT_FOUND})
@@ -378,13 +390,16 @@ def test_an_empty_read_beside_a_failed_one_reports_partial_without_observations(
 def test_every_pod_read_failing_raises_the_type_the_pods_share_else_runtime_error(mocker, errors, kind, reason):
     """The error counts each cause and is not chained to one pod's error."""
     _stub_logs(mocker, {}, errors=errors)
+    conn = KubectlLogsConnector(timeout_seconds=5)
+    conn.not_queried, conn.truncated, conn.first_failure = True, True, RuntimeError("earlier")
 
     with pytest.raises(_BUILT_IN[kind]) as excinfo:
-        KubectlLogsConnector(timeout_seconds=5).collect(_ctx())
+        conn.collect(_ctx())
 
     assert type(excinfo.value) is kind
     assert isinstance(excinfo.value, BlueprintComponentError)
     assert (str(excinfo.value), excinfo.value.__cause__) == (reason, None)
+    assert (conn.not_queried, conn.truncated, conn.first_failure) == (False, False, None)
 
 
 @pytest.mark.parametrize(
@@ -458,11 +473,13 @@ def test_returns_empty_when_pod_names_absent(mocker):
     discovery), the connector returns [] without issuing any kubectl call."""
     run_mock = _stub_logs(mocker, {})
     conn = KubectlLogsConnector()
+    conn.truncated, conn.first_failure = True, RuntimeError("earlier")
     ctx = _ctx()
     ctx.pop("pod_names")
     obs = conn.collect(ctx)
     assert obs == []
     assert run_mock.call_count == 0
+    assert (conn.not_queried, conn.truncated, conn.first_failure) == (True, False, None)
 
 
 def test_argv_uses_all_containers_and_timestamps_by_default(mocker):
@@ -523,9 +540,11 @@ def test_truncates_large_bodies_to_last_n_bytes_and_reports_partial(mocker):
     big = "noise\n" * 10000 + "CUDA error: device-side assert\nexit 42\n"
     _stub_logs(mocker, {"train-abc-trainer-0-0": big})
     conn = KubectlLogsConnector(max_bytes_per_pod=64)
+    conn.not_queried, conn.first_failure = True, RuntimeError("earlier")
     with pytest.raises(PartialCollectionError) as excinfo:
         conn.collect(_ctx(pod_names=["train-abc-trainer-0-0"]))
     assert str(excinfo.value) == "kubectl logs: kept the last 64 bytes (max_bytes_per_pod) for 1 of 1 pods"
+    assert (conn.not_queried, conn.truncated, conn.first_failure) == (False, True, None)
     obs = excinfo.value.observations
     assert len(obs) == 1
     body = _text(obs[0])
@@ -648,11 +667,13 @@ def test_namespace_absent_returns_empty(mocker):
     than producing misleading evidence."""
     run_mock = _stub_logs(mocker, {})
     conn = KubectlLogsConnector()
+    conn.truncated, conn.first_failure = True, RuntimeError("earlier")
     ctx = _ctx()
     ctx["namespace"] = ""
     obs = conn.collect(ctx)
     assert obs == []
     assert run_mock.call_count == 0
+    assert (conn.not_queried, conn.truncated, conn.first_failure) == (True, False, None)
 
 
 def test_mca_registration(mocker):
