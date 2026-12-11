@@ -439,33 +439,6 @@ def test_a_running_pass_shows_1_for_the_stage_it_is_in_and_0_for_the_others_and_
     ]
 
 
-@pytest.mark.parametrize(
-    ("instrument", "update", "installation"),
-    [
-        pytest.param("_passes", "add", "uncounted-end", id="pass-count-fails"),
-        pytest.param("_stage_duration", "record", "untimed-end", id="discovery-time-fails"),
-    ],
-)
-def test_a_pass_interrupted_with_work_left_shows_no_stage_and_no_age_once_it_ends_even_when_a_metric_fails(
-    cli_env, metric_points, tmp_path, mocker, instrument, update, installation
-):
-    mocker.patch.object(operational_metrics, instrument, **{f"{update}.side_effect": RuntimeError("metrics bug")})
-    section = f'[reporting]\ninstallation_id = "{installation}"'
-    settings = {
-        "eca.discover_by_time_range.return_value": [_make_ctx("1"), _make_ctx("2"), _make_ctx("3")],
-        "collector.collect.side_effect": KeyboardInterrupt(),
-    }
-    with pytest.raises(KeyboardInterrupt):
-        cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, settings).argv)
-
-    shown = {point.attributes["stage"]: point.value for point in metric_points(RUNNING, installation=installation)}
-    assert (shown, metric_points(OLDEST, installation=installation), cli_env.warnings) == (
-        {"discover": 0, "collect": 0, "attribute": 0, "output": 0},
-        [],
-        [METRICS_FAILED + "RuntimeError (config: p)"],
-    )
-
-
 def test_each_stage_an_execution_entered_and_each_discovery_are_timed_with_the_milliseconds_of_the_records(
     cli_env, metric_points, tmp_path, mocker
 ):
