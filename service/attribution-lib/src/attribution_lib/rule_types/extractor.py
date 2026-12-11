@@ -10,11 +10,13 @@ the Aho-Corasick pre-filter is rule-type-agnostic.
 """
 
 import hashlib
+import re
 from collections.abc import Mapping
 from typing import Any, Optional
 
-from attribution_lib.exceptions import DuplicateRuleError
+from attribution_lib.exceptions import DuplicateRuleError, RuleIngestionError
 from attribution_lib.observation.inbound import Source as ObservationSource
+from attribution_lib.regex_accelerator.regex_literal_extractor import MIN_LITERAL_LENGTH, has_required_literal
 from attribution_lib.rule_types.bases import LoaderBase, SubEngineBase, rule_type
 from attribution_lib.rule_types.definitions import (
     ExecutionContext,
@@ -127,6 +129,7 @@ class ExtractorLoader(LoaderBase[ExtractorRule]):
 
     def register(self, rule: ExtractorRule | ExtractorAccumulatorRule) -> None:
         """Route to the right store based on rule type."""
+        _require_anchor(rule)
         if isinstance(rule, ExtractorAccumulatorRule):
             self._register_accumulator(rule)
             return
@@ -172,4 +175,21 @@ class ExtractorLoader(LoaderBase[ExtractorRule]):
             rules=dict(self.rules),
             accumulator_rules=dict(self.extractor_accumulator_rules),
             declarative_emit=dict(self.declarative_emit),
+        )
+
+
+def _require_anchor(rule: ExtractorRule | ExtractorAccumulatorRule) -> None:
+    """Reject a rule whose match_re leaves the pre-filter no literal to find its lines by."""
+    try:
+        anchored = has_required_literal(rule.match_re)
+    except re.error as exc:
+        raise RuleIngestionError(
+            f"Rule '{rule.name}' at {rule.location.file}:{rule.location.line}: "
+            f"invalid match_re {rule.match_re!r}: {exc}"
+        ) from exc
+    if not anchored:
+        raise RuleIngestionError(
+            f"Rule '{rule.name}' at {rule.location.file}:{rule.location.line}: "
+            f"match_re {rule.match_re!r} needs a literal of at least {MIN_LITERAL_LENGTH} "
+            "characters that every match contains, one in each branch of an alternation"
         )

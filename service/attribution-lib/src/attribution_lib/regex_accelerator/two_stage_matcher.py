@@ -17,6 +17,7 @@ from typing import Any, Literal, Optional, overload
 import ahocorasick
 
 from .regex_literal_extractor import (
+    MIN_LITERAL_LENGTH,
     extract_best_literals_from_corpus,
     extract_literals_from_regex,
     pattern_ignores_case,
@@ -61,7 +62,7 @@ class TwoStageMatcher:
         self,
         patterns: Mapping[Any, str],
         uniqueness_strategy: str = "uniqueness",
-        min_literal_length: int = 4,
+        min_literal_length: int = MIN_LITERAL_LENGTH,
     ):
         """
         Initialize the two-stage matcher.

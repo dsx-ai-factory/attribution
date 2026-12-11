@@ -146,7 +146,7 @@ def test_record_project_own_derived_rule_is_declared(tmp_path):
     sources = ["SYSLOG"]
     [[extractor]]
     name = "R"
-    match_re = 'k=(?P<k>\d+)'
+    match_re = 'key=(?P<k>\d+)'
     [extractor.emit]
     type = "catalog_lookup"
     catalog = "t"
@@ -155,12 +155,12 @@ def test_record_project_own_derived_rule_is_declared(tmp_path):
     not_found = "none"
     [[extractor.cases]]
     expect = "bad"
-    line = "k=5"
+    line = "key=5"
     symptom = "five"
     rule = "project-own-credit"
     [[extractor.cases]]
     expect = "no_match"
-    line = "k=6"
+    line = "key=6"
     """
     loader, added = _load(tmp_path, toml, register)
     assert "project-own-credit" in loader.declared_rule_names
