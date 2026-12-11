@@ -22,7 +22,7 @@ from attribution_blueprint.connectors.metrics import MetricsConnector
 from attribution_blueprint.connectors.outputs import OutputConnector
 from attribution_blueprint.exceptions import PartialCollectionError
 from attribution_blueprint.observer import NO_REPORTING, PassObserver
-from attribution_blueprint.operations import Stage
+from attribution_blueprint.operations import Count, Stage
 from attribution_blueprint.result import ConnectorReport, IngestionReport, enrich_attribution_result, service_outcome
 from attribution_blueprint.taxonomy import taxonomy_for_service_value
 
@@ -188,13 +188,16 @@ class AttributionOrchestrator:
                     self.last_run_stats["conflicted"] += 1
                     self.last_run_summaries.append(summary)
                     logger.warning(f"attribution conflict for ctx {summary['context_id']}: {e}")
+                    self.observer.context_finished(Count.CONFLICTED)
                     continue
                 except Exception as e:
                     logger.warning(f"processing failed for ctx {ctx.get('id', '?')}: {_without_response_body(e)}")
                     self.last_run_stats["failed"] += 1
+                    self.observer.context_finished(Count.FAILED, e)
                     continue
                 if processed is None:
                     self.last_run_stats["failed"] += 1
+                    self.observer.context_finished(Count.FAILED)
                     continue
                 result, output_succeeded = processed
                 results.append(result)
@@ -202,7 +205,9 @@ class AttributionOrchestrator:
                 self.last_run_stats["attributed"] += 1
                 if output_succeeded:
                     self.last_run_stats["succeeded"] += 1
+                self.observer.context_finished(Count.ATTRIBUTED)
         finally:
+            self.observer.closing_outputs()
             self._close_outputs()
 
         return results

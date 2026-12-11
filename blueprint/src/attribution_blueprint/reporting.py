@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -39,6 +40,7 @@ from attribution_blueprint.operations import (
     Stage,
     error_reason,
     is_count,
+    is_identifier,
     is_label,
     new_record,
     validate_record,
@@ -49,6 +51,14 @@ if TYPE_CHECKING:  # a run-time import would register the eca framework early an
     from attribution_blueprint.connectors.execution_contexts import ExecutionContextAdapter
 
 _NS_PER_MS = 10**6
+# The identity of an execution in records: each of its names, and the key of the execution context that gives it.
+_EXECUTION_KEYS = (
+    ("context_id", "id"),
+    ("scheduler", "scheduler"),
+    ("job_id", "job_id"),
+    ("attempt_id", "attempt_id"),
+    ("cluster", "cluster"),
+)
 
 _meter = metrics.get_meter("attribution_blueprint")
 _dropped = _meter.create_counter(
@@ -311,6 +321,56 @@ def _contained(method: Callable[..., None]) -> Callable[..., None]:
     return contained
 
 
+class _StageClock:
+    """Measure the time spent in each stage with a monotonic clock, from the stage that it is made in.
+
+    A stage lasts until the next one starts or the clock stops.
+    """
+
+    def __init__(self, stage: Stage) -> None:
+        self.stage = stage
+        self._started_ns = self._since_ns = monotonic_ns()
+        self._ns: Counter[Stage] = Counter()
+
+    def enter(self, stage: Stage) -> None:
+        """End the current stage, and start ``stage``."""
+        self._lap()
+        self.stage = stage
+
+    def stop(self) -> tuple[dict[Stage, int], int]:
+        """End the current stage; return the milliseconds in each stage entered, in the order entered, and in all.
+
+        Each is rounded down from the same readings, so a stage entered for under a millisecond has 0.
+        """
+        stopped_ns = self._lap()
+        stage_ms = {stage: ns // _NS_PER_MS for stage, ns in self._ns.items()}
+        return stage_ms, (stopped_ns - self._started_ns) // _NS_PER_MS
+
+    def _lap(self) -> int:
+        """Add the time since the last reading to the current stage, and return the reading."""
+        now_ns = monotonic_ns()
+        self._ns[self.stage] += now_ns - self._since_ns
+        self._since_ns = now_ns
+        return now_ns
+
+
+def _execution_identity(ctx: Mapping[str, object]) -> dict[str, object]:
+    """Return the identity of the execution of ``ctx``: each of its values that records accept as an identifier.
+
+    The values are copied unchanged, and any other is left out, never replaced, so without a valid ``id`` the records
+    of the execution cannot be built.
+    """
+    return {name: ctx[key] for name, key in _EXECUTION_KEYS if is_identifier(ctx.get(key))}
+
+
+class _Execution:
+    """The execution in processing: its identity and the clock of its stages."""
+
+    def __init__(self, ctx: Mapping[str, object]) -> None:
+        self.identity = _execution_identity(ctx)
+        self.clock = _StageClock(Stage.COLLECT)
+
+
 @runtime_checkable
 class SkipCountingAdapter(Protocol):
     """An execution context adapter that counts the events that its last discovery skipped on purpose.
@@ -324,7 +384,7 @@ class SkipCountingAdapter(Protocol):
 
 
 class PassReporter:
-    """Report one pass in operational status records and metrics, as the orchestrator tells it: its start and end.
+    """Report one pass in records and metrics, as the orchestrator tells it: its start, its executions and its end.
 
     A pass whose configuration never ran is reported by ``skipped`` instead.
     """
@@ -345,7 +405,9 @@ class PassReporter:
         self._adapters = adapters
         self._counting = [adapter for adapter in adapters if isinstance(adapter, SkipCountingAdapter)]
         self._seq = 0
-        self._started_ns = monotonic_ns()
+        self._clock = _StageClock(Stage.DISCOVER)
+        # None between executions, and while one runs whose start failed before it was noted.
+        self._execution: _Execution | None = None
         self._stage = Stage.DISCOVER
         self._discovered: int | None = None
 
@@ -369,13 +431,50 @@ class PassReporter:
         incomplete = any(adapter.discovery_incomplete for adapter in self._adapters)
         self._discovered = None if incomplete else stats["attempted"]
 
+    @_contained
     def context_started(self, ctx: ExecutionContext) -> None:
-        """Note that the pass collects evidence for a new execution."""
-        self._stage = Stage.COLLECT
+        """Report that processing of an execution began, in its collect stage."""
+        self._enter(Stage.COLLECT)
+        self._execution = _Execution(ctx)
+        self._emit(Kind.CONTEXT_STARTED, "started", execution=self._execution.identity)
 
+    @_contained
     def entered(self, stage: Stage) -> None:
         """Note the stage of the execution in processing."""
-        self._stage = stage
+        self._enter(stage)
+        if self._execution is not None:
+            self._execution.clock.enter(stage)
+
+    @_contained
+    def context_finished(self, outcome: Count, error: Exception | None = None) -> None:
+        """Report that processing of the execution ended with ``outcome``, in the stage that it reached."""
+        execution, self._execution = self._execution, None
+        if execution is None:  # its start failed before the execution was noted, so the end record cannot name it
+            self._log.drop(InvalidRecordError())
+            return
+        stage_ms, duration_ms = execution.clock.stop()
+        fields: dict[str, object] = {}
+        if error is not None:
+            fields["reason"] = error_reason(error_code(error), error)
+        elif outcome is Count.FAILED:
+            fields["reason"] = {"code": ReasonCode.VERDICT_FAILED}
+        self._emit(
+            Kind.CONTEXT_FINISHED,
+            outcome,
+            execution=execution.identity,
+            stage=execution.clock.stage,
+            stage_ms=stage_ms,
+            duration_ms=duration_ms,
+            **fields,
+        )
+
+    @_contained
+    def closing_outputs(self) -> None:
+        """Count the time that the pass spends closing its outputs, such as flushing them, in its output stage.
+
+        The stage that the pass reports if it fails stays the one where it stopped.
+        """
+        self._clock.enter(Stage.OUTPUT)
 
     @_contained
     def pass_finished(self, stats: Mapping[str, int], *, error: BaseException | None = None) -> None:
@@ -396,6 +495,11 @@ class PassReporter:
         if code is not None:
             fields["reason"] = {"code": code}
         self._finish(status, **fields)
+
+    def _enter(self, stage: Stage) -> None:
+        """Note that the pass is in ``stage`` now."""
+        self._stage = stage
+        self._clock.enter(stage)
 
     def _pass_counts(self, stats: Mapping[str, int]) -> dict[str, int | None]:
         """Return the pass's ``counts`` from its run statistics, with ``discovered`` None when it was not measured."""
@@ -418,8 +522,8 @@ class PassReporter:
         }
 
     def _finish(self, status: str, **fields: object) -> None:
-        duration_ms = (monotonic_ns() - self._started_ns) // _NS_PER_MS
-        record = self._emit(Kind.PASS_FINISHED, status, duration_ms=duration_ms, **fields)
+        stage_ms, duration_ms = self._clock.stop()
+        record = self._emit(Kind.PASS_FINISHED, status, stage_ms=stage_ms, duration_ms=duration_ms, **fields)
         self._metrics.finished(record)
 
     def _emit(self, kind: Kind, status: str, **fields: object) -> OperationalRecord:
@@ -480,7 +584,7 @@ def pass_outcome(stats: Mapping[str, int]) -> tuple[str, ReasonCode | None]:
 
 
 def error_code(error: BaseException) -> ReasonCode:
-    """Return the reason code of an error that ended a pass."""
+    """Return the reason code of an error that ended a pass or the processing of an execution."""
     if isinstance(error, FileNotFoundError):
         return ReasonCode.MISSING_FILE
     if isinstance(error, PermissionError):
