@@ -802,8 +802,7 @@ truncation is lost.
 A record that is invalid or cannot be built or written is dropped, and the pass continues.
 Any other failure while Blueprint reports a pass also counts as one dropped
 record, such as a heartbeat thread that cannot start, after which the pass
-runs without its periodic heartbeats. A failure to update a metric is not a
-dropped record.
+runs without its periodic heartbeats.
 Blueprint logs a warning that names the error class at the first drop for
 each log file or standard error, and, when the command ends, unless a signal
 such as SIGTERM stops it, how many records each one dropped. Each of these
@@ -820,13 +819,11 @@ named `none`. With
 
 On the [built-in scrape endpoint](#built-in-scrape-endpoint) they are
 `attribution_reporting_dropped_total` and
-`attribution_reporting_last_dropped_timestamp_seconds`. The first failure to
-update them is logged for each log file or standard error, as a warning that
-names the error class, and the command continues.
+`attribution_reporting_last_dropped_timestamp_seconds`.
 
 Reporting does not change attribution when `log_file` names none of the files
 that Blueprint reads or writes. With reporting on or off, and when its records
-or metrics fail, Blueprint selects the same jobs, sends the same requests to
+fail, Blueprint selects the same jobs, sends the same requests to
 the Attribution Service, writes the same results to its outputs, and ends with
 the same exit code or interruption.
 
@@ -903,10 +900,6 @@ To read them:
 - Like every counter, `attribution_passes_total` has no sample before the first
   pass of a series ends, so `increase()` does not see that pass. Use the
   `last_finished` gauges for the latest outcome.
-
-A metrics failure is logged once per pass as a warning that names the error
-class and the `config` label of the pass, or `none` without one. The pass, its
-records and the exit code do not change.
 
 #### Progress metrics
 

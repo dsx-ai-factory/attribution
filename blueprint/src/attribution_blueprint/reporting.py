@@ -176,7 +176,6 @@ class RecordLog:
         self._opened: os.stat_result | None = None
         self._configs: dict[str, None] = {}  # an ordered set of the names that add_config added
         self.dropped = 0
-        self._metrics_failed = False
 
     @_serialized
     def add_config(self, config_name: str | None) -> None:
@@ -258,11 +257,7 @@ class RecordLog:
 
     @_serialized
     def drop(self, error: Exception) -> None:
-        """Count a record that was invalid or could not be built or written as dropped, and warn on the first one.
-
-        The first failure to update the drop metrics is logged as a warning that names the error class, without a
-        traceback, which would show the error being dropped; no failure is raised.
-        """
+        """Count a record that was invalid or could not be built or written as dropped, and warn on the first one."""
         self.dropped += 1
         if self.dropped == 1:
             logger.warning(
@@ -270,16 +265,8 @@ class RecordLog:
                 _describe(error),
                 self._config_names(),
             )
-        # Each update is contained on its own, so a failing counter still leaves the gauge set, and the other way round.
-        for update in (lambda: _dropped.add(1), lambda: _last_drop.set(time.time(), {})):
-            try:
-                update()
-            except Exception as metrics_error:  # the metrics boundary: metrics never stop attribution
-                if not self._metrics_failed:
-                    self._metrics_failed = True
-                    logger.warning(
-                        "operational metrics failed, the drop metrics may be incomplete: {}", _describe(metrics_error)
-                    )
+        _dropped.add(1)
+        _last_drop.set(time.time(), {})
 
     def _config_names(self) -> str:
         return ", ".join(self._configs) or _NO_CONFIG

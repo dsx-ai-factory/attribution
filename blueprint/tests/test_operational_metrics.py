@@ -16,11 +16,8 @@ from attribution_blueprint.operations import is_label
 from .test_orchestrator import _make_ctx
 from .test_reporting import (
     IDS,
-    METRICS_FAILED,
-    NO_CONFIG_WARNING,
     STATS,
     WINDOW,
-    _break_metrics,
     _break_reporting,
     _Clock,
     _configs,
@@ -189,25 +186,6 @@ def test_passes_whose_records_cannot_be_built_set_no_pass_metric(cli_env, reader
     cli.main(_StubbedRun(mocker, tmp_path / "configs", {"a": WINDOW, "b": WINDOW}, section, discovery_raises).argv)
 
     assert _labelled(reader, "unbuilt") == []
-
-
-def test_only_the_first_metrics_failure_of_each_pass_is_warned_by_its_class_and_config(cli_env, tmp_path, mocker):
-    _break_metrics(mocker)  # fails for a and b, and when the configuration that never runs is counted
-    section = '[reporting]\ninstallation_id = "warned"'
-    then_discovery_raises = {
-        "eca.discover_by_time_range.side_effect": [DiscoveryResult([_make_ctx("1")]), RuntimeError("sacct failed")]
-    }
-    configs = {"a": WINDOW, "b": WINDOW, "never ran": WINDOW}  # the last name is not a label
-
-    cli.main(_StubbedRun(mocker, tmp_path / "configs", configs, section, then_discovery_raises).argv)
-
-    assert cli_env.warnings == [
-        METRICS_FAILED + "RuntimeError (config: a)",
-        METRICS_FAILED + "RuntimeError (config: b)",
-        NO_CONFIG_WARNING,
-        METRICS_FAILED + "RuntimeError (config: none)",
-    ]
-    assert not cli_env.mention("metrics bug")
 
 
 def test_a_configuration_that_never_ran_is_counted_skipped_and_moves_no_time(cli_env, metric_points, tmp_path, mocker):
@@ -491,33 +469,6 @@ def test_a_running_pass_shows_1_for_the_stage_it_is_in_and_0_for_the_others_and_
         {"discover": 0, "collect": 0, "attribute": 0, "output": 1},  # while the pass closes its outputs
         {"discover": 0, "collect": 0, "attribute": 0, "output": 0},  # after the pass ended
     ]
-
-
-@pytest.mark.parametrize(
-    ("instrument", "update", "installation"),
-    [
-        pytest.param("_passes", "add", "uncounted-end", id="pass-count-fails"),
-        pytest.param("_stage_duration", "record", "untimed-end", id="discovery-time-fails"),
-    ],
-)
-def test_a_pass_interrupted_with_work_left_shows_no_stage_and_no_age_once_it_ends_even_when_a_metric_fails(
-    cli_env, metric_points, tmp_path, mocker, instrument, update, installation
-):
-    mocker.patch.object(operational_metrics, instrument, **{f"{update}.side_effect": RuntimeError("metrics bug")})
-    section = f'[reporting]\ninstallation_id = "{installation}"'
-    settings = {
-        "eca.discover_by_time_range.return_value": DiscoveryResult([_make_ctx("1"), _make_ctx("2"), _make_ctx("3")]),
-        "collector.collect.side_effect": KeyboardInterrupt(),
-    }
-    with pytest.raises(KeyboardInterrupt):
-        cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, settings).argv)
-
-    shown = {point.attributes["stage"]: point.value for point in metric_points(RUNNING, installation=installation)}
-    assert (shown, metric_points(OLDEST, installation=installation), cli_env.warnings) == (
-        {"discover": 0, "collect": 0, "attribute": 0, "output": 0},
-        [],
-        [METRICS_FAILED + "RuntimeError (config: p)"],
-    )
 
 
 def test_each_stage_an_execution_entered_and_each_discovery_are_timed_with_the_milliseconds_of_the_records(
