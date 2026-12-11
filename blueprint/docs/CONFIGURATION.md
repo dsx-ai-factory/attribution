@@ -986,7 +986,8 @@ On the built-in scrape endpoint they are `attribution_pass_running` and
 `attribution_stage_duration_seconds_count`.
 `installation` and `config` are as for the [pass metrics](#pass-metrics).
 Each configuration has 4 `running` series. The duration bucket bounds are
-0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800 and 3600 seconds.
+0.005, 0.01, 0.025, 0.05, 0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800
+and 3600 seconds.
 
 `attribution.pass.running` shows the stage that the `stage_ms` of the pass
 counts it in, as [Stage durations](./operational_status.md#stage-durations)

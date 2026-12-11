@@ -512,8 +512,11 @@ def test_an_execution_whose_records_cannot_be_built_times_no_stage(cli_env, metr
     assert metric_points(STAGE_DURATION, installation="unbuilt-stages") == []
 
 
-def test_stage_visits_are_counted_in_buckets_from_a_tenth_of_a_second_to_an_hour(metric_points):
-    PassMetrics(installation="stage-buckets", config="p").timed({"collect": 4200})
+def test_stage_visits_are_counted_in_buckets_from_five_milliseconds_to_an_hour(metric_points):
+    PassMetrics(installation="stage-buckets", config="p").timed({"output": 20})
 
-    [collected] = metric_points(STAGE_DURATION, installation="stage-buckets")
-    assert collected.explicit_bounds == (0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600)
+    [written] = metric_points(STAGE_DURATION, installation="stage-buckets")
+    assert (written.explicit_bounds, written.bucket_counts) == (
+        (0.005, 0.01, 0.025, 0.05, 0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600),
+        (0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),  # 20 ms is in the bucket from 0.01 to 0.025 seconds
+    )

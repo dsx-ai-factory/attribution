@@ -29,7 +29,7 @@ _OUTCOMES = tuple(sorted(STATUSES_BY_KIND[Kind.CONTEXT_FINISHED]))
 _NOTHING_STARTED = {Count.DISCOVERED: None, Count.STARTED: 0, Count.SUCCEEDED: 0, **dict.fromkeys(_OUTCOMES, 0)}
 # The bucket bounds of a stage visit, in seconds: discovery and collection, such as sacct and paged log queries, take
 # seconds to minutes, and writing a result takes milliseconds.
-_STAGE_SECONDS = (0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600)
+_STAGE_SECONDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600)
 _MS_PER_SECOND = 10**3
 
 _meter = metrics.get_meter("attribution_blueprint")
