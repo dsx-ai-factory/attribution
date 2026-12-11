@@ -267,6 +267,10 @@ class TestRequiredLiteralCovers:
     def test_branch_without_literal_in_an_alternative_yields_nothing(self):
         assert required_literal_covers(r"(?:timeout|\d+)") == []
 
+    @pytest.mark.parametrize("pattern", [r"", r"(?:timeout|)", r"(?:timeout){0}"])
+    def test_pattern_that_matches_empty_input_yields_nothing(self, pattern):
+        assert required_literal_covers(pattern) == []
+
     def test_optional_and_lookaround_parts_yield_nothing(self):
         assert required_literal_covers(r"(?:prefix)?(?=ahead)\d+") == []
 
