@@ -2450,10 +2450,8 @@ class TestPlacementReader:
             eca._fetch_placement_records({"namespace": "ns", "workload_uid": "wl-uid"})
 
 
-@pytest.mark.parametrize("by_ids", [False, True])
-def test_falling_back_to_retained_history_marks_discovery_incomplete_and_logs_the_cause(mocker, by_ids):
-    from loguru import logger
-
+@pytest.mark.parametrize("by_ids", [False, True], ids=["by-time-range", "by-ids"])
+def test_falling_back_to_retained_history_marks_discovery_incomplete_and_logs_the_cause(mocker, by_ids, captured_logs):
     _wire_failing_kind(mocker, failing_kinds={"workload", "workloads"}, error=KubernetesClientError("timed out"))
     reader = mocker.Mock()
     reader.find_histories.return_value = [{"snapshots": [], "coverage": {}}]
@@ -2463,15 +2461,11 @@ def test_falling_back_to_retained_history_marks_discovery_incomplete_and_logs_th
     start = datetime(2026, 5, 1, tzinfo=timezone.utc)
     end = datetime(2026, 5, 2, tzinfo=timezone.utc)
 
-    logged: list[str] = []
-    sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
-    try:
+    with captured_logs("WARNING") as logged:
         if by_ids:
             adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
         else:
             adapter.discover_by_time_range(start, end)
-    finally:
-        logger.remove(sink)
 
     assert adapter.discovery_incomplete is True
     assert any("timed out; using retained history" in line for line in logged)
