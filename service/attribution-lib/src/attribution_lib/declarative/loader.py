@@ -491,6 +491,7 @@ def _check_emit_names(
     allowed: set[str],
     *,
     where: str,
+    captures: Collection[str] = frozenset(),
 ) -> None:
     """Reject a template field (a ``symptom`` / a ``generic_event`` payload key or
     value) that references a free name resolving to neither a match capture,
@@ -498,6 +499,7 @@ def _check_emit_names(
     predicate -- a typo that would otherwise load clean and raise ``NameNotDefined``
     at match time. Mirrors the sibling guards' recursion (pick_one branches +
     default; try_all events). Also checks ``when`` bare expressions at every level.
+    A ``node_from_ip`` must name one of ``captures``, the names the leaf's groups hold.
     """
     if when := emit.get("when"):
         _reject_undeclared_expr_names(when, allowed, field="when", where=where)
@@ -505,15 +507,19 @@ def _check_emit_names(
     match etype:
         case "pick_one":
             for br in emit.get("branches", []):
-                _check_emit_names(br, allowed, where=where)
+                _check_emit_names(br, allowed, where=where, captures=captures)
             if isinstance(default := emit.get("default"), dict):
-                _check_emit_names(default, allowed, where=where)
+                _check_emit_names(default, allowed, where=where, captures=captures)
         case "try_all":
             for ev in emit.get("events", []):
-                _check_emit_names(ev, allowed, where=where)
+                _check_emit_names(ev, allowed, where=where, captures=captures)
         case _:
             if etype in ("bad_node", "interesting_node") and "symptom" in emit:
                 _reject_undeclared_names(emit["symptom"], allowed, field="symptom", where=where)
+            # A capture can't take an injected name, so one of those is never a capture.
+            capture = emit.get("node_from_ip")
+            if capture is not None and (capture not in captures or capture in INJECTED_NAMES):
+                raise LoadError(f"{where}: node_from_ip {capture!r} is not a match capture")
             if etype == "generic_event":
                 for key, value in emit.get("payload", {}).items():
                     _reject_undeclared_names(key, allowed, field=f"payload key {key!r}", where=where)
@@ -539,9 +545,9 @@ def _check_catalog_names(
         _reject_undeclared_expr_names(key_expr, static | match_captures, field="key", where=where)
     if isinstance(project := emit.get("project"), dict):
         for row in table.values():
-            _check_emit_names(project, static | set(row.keys()), where=f"{where}.project")
+            _check_emit_names(project, static | set(row.keys()), where=f"{where}.project", captures=row.keys())
     if isinstance(nf := emit.get("not_found"), dict):
-        _check_emit_names(nf, static | match_captures, where=f"{where}.not_found")
+        _check_emit_names(nf, static | match_captures, where=f"{where}.not_found", captures=match_captures)
 
 
 def _referenced_calls(emit: dict[str, Any]) -> set[str]:
@@ -793,7 +799,7 @@ def _finalize_emit_stanza(
                 allowed = ctx.static_names | set(compiled.groupindex)
                 post_when = _catalog_post_when_optional(emit, optional)
                 for key, row in table.items():
-                    _check_emit_names(row, allowed, where=f"{name}.row[{key!r}]")
+                    _check_emit_names(row, allowed, where=f"{name}.row[{key!r}]", captures=compiled.groupindex)
                     _check_emit_guards(row, post_when, where=f"{name}.row[{key!r}]")
             check_catalog_coverage(
                 name,
@@ -818,7 +824,9 @@ def _finalize_emit_stanza(
             _check_emit_guards(emit, optional_captures(stanza["match_re"]), where=name)
             _check_emit_helpers(emit, ctx.allowed_helpers)
             _check_emit_consts(emit, ctx.allowed_consts)
-            _check_emit_names(emit, set(compiled.groupindex) | ctx.static_names, where=name)
+            _check_emit_names(
+                emit, set(compiled.groupindex) | ctx.static_names, where=name, captures=compiled.groupindex
+            )
             check_coverage(
                 name,
                 emit,

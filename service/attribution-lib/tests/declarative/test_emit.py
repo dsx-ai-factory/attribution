@@ -7,6 +7,7 @@ from attribution_lib.declarative.emit import LoadError, compile_element, compile
 from attribution_lib.resources.resource_set import AllJobResources
 from attribution_lib.rule_types.definitions import RuleContext
 from attribution_lib.sources import Source
+from attribution_lib.utils import hostname_mapping
 
 
 def _ctx(node="node01"):
@@ -123,3 +124,60 @@ def test_compile_element_rejects_unknown_type():
 def test_generic_event_when_can_gate(dummy_ctx):
     proc = compile_leaf({"type": "generic_event", "event_type": "x", "when": "enabled"}, rule_name="r")
     assert proc({"enabled": False}, "node", _src(dummy_ctx), _ctx()) == []
+
+
+@pytest.mark.parametrize(
+    ("mapping", "expected"),
+    [
+        pytest.param({"192.0.2.24": "gpu-n02"}, "gpu-n02", id="mapped-job-node"),
+        pytest.param({"192.0.2.24": "gpu-n09"}, None, id="node-outside-job"),
+        pytest.param({}, None, id="unmapped"),
+    ],
+)
+def test_node_from_ip_names_the_job_node_at_the_captured_address(dummy_ctx, simple_job_factory, mapping, expected):
+    proc = compile_leaf({"type": "bad_node", "symptom": "s", "node_from_ip": "ip"}, rule_name="r")
+    ctx = RuleContext(job_info=simple_job_factory(nodes=["gpu-n01", "gpu-n02"]), hostname="gpu-n01")
+    with hostname_mapping(mapping):
+        (event,) = proc({"ip": "192.0.2.24"}, "gpu-n01", _src(dummy_ctx), ctx)
+    assert event.payload["node"] == expected
+
+
+def test_node_from_ip_resolves_through_the_jobs_address_map(dummy_ctx, simple_job_factory):
+    proc = compile_leaf({"type": "bad_node", "symptom": "s", "node_from_ip": "ip"}, rule_name="r")
+    job_info = simple_job_factory(nodes=["gpu-n01", "gpu-n02"])._replace(address_nodes={"192.0.2.24": "gpu-n02"})
+    ctx = RuleContext(job_info=job_info, hostname="gpu-n01")
+    (event,) = proc({"ip": "192.0.2.24"}, "gpu-n01", _src(dummy_ctx), ctx)
+    assert event.payload["node"] == "gpu-n02"
+
+
+def test_node_from_ip_matches_a_job_node_named_by_the_address(dummy_ctx, simple_job_factory):
+    proc = compile_leaf({"type": "bad_node", "symptom": "s", "node_from_ip": "ip"}, rule_name="r")
+    ctx = RuleContext(job_info=simple_job_factory(nodes=["198.51.100.7", "198.51.100.8"]), hostname="198.51.100.7")
+    (event,) = proc({"ip": "198.51.100.8"}, "198.51.100.7", _src(dummy_ctx), ctx)
+    assert event.payload["node"] == "198.51.100.8"
+
+
+def test_node_from_ip_leaves_guards_and_templates_on_the_logging_node(dummy_ctx, simple_job_factory):
+    proc = compile_leaf(
+        {"type": "bad_node", "symptom": "on {node}", "when": "node == 'gpu-n01'", "node_from_ip": "ip"},
+        rule_name="r",
+    )
+    ctx = RuleContext(job_info=simple_job_factory(nodes=["gpu-n01", "gpu-n02"]), hostname="gpu-n01")
+    with hostname_mapping({"192.0.2.24": "gpu-n02"}):
+        (event,) = proc({"ip": "192.0.2.24"}, "gpu-n01", _src(dummy_ctx), ctx)
+    assert event.payload == {"node": "gpu-n02", "symptom": "on gpu-n01"}
+
+
+def test_node_from_ip_in_a_job_without_a_node_list_is_job_level(dummy_ctx, simple_job_factory):
+    proc = compile_leaf({"type": "bad_node", "symptom": "s", "node_from_ip": "ip"}, rule_name="r")
+    ctx = RuleContext(job_info=simple_job_factory(nodes=[]), hostname="gpu-n01")
+    with hostname_mapping({"192.0.2.24": "gpu-n02"}):
+        (event,) = proc({"ip": "192.0.2.24"}, "gpu-n01", _src(dummy_ctx), ctx)
+    assert event.payload["node"] is None
+
+
+def test_node_from_ip_without_an_address_is_job_level(dummy_ctx, simple_job_factory):
+    proc = compile_leaf({"type": "bad_node", "symptom": "s", "node_from_ip": "ip"}, rule_name="r")
+    ctx = RuleContext(job_info=simple_job_factory(nodes=["gpu-n01", "gpu-n02"]), hostname="gpu-n01")
+    (event,) = proc({"ip": None}, "gpu-n01", _src(dummy_ctx), ctx)
+    assert event.payload["node"] is None
