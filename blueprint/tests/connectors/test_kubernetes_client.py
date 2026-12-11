@@ -148,17 +148,20 @@ def test_get_one_raises_when_the_response_is_not_an_object():
 
 
 class _FakeApiException(Exception):
-    def __init__(self, status: int, reason: str = "", body: str = ""):
+    def __init__(self, status: int, reason: str = "", body: str | bytes | None = ""):
         super().__init__(reason)
         self.status = status
         self.reason = reason
         self.body = body
 
 
-def test_a_404_naming_the_object_marks_it_missing():
-    """The API's NotFound status for a named object means the object is gone."""
+_NOT_FOUND = '{"kind":"Status","status":"Failure","reason":"NotFound","details":{"name":"p","kind":"pods"},"code":404}'
+
+
+@pytest.mark.parametrize("body", [_NOT_FOUND, _NOT_FOUND.encode()], ids=["str", "bytes"])
+def test_a_404_naming_the_object_marks_it_missing(body):
+    """The API's NotFound status for a named object means the object is gone, whether its body is text or bytes."""
     client = _client()
-    body = '{"kind":"Status","status":"Failure","reason":"NotFound","details":{"name":"p","kind":"pods"},"code":404}'
     calls = _stub_call(client, error=_FakeApiException(404, "Not Found", body))
 
     with pytest.raises(KubernetesClientError) as excinfo:
@@ -168,7 +171,18 @@ def test_a_404_naming_the_object_marks_it_missing():
 
 
 @pytest.mark.parametrize(
-    "body", ["404 page not found", "", '{"kind":"Status","reason":"NotFound","code":404}', "[]", "null", "42", '"x"']
+    "body",
+    [
+        "404 page not found",
+        "",
+        '{"kind":"Status","reason":"NotFound","code":404}',
+        "[]",
+        "null",
+        "42",
+        '"x"',
+        None,
+        b"\xff",
+    ],
 )
 def test_a_404_that_does_not_name_the_object_is_not_a_missing_object(body):
     """A 404 that still does not name the object after one reload of API discovery is not a deleted object."""

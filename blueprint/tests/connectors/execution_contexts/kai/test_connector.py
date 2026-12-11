@@ -2790,12 +2790,16 @@ def test_a_forbidden_owner_lookup_fails_the_run_as_incomplete_discovery(mocker, 
     error.assert_called_once_with("attribution run incomplete: execution-context discovery did not complete cleanly")
 
 
-def test_a_complete_discovery_clears_the_incomplete_flag(mocker):
+@pytest.mark.parametrize("by_ids", [False, True], ids=["by-time-range", "by-ids"])
+def test_a_complete_discovery_clears_the_incomplete_flag(mocker, by_ids):
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[])
     adapter = KaiExecutionContextAdapter(namespace="team-alpha")
     adapter.discovery_incomplete = True
 
-    adapter.discover_by_time_range(START, END)
+    if by_ids:
+        adapter.discover_by_ids(["team-alpha/pg-a"])
+    else:
+        adapter.discover_by_time_range(START, END)
 
     assert adapter.discovery_incomplete is False
 
