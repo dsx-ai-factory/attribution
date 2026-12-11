@@ -25,3 +25,19 @@ docker run --rm --network none --entrypoint promtool \
 docker run --rm --network none \
     -v "${monitoring_dir}/loki.yaml:/loki.yaml:ro" \
     "${loki_image}" -config.file=/loki.yaml -verify-config
+# Validate the Collector configuration that the Kubernetes chart renders, with and without logs.
+chart_dir="$(cd "${monitoring_dir}/../attribution-monitoring" && pwd)"
+docker run --rm --network none -v "${chart_dir}:/chart:ro" alpine/helm:3.19.0 \
+    lint --strict /chart --set daemon.enabled=true --set collector.lokiEndpoint=http://loki:3100/otlp
+rendered="$(mktemp -d)"
+trap 'rm -rf "${rendered}"' EXIT
+for loki in "" "http://loki:3100/otlp"; do
+    docker run --rm --network none -v "${chart_dir}:/chart:ro" alpine/helm:3.19.0 \
+        template rel /chart --set "collector.lokiEndpoint=${loki}" \
+        --show-only templates/collector-configmap.yaml \
+        | uv run --project "${monitoring_dir}/../.." --frozen --extra dev python -c \
+            'import sys,yaml; print(yaml.safe_load(sys.stdin)["data"]["config.yaml"])' \
+        > "${rendered}/config.yaml"
+    docker run --rm --network none -v "${rendered}/config.yaml:/config.yaml:ro" \
+        "${collector_image}" validate --config=/config.yaml
+done
