@@ -11,7 +11,7 @@ from typing import Protocol
 
 from attribution_blueprint.connectors import EvidenceCollector
 from attribution_blueprint.operations import Count, Stage
-from attribution_blueprint.result import ConnectorReport
+from attribution_blueprint.result import ConnectorReport, IngestionReport
 from attribution_blueprint.types import ExecutionContext
 
 
@@ -44,6 +44,13 @@ class PassObserver(Protocol):
 
     def entered(self, stage: Stage) -> None:
         """The execution context being processed entered ``stage``."""
+        ...
+
+    def ingested(self, report: IngestionReport) -> None:
+        """The orchestrator finished sending one collector's observations for the execution context being processed.
+
+        ``report`` is their ingestion report; its ``attempted`` is 0 when the collector collected none, so none were sent.
+        """
         ...
 
     def context_finished(self, outcome: Count, error: Exception | None = None) -> None:
@@ -79,6 +86,9 @@ class _NoReporting:
         """Do nothing."""
 
     def entered(self, stage: Stage) -> None:
+        """Do nothing."""
+
+    def ingested(self, report: IngestionReport) -> None:
         """Do nothing."""
 
     def context_finished(self, outcome: Count, error: Exception | None = None) -> None:

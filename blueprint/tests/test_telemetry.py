@@ -299,6 +299,7 @@ import os
 import socket
 from urllib.request import ProxyHandler, build_opener
 from attribution_blueprint.operational_metrics import PassMetrics
+from attribution_blueprint.operations import EvidenceCount
 from attribution_blueprint.reporting import RecordLog
 from attribution_blueprint.telemetry import (
     QueryTruncation,
@@ -330,6 +331,8 @@ skipped_events = {"filtered": 1, "malformed": 0, "redeliveries": 0, "superseded"
 pass_metrics.finished({"status": "no_work", "counts": nothing, "skipped_events": skipped_events, "stage_ms": {"discover": 5}})
 # a running pass, with work left
 PassMetrics(installation="site-a", config="nightly").progressed({**nothing, "discovered": 1}, 0.0)
+pass_metrics.collected({"evidence_source": "applog", "status": "ok"})
+pass_metrics.ingested({"evidence_source": "applog", "status": "accepted", "counts": dict.fromkeys(EvidenceCount, 0)})
 with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/metrics", timeout=5) as response:
     print(response.read().decode())
 """,
@@ -368,6 +371,12 @@ with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/metrics", tim
         "attribution_stage_duration_seconds_bucket",
         "attribution_stage_duration_seconds_sum",
         "attribution_stage_duration_seconds_count",
+        "attribution_evidence_collections_total",
+        "attribution_evidence_last_collected_timestamp_seconds",
+        "attribution_evidence_ingestions_total",
+        "attribution_evidence_last_ingested_timestamp_seconds",
+        "attribution_evidence_observations_total",
+        "attribution_evidence_entries_total",
     ):
         assert re.search(rf"^{name}[{{ ]", result.stdout, flags=re.M), name  # a series of exactly this name
     # the drop counter's HELP text

@@ -723,16 +723,18 @@ for a log collector to read: a `pass_started` record at the start of each
 pass, a `heartbeat` record every `heartbeat_seconds` while the pass runs, a
 `context_started` record when processing of an execution begins, an
 `evidence` record for each of its evidence sources once that source's
-collection ends, a `context_finished` record when processing of the execution
+collection ends, an `ingestion` record for each of them that collected
+observations, a `context_finished` record when processing of the execution
 ends, and a `pass_finished` record when the pass ends, as
 [Liveness and progress](./operational_status.md#liveness-and-progress),
 [What execution records cover](./operational_status.md#what-execution-records-cover),
-[What evidence records cover](./operational_status.md#what-evidence-records-cover)
+[What evidence records cover](./operational_status.md#what-evidence-records-cover),
+[What ingestion records cover](./operational_status.md#what-ingestion-records-cover)
 and
 [How Blueprint ends a pass](./operational_status.md#how-blueprint-ends-a-pass)
 describe. The records identify the installation, the pass and its
-configuration, execution and evidence records also the execution, and
-evidence records also the evidence source, as
+configuration, execution, evidence and ingestion records also the execution,
+and evidence and ingestion records also the evidence source, as
 [How a record identifies what it describes](./operational_status.md#how-a-record-identifies-what-it-describes)
 explains. When neither the TOML file, the environment nor the CLI sets a
 reporting value, Blueprint writes no records and logs nothing about
@@ -1028,6 +1030,54 @@ A record that cannot be built records nothing. Closing the outputs at the end
 of a pass is in the `output` of the `pass_finished` record's `stage_ms`, not
 in this histogram. Like a counter, the histogram adds up the visits of every
 pass of the process; a new pass does not reset it.
+
+#### Evidence metrics
+
+With reporting and [metrics](#connector-metrics) on, Blueprint also counts how
+the collection and the ingestion of each evidence source of each execution
+ended. It updates these metrics right after each `evidence` and `ingestion`
+record, with the values of that record; a record that cannot be built updates
+none. With reporting off, Blueprint records none of them.
+
+| Metric | Type | Unit | Labels | Meaning |
+| --- | --- | --- | --- | --- |
+| `attribution.evidence.collections` | Counter | `{collection}` | `installation`, `config`, `evidence_source`, `status`, `reason` | Collections of an evidence source, by how their `evidence` record says they ended |
+| `attribution.evidence.last_collected.timestamp` | Gauge | `s` | `installation`, `config`, `evidence_source`, `status` | Unix time a collection of the evidence source last ended with this status |
+| `attribution.evidence.ingestions` | Counter | `{ingestion}` | `installation`, `config`, `evidence_source`, `status` | Ingestions of the observations of an evidence source, by the status of their `ingestion` record |
+| `attribution.evidence.last_ingested.timestamp` | Gauge | `s` | `installation`, `config`, `evidence_source`, `status` | Unix time an ingestion of the evidence source's observations last ended with this status |
+| `attribution.evidence.observations` | Counter | `{observation}` | `installation`, `config`, `evidence_source`, `outcome` | Observations of the `ingestion` records, by what became of them |
+| `attribution.evidence.entries` | Counter | `{entry}` | `installation`, `config`, `evidence_source`, `outcome` | Entries of the `ingestion` records, by what the Attribution Service did with them |
+
+On the built-in scrape endpoint they are
+`attribution_evidence_collections_total`,
+`attribution_evidence_last_collected_timestamp_seconds`,
+`attribution_evidence_ingestions_total`,
+`attribution_evidence_last_ingested_timestamp_seconds`,
+`attribution_evidence_observations_total` and
+`attribution_evidence_entries_total`.
+
+| Label | Value |
+| --- | --- |
+| `evidence_source` | The `evidence_source` of the record, such as `applog` |
+| `status` | The status of the record, as [Record kinds](./operational_status.md#record-kinds) defines it |
+| `reason` | The [reason code](./operational_status.md#reason-codes) of the `evidence` record, empty when it has none, as for the [pass metrics](#pass-metrics) |
+| `outcome` | For `observations`: `not_sent` for the observations of a `not_sent` record; otherwise `invalid`, `rejected`, `duplicate` or `uncertain`, from the `observations_` count of that name, and `answered` for the others, which the Service answered. For `entries`: `accepted`, `filtered` or `dropped`, from the `entries_` count of that name |
+
+`installation` and `config` are as for the [pass metrics](#pass-metrics), and
+[Evidence and ingestion counts](./operational_status.md#evidence-and-ingestion-counts)
+defines each count. The `outcome` values of `observations` add up to the
+observations collected. An `ingestion` record adds its counts also when they
+are 0, and adds nothing for an entry count that is `null`, so `entries` leaves
+out the ingestions with an uncertain observation.
+Each evidence source of a configuration has at most 4 `last_collected`, 5
+`ingestions`, 5 `last_ingested`, 6 `observations` and 3 `entries` series, and
+one `collections` series for each status and reason that occurred together.
+
+These metrics count the outcome of each collection and ingestion; the
+[connector metrics](#connector-metrics) count the requests behind them. Read
+the counters and the pushed gauges as for the
+[pass metrics](#pass-metrics), with `last_collected` and `last_ingested` in
+place of `last_finished`.
 
 ### `[output.<name>]`
 

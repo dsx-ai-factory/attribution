@@ -63,6 +63,11 @@ EVIDENCE = PASS_STARTED | {
     "counts": {"observations_collected": 0},
     "reason": {"code": "unavailable", "details": {"error_type": "HTTPError", "http_status": 503}},
 }
+INGESTION = {key: value for key, value in EVIDENCE.items() if key != "reason"} | {
+    "kind": "ingestion",
+    "status": "partial",
+    "counts": dict(zip(EvidenceCount, [5, 1, 1, 1, 1, None, None, None], strict=True)),  # an uncertain observation
+}
 COUNTS = {"discovered": None, "started": 1, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0}
 SKIPPED = {"filtered": 1, "malformed": 0, "redeliveries": 2, "superseded": 0}
 # Discovery did not complete, and then an error stopped the first execution in its attribute stage.
@@ -105,8 +110,8 @@ RUNNING = {
     "stage": "discover",
 }
 UNKNOWN_KIND_PROBLEM = (
-    "kind must be one of ['context_finished', 'context_started', 'delivery', 'evidence', 'heartbeat', 'pass_finished', "
-    "'pass_started', 'probe']"
+    "kind must be one of ['context_finished', 'context_started', 'delivery', 'evidence', 'heartbeat', 'ingestion', "
+    "'pass_finished', 'pass_started', 'probe']"
 )
 LABEL_FORMAT = "must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}"
 # The problem of each field of EVIDENCE that validate_record checks by value, in the order that it reports them.
@@ -160,7 +165,7 @@ def _documented_values(heading: str, field: str | None) -> list[str]:
 def test_the_reference_page_examples_are_records_of_the_documented_format():
     examples = re.findall(r"```json\n(.*?)```", REFERENCE.read_text(), flags=re.S)
 
-    assert [validate_record(json.loads(example)) for example in examples] == [[], [], [], [], [], []]
+    assert [validate_record(json.loads(example)) for example in examples] == [[], [], [], [], [], [], []]
 
 
 def test_reference_page_record_fields_match_the_record_type():
@@ -205,7 +210,7 @@ def test_reference_page_status_meanings_match_the_statuses_of_each_kind():
     [
         pytest.param(Component, "## Record fields", "component", id="components"),
         pytest.param(Count, "## Counts", None, id="counts"),
-        pytest.param(EvidenceCount, "## Evidence counts", None, id="evidence-counts"),
+        pytest.param(EvidenceCount, "## Evidence and ingestion counts", None, id="evidence-counts"),
         pytest.param(Kind, "## Record kinds", None, id="kinds"),
         pytest.param(ReasonCode, "## Reason codes", None, id="reason-codes"),
         pytest.param(SignalSource, "## Record fields", "source", id="signal-sources"),
@@ -353,6 +358,7 @@ def test_new_record_raises_type_error_for_a_generated_field_or_a_keyword_that_is
             PASS_STARTED | {"kind": "context_started", "execution": {"context_id": "4242"}},
             id="context-started-with-only-a-context-id",
         ),
+        pytest.param(INGESTION, id="ingestion-with-null-entry-counts"),
         pytest.param(_with_http_status(400), id="http-status-400"),
         pytest.param(_with_http_status(599), id="http-status-599"),
     ],

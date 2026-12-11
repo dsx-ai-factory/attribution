@@ -7,13 +7,16 @@ import time
 from unittest.mock import DEFAULT, MagicMock
 
 import pytest
+from nvidia_attribution_client import IngestSummaryV2
 
 from attribution_blueprint import cli, operational_metrics, reporting
+from attribution_blueprint.connectors.attribution import ObservationRejectedError
 from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.operational_metrics import PassMetrics, RetainedGauge
 from attribution_blueprint.operations import is_label
+from attribution_blueprint.types import Source
 
-from .test_orchestrator import _make_ctx
+from .test_orchestrator import _ingest_response, _make_ctx, _make_obs
 from .test_reporting import (
     IDS,
     STATS,
@@ -21,6 +24,7 @@ from .test_reporting import (
     _break_reporting,
     _Clock,
     _configs,
+    _http_error,
     _incomplete_discovery,
     _mixed_outcomes,
     _reporter,
@@ -43,6 +47,13 @@ OLDEST = "attribution.contexts.oldest_remaining_age"
 SKIPPED_EVENTS = "attribution.discovery.skipped_events"
 RUNNING = "attribution.pass.running"
 STAGE_DURATION = "attribution.stage.duration"
+COLLECTIONS = "attribution.evidence.collections"
+LAST_COLLECTED = "attribution.evidence.last_collected.timestamp"
+INGESTIONS = "attribution.evidence.ingestions"
+LAST_INGESTED = "attribution.evidence.last_ingested.timestamp"
+OBSERVATIONS = "attribution.evidence.observations"
+ENTRIES = "attribution.evidence.entries"
+EVIDENCE_METRICS = {COLLECTIONS, LAST_COLLECTED, INGESTIONS, LAST_INGESTED, OBSERVATIONS, ENTRIES}
 COUNT_METRICS = {"discovered": DISCOVERED, "started": STARTED, "succeeded": SUCCEEDED, "remaining": REMAINING}
 SACCT_SECONDS = 0.1  # how long the stand-in sacct of a pass runs
 VERDICT = {"verdict": {"attribution_outcome": "Fail User"}}
@@ -170,8 +181,9 @@ def test_pass_metrics_carry_only_bounded_labels_and_no_identifier_or_unlabelled_
         REMAINING,
         RUNNING,
         STAGE_DURATION,
+        *EVIDENCE_METRICS,
     }
-    assert keys == {"installation", "config", "status", "reason", "outcome", "stage"}
+    assert keys == {"installation", "config", "evidence_source", "status", "reason", "outcome", "stage"}
     assert {attributes["config"] for _, attributes in labelled} == {""}
     unlabelled = {
         (key, value) for _, attributes in labelled for key, value in attributes.items() if not is_label(value)
@@ -402,7 +414,7 @@ def test_a_pass_shows_counts_of_0_and_none_of_an_earlier_passes_values_under_the
 
     assert shown[1] == (  # while the second pass of p discovers
         NONE_STARTED,
-        {PASSES, LAST_STARTED, LAST_FINISHED, STARTED, FINISHED, SUCCEEDED, RUNNING, STAGE_DURATION},
+        {PASSES, LAST_STARTED, LAST_FINISHED, STARTED, FINISHED, SUCCEEDED, RUNNING, STAGE_DURATION, *EVIDENCE_METRICS},
     )
 
 
@@ -523,3 +535,85 @@ def test_stage_visits_are_counted_in_buckets_from_a_tenth_of_a_second_to_an_hour
 
     [collected] = metric_points(STAGE_DURATION, installation="stage-buckets")
     assert collected.explicit_bounds == (0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600)
+
+
+@pytest.mark.parametrize(
+    ("installation", "settings", "status", "reason"),
+    [
+        pytest.param("collect-ok", {}, "ok", "", id="no-reason"),
+        pytest.param(
+            "collect-unavailable",
+            {"collector.collect.side_effect": _http_error(503)},
+            "collection_failed",
+            "unavailable",
+            id="reason",
+        ),
+    ],
+)
+def test_each_collection_is_counted_under_its_evidence_source_status_and_reason_and_sets_when_it_ended(
+    cli_env, metric_points, tmp_path, mocker, installation, settings, status, reason
+):
+    section = f'[reporting]\ninstallation_id = "{installation}"'
+    before = time.time()
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, settings).argv)
+    after = time.time()
+
+    [collections] = metric_points(COLLECTIONS, installation=installation)
+    [last] = metric_points(LAST_COLLECTED, installation=installation)
+    labels = {"installation": installation, "config": "p", "evidence_source": "applog", "status": status}
+    assert (collections.attributes, collections.value, last.attributes) == ({**labels, "reason": reason}, 1, labels)
+    assert before <= last.value <= after
+
+
+@pytest.mark.parametrize(
+    ("installation", "settings", "status", "observations", "entries"),
+    [
+        pytest.param(
+            "ingest-partial",
+            {
+                "collector.collect.return_value": [_make_obs(Source.APPLOG), _make_obs(Source.APPLOG)],
+                "attribution.ingest_observation.side_effect": [
+                    _ingest_response(IngestSummaryV2(accepted=3, dropped={"pre_filtered": 2, "outside_window": 1})),
+                    ObservationRejectedError(422),
+                ],
+            },
+            "partial",
+            {"answered": 1, "invalid": 0, "rejected": 1, "duplicate": 0, "uncertain": 0},
+            {"accepted": 3, "filtered": 2, "dropped": 1},
+            id="one-answered-and-one-rejected",
+        ),
+        pytest.param(
+            "ingest-uncertain",
+            {"attribution.ingest_observation.side_effect": RuntimeError("HTTP 503 Service Unavailable")},
+            "failed",
+            {"answered": 0, "invalid": 0, "rejected": 0, "duplicate": 0, "uncertain": 1},
+            {},
+            id="null-entry-counts-add-no-entries",
+        ),
+        pytest.param(
+            "ingest-not-sent",
+            {"attribution.create_attributor.side_effect": TimeoutError("service timed out")},
+            "not_sent",
+            {"not_sent": 1},
+            {"accepted": 0, "filtered": 0, "dropped": 0},
+            id="session-never-opened",
+        ),
+    ],
+)
+def test_each_ingestion_is_counted_by_status_and_its_observations_and_entries_by_what_became_of_them(
+    cli_env, metric_points, tmp_path, mocker, installation, settings, status, observations, entries
+):
+    section = f'[reporting]\ninstallation_id = "{installation}"'
+    before = time.time()
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, settings).argv)
+    after = time.time()
+
+    source = {"installation": installation, "config": "p", "evidence_source": "applog"}
+    [ingestions] = metric_points(INGESTIONS, **source)
+    [last] = metric_points(LAST_INGESTED, **source)
+    assert (
+        (ingestions.attributes["status"], ingestions.value, last.attributes["status"]),
+        {point.attributes["outcome"]: point.value for point in metric_points(OBSERVATIONS, **source)},
+        {point.attributes["outcome"]: point.value for point in metric_points(ENTRIES, **source)},
+    ) == ((status, 1, status), observations, entries)
+    assert before <= last.value <= after

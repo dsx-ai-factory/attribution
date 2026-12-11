@@ -254,7 +254,10 @@ class AttributionOrchestrator:
         # clean up. A duplicate belongs to another caller and must be preserved.
         attributor_id = self.attribution.create_attributor(info)
 
-        ingestion_reports = [self._ingest_batch(ctx, attributor_id, report, collected) for report, collected in batches]
+        ingestion_reports: list[IngestionReport] = []
+        for report, collected in batches:
+            ingestion_reports.append(self._ingest_batch(ctx, attributor_id, report, collected))
+            self.observer.ingested(ingestion_reports[-1])
 
         # Get the verdict, then ALWAYS clean up via a finally so we don't
         # leave attributors behind on the service even when get_attribution

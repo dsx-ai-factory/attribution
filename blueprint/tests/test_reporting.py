@@ -24,19 +24,21 @@ from unittest.mock import DEFAULT, MagicMock, call
 import pytest
 import requests
 from loguru import logger
+from nvidia_attribution_client import IngestSummaryV2
 from urllib3.exceptions import MaxRetryError, NewConnectionError, ReadTimeoutError
 
 from attribution_blueprint import cli, observer, reporting
-from attribution_blueprint.connectors.attribution import AttributorConflictError
+from attribution_blueprint.connectors.attribution import AttributorConflictError, ObservationRejectedError
 from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.connectors.execution_contexts.slurm import SlurmExecutionContextAdapter
 from attribution_blueprint.connectors.logs.kubectl_logs import KubectlLogsConnectionError
 from attribution_blueprint.connectors.logs.local_file import LocalFileLogConnector
 from attribution_blueprint.exceptions import MCAError, PartialCollectionError
 from attribution_blueprint.mca import build_config
-from attribution_blueprint.operations import OperationalRecord, Stage
-from attribution_blueprint.orchestrator import AttributionOrchestrator
+from attribution_blueprint.operations import EvidenceCount, OperationalRecord, Stage
+from attribution_blueprint.orchestrator import AttributionOrchestrator, _ingestion_report
 from attribution_blueprint.reporting import PassReporter, RecordLog, RecordLogs, ReportingSettings
+from attribution_blueprint.result import IngestionReport
 from attribution_blueprint.types import Source
 
 from .connectors.execution_contexts.kafka.test_connector import (
@@ -51,7 +53,7 @@ from .connectors.execution_contexts.kafka.test_connector import (
 from .test_metrics_push import _run_cli
 from .test_operations_credentials import PASSWORD
 from .test_operations_records import TOKEN
-from .test_orchestrator import _make_attribution_mock, _make_ctx, _make_obs
+from .test_orchestrator import _ingest_response, _make_attribution_mock, _make_ctx, _make_obs
 
 RECORD: OperationalRecord = {
     "schema_version": "1",
@@ -1700,7 +1702,7 @@ def test_a_context_id_that_records_cannot_hold_drops_every_record_of_the_executi
     )
     assert cli_env.warnings == [
         FIRST_DROP + "InvalidRecordError (config: p)",
-        "operational reporting dropped records: 3 (config: p)",
+        "operational reporting dropped records: 4 (config: p)",
     ]
 
 
@@ -1717,7 +1719,7 @@ def test_an_execution_whose_start_is_dropped_gets_no_end_record_with_the_identit
     finished = _of_kind(tmp_path / "records.jsonl", "context_finished")
     assert ([record["execution"] for record in finished], cli_env.warnings) == (
         [{"context_id": "1", "job_id": "1"}],
-        [FIRST_DROP + "RuntimeError (config: p)", "operational reporting dropped records: 3 (config: p)"],
+        [FIRST_DROP + "RuntimeError (config: p)", "operational reporting dropped records: 4 (config: p)"],
     )
 
 
@@ -1729,7 +1731,7 @@ def test_the_records_of_an_execution_with_no_start_are_dropped_as_invalid_record
     kinds = [record["kind"] for record in _records(tmp_path / "records.jsonl")]
     assert (kinds, cli_env.warnings) == (
         ["pass_started", "heartbeat", "pass_finished"],
-        [FIRST_DROP + "InvalidRecordError (config: p)", "operational reporting dropped records: 2 (config: p)"],
+        [FIRST_DROP + "InvalidRecordError (config: p)", "operational reporting dropped records: 3 (config: p)"],
     )
 
 
@@ -1771,7 +1773,7 @@ def test_the_records_of_an_execution_with_no_start_are_dropped_as_invalid_record
 def test_each_execution_reports_its_outcome_and_the_stage_it_reached(cli_env, tmp_path, mocker, settings, ended):
     _stubbed_pass(mocker, tmp_path, settings)
 
-    _, _, started, _, finished, _ = _records(tmp_path / "records.jsonl")
+    _, _, started, _, _, finished, _ = _records(tmp_path / "records.jsonl")
     assert (started["kind"], finished["kind"]) == ("context_started", "context_finished")
     assert (finished["status"], finished["stage"], finished.get("reason"), list(finished["stage_ms"])) == ended
 
@@ -1851,9 +1853,9 @@ def test_a_pass_without_executions_counts_closing_its_outputs_only_when_discover
         pytest.param(
             lambda mocker: (
                 mocker.patch.object(reporting._Heartbeat, "start", side_effect=OSError()),
-                # the start record fails; the heartbeat when discovery returns and the four later records are built
+                # the start record fails; the heartbeat when discovery returns and the five later records are built
                 mocker.patch.object(
-                    reporting, "new_record", wraps=reporting.new_record, side_effect=[RuntimeError(), *[DEFAULT] * 5]
+                    reporting, "new_record", wraps=reporting.new_record, side_effect=[RuntimeError(), *[DEFAULT] * 6]
                 ),
             ),
             2,
@@ -1868,7 +1870,7 @@ def test_a_pass_without_executions_counts_closing_its_outputs_only_when_discover
         ),
         pytest.param(
             lambda mocker: mocker.patch.object(reporting._StageClock, "enter", side_effect=RuntimeError("no clock")),
-            6,
+            7,
             ["discover"],
             id="stage-clock-raises",
         ),
@@ -2026,7 +2028,7 @@ def test_each_evidence_source_of_an_execution_reports_its_own_collection_outcome
 
     assert cli.main(run.argv) == 0
 
-    _, _, started, *evidence, finished, end = _records(tmp_path / "records.jsonl")
+    _, _, started, *evidence, _, finished, end = _records(tmp_path / "records.jsonl")  # applog's ingestion is last
     assert [(r["kind"], r["evidence_source"], r["status"], r["counts"], r.get("reason")) for r in evidence] == [
         ("evidence", "applog", "ok", {"observations_collected": 1}, None),
         (
@@ -2041,13 +2043,18 @@ def test_each_evidence_source_of_an_execution_reports_its_own_collection_outcome
     assert (started["kind"], finished["status"], end["status"]) == ("context_started", "attributed", "succeeded")
 
 
-def test_an_evidence_record_is_written_before_the_session_opens_so_a_session_that_does_not_open_keeps_it(
+def test_a_session_that_does_not_open_keeps_the_evidence_record_and_reports_its_observations_not_sent(
     cli_env, tmp_path, mocker
 ):
     _stubbed_pass(mocker, tmp_path, {"attribution.create_attributor.side_effect": TimeoutError("service timed out")})
 
-    [evidence] = _of_kind(tmp_path / "records.jsonl", "evidence")
-    assert (evidence["status"], evidence["counts"]) == ("ok", {"observations_collected": 1})
+    _, _, started, *records, _ = _records(tmp_path / "records.jsonl")
+    assert [(r["kind"], r["status"], r.get("counts")) for r in records] == [
+        ("evidence", "ok", {"observations_collected": 1}),
+        ("ingestion", "not_sent", _ingestion_counts(1)),
+        ("context_finished", "failed", None),
+    ]
+    assert records[1]["execution"] == started["execution"]
 
 
 def test_the_evidence_record_of_a_connector_without_the_attributes_of_its_protocol_is_dropped_and_counted(
@@ -2061,3 +2068,159 @@ def test_the_evidence_record_of_a_connector_without_the_attributes_of_its_protoc
     assert _of_kind(tmp_path / "records.jsonl", "evidence") == []
     assert FIRST_DROP + "AttributeError (config: p)" in cli_env.warnings
     assert cli_env.warnings[-1] == "operational reporting dropped records: 1 (config: p)"
+
+
+# Ingestion records
+
+
+def _ingestion_counts(collected: int, **given: int | None) -> dict[str, int | None]:
+    """Return the counts of an ingestion record of ``collected`` observations: ``given``, and 0 for each other count."""
+    return dict.fromkeys(EvidenceCount, 0) | {"observations_collected": collected} | given
+
+
+def _applog_ingestion_report(**given: int | dict[str, int]) -> IngestionReport:
+    """Return the orchestrator's ingestion report of applog for ``given``, and 0 for each other count, with no drop."""
+    counts = dict.fromkeys(("attempted", "failed", "rejected", "duplicates", "invalid", "empty", "accepted"), 0)
+    return _ingestion_report(
+        {"connector": "LokiConnector", "source": "applog"}, **(counts | {"dropped": {}, "reason": ""} | given)
+    )
+
+
+@pytest.mark.parametrize(
+    ("report", "outcome"),
+    [
+        pytest.param(
+            _applog_ingestion_report(attempted=2, duplicates=2),
+            ("none_accepted", _ingestion_counts(2, observations_duplicate=2)),
+            id="all-duplicates",
+        ),
+        pytest.param(
+            _applog_ingestion_report(attempted=1, empty=1, dropped={"pre_filtered": 7}),
+            ("none_accepted", _ingestion_counts(1, entries_filtered=7)),
+            id="all-pre-filtered",
+        ),
+        pytest.param(
+            _applog_ingestion_report(
+                attempted=1, accepted=4, dropped={"outside_window": 1, "a_new_reason": 2, "pre_filtered": 3}
+            ),
+            ("accepted", _ingestion_counts(1, entries_accepted=4, entries_filtered=3, entries_dropped=3)),
+            id="unknown-drop-reason-is-dropped-not-filtered",
+        ),
+        pytest.param(
+            _applog_ingestion_report(attempted=2, failed=1, accepted=5, dropped={"pre_filtered": 1}),
+            (
+                "partial",
+                _ingestion_counts(
+                    2, observations_uncertain=1, entries_accepted=None, entries_filtered=None, entries_dropped=None
+                ),
+            ),
+            id="uncertain-observation-gives-null-entry-counts",
+        ),
+        pytest.param(
+            _applog_ingestion_report(attempted=1, failed=1, invalid=1),
+            ("failed", _ingestion_counts(1, observations_invalid=1)),
+            id="invalid-observation-is-not-uncertain",
+        ),
+    ],
+)
+def test_an_ingestion_record_counts_each_observation_and_entry_by_what_the_service_answered(report, outcome):
+    assert reporting.ingestion_outcome(report) == outcome
+
+
+@pytest.mark.parametrize(
+    ("settings", "outcomes"),
+    [
+        pytest.param(
+            {
+                "collector.collect.return_value": [_make_obs(Source.APPLOG), _make_obs(Source.APPLOG)],
+                "attribution.ingest_observation.side_effect": [
+                    _ingest_response(IngestSummaryV2(accepted=3, dropped={})),
+                    ObservationRejectedError(422),
+                    _ingest_response(IngestSummaryV2(accepted=2, dropped={})),
+                ],
+            },
+            [
+                ("evidence", "applog", "ok", {"observations_collected": 2}),
+                ("evidence", "node_metrics", "ok", {"observations_collected": 1}),
+                ("ingestion", "applog", "partial", _ingestion_counts(2, observations_rejected=1, entries_accepted=3)),
+                ("ingestion", "node_metrics", "accepted", _ingestion_counts(1, entries_accepted=2)),
+            ],
+            id="both-collections-succeed-and-the-service-rejects-some-observations",
+        ),
+        pytest.param(
+            {
+                "collector.collect.side_effect": PartialCollectionError(
+                    "query 1: page limit reached", [_make_obs(Source.APPLOG), _make_obs(Source.APPLOG)]
+                ),
+                "collector.truncated": True,
+                "attribution.ingest_observation.side_effect": [
+                    ObservationRejectedError(422),
+                    ObservationRejectedError(422),
+                    _ingest_response(),
+                ],
+            },
+            [
+                ("evidence", "applog", "partial", {"observations_collected": 2}),
+                ("evidence", "node_metrics", "ok", {"observations_collected": 1}),
+                ("ingestion", "applog", "failed", _ingestion_counts(2, observations_rejected=2)),
+                ("ingestion", "node_metrics", "accepted", _ingestion_counts(1, entries_accepted=1)),
+            ],
+            id="truncated-collection-and-every-observation-rejected",
+        ),
+        pytest.param(
+            {"collector.collect.return_value": []},
+            [
+                ("evidence", "applog", "empty", {"observations_collected": 0}),
+                ("evidence", "node_metrics", "ok", {"observations_collected": 1}),
+                ("ingestion", "node_metrics", "accepted", _ingestion_counts(1, entries_accepted=1)),
+            ],
+            id="a-source-that-collected-nothing-gets-no-ingestion-record",
+        ),
+    ],
+)
+def test_each_evidence_source_reports_its_collection_and_its_ingestion_apart(
+    cli_env, tmp_path, mocker, settings, outcomes
+):
+    node_metrics = {
+        "node_metrics.source": Source.NODE_METRICS,
+        "node_metrics.collect.return_value": [_make_obs()],
+        "node_metrics.truncated": False,
+    }
+    run = _StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, RECORDS, node_metrics | settings)
+    run.metrics_connectors.append(run.stubs.node_metrics)
+
+    assert cli.main(run.argv) == 0
+
+    _, _, started, *records, _, _ = _records(tmp_path / "records.jsonl")
+    assert [(r["kind"], r["evidence_source"], r["status"], r["counts"]) for r in records] == outcomes
+    assert all((r["pass_id"], r["execution"]) == (started["pass_id"], started["execution"]) for r in records)
+    assert not cli_env.mention(FIRST_DROP)
+
+
+@pytest.mark.parametrize(
+    ("kind", "settings", "written"),
+    [
+        pytest.param("evidence", {}, ["context_started", "ingestion", "context_finished"], id="evidence-record"),
+        pytest.param(
+            "ingestion",
+            {"attribution.create_attributor.side_effect": TimeoutError("service timed out")},
+            ["context_started", "evidence", "context_finished"],
+            id="not-sent-record",
+        ),
+    ],
+)
+def test_a_record_of_an_evidence_source_that_cannot_be_built_is_the_only_one_dropped(
+    cli_env, tmp_path, mocker, kind, settings, written
+):
+    build = reporting.new_record
+
+    def new_record(record_kind: str, **fields: object) -> OperationalRecord:
+        if record_kind == kind:
+            raise RuntimeError("reporting bug")
+        return build(record_kind, **fields)
+
+    mocker.patch.object(reporting, "new_record", side_effect=new_record)
+    _stubbed_pass(mocker, tmp_path, settings)
+
+    _, _, *kinds, _ = [record["kind"] for record in _records(tmp_path / "records.jsonl")]
+    assert (kinds, cli_env.warnings[-1]) == (written, "operational reporting dropped records: 1 (config: p)")
