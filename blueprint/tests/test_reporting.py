@@ -1720,6 +1720,17 @@ def test_an_execution_whose_start_is_dropped_gets_no_end_record_with_the_identit
     )
 
 
+def test_the_end_of_an_execution_with_no_start_is_dropped_as_an_invalid_record(cli_env, tmp_path, mocker):
+    mocker.patch.object(reporting.PassReporter, "context_started")
+
+    assert _stubbed_pass(mocker, tmp_path, {}) == 0
+
+    assert (_of_kind(tmp_path / "records.jsonl", "context_finished"), cli_env.warnings) == (
+        [],
+        [FIRST_DROP + "InvalidRecordError (config: p)", "operational reporting dropped records: 1 (config: p)"],
+    )
+
+
 @pytest.mark.parametrize(
     ("settings", "ended"),
     [
@@ -1834,6 +1845,18 @@ def test_a_pass_without_executions_counts_closing_its_outputs_only_when_discover
             1,
             ["discover", "collect", "attribute", "output"],
             id="heartbeat-thread-cannot-start",
+        ),
+        pytest.param(
+            lambda mocker: (
+                mocker.patch.object(reporting._Heartbeat, "start", side_effect=OSError()),
+                # the start record fails; the heartbeat when discovery returns and the three later records are built
+                mocker.patch.object(
+                    reporting, "new_record", wraps=reporting.new_record, side_effect=[RuntimeError(), *[DEFAULT] * 4]
+                ),
+            ),
+            2,
+            ["discover", "collect", "attribute", "output"],
+            id="start-record-and-heartbeat-thread-fail",
         ),
         pytest.param(
             lambda mocker: mocker.patch.object(reporting, "datetime", **{"now.side_effect": RuntimeError("no clock")}),
