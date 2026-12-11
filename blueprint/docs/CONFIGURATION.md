@@ -962,11 +962,52 @@ To read them with the pass metrics:
 | `passes{status="no_work"}` counted and `discovered` 0 | Found nothing to process |
 | `last_started` later than every `last_finished`, and no `discovered` | Running, and discovery has not returned |
 | `remaining` falling | Processing and advancing |
-| `last_started` later than every `last_finished`, gauges still arriving, `started` and `finished` unchanged | Running, and no execution started or finished between the samples |
+| `last_started` later than every `last_finished`, gauges still arriving, `started` and `finished` unchanged | Running, and no execution started or finished between the samples, in the stage that [`attribution.pass.running`](#stage-metrics) shows |
 | `passes{status="failed", stage="discover"}` counted and no `discovered` | Discovery failed or did not complete: the amount of work is unknown |
 | `finished{outcome="failed"}` above 0 after the pass ended | Ended with executions that got no valid result |
 | `remaining` above 0 after the pass ended | Ended before it processed every execution, such as after an interrupt |
 | No new samples, and `last_started` later than every `last_finished` | Stopped without reporting how the pass ended |
+
+#### Stage metrics
+
+With reporting and [metrics](#connector-metrics) on, Blueprint also records
+the stage that each pass is in and how long each stage visit takes. The
+stages are `discover`, `collect`, `attribute` and `output`, as
+[Stages](./operational_status.md#stages) defines them.
+
+| Metric | Type | Unit | Labels | Meaning |
+| --- | --- | --- | --- | --- |
+| `attribution.pass.running` | Gauge | `{pass}` | `installation`, `config`, `stage` | 1 for the stage that the running pass of the configuration is in, and 0 for the other stages. 0 for every stage after its `pass_finished` record |
+| `attribution.stage.duration` | Histogram | `s` | `installation`, `config`, `stage` | Seconds of one stage visit: the discovery of a pass, or a stage that an execution entered |
+
+On the built-in scrape endpoint they are `attribution_pass_running` and
+`attribution_stage_duration_seconds_bucket`,
+`attribution_stage_duration_seconds_sum` and
+`attribution_stage_duration_seconds_count`.
+`installation` and `config` are as for the [pass metrics](#pass-metrics).
+Each configuration has 4 `running` series. The duration bucket bounds are
+0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800 and 3600 seconds.
+
+`attribution.pass.running` shows the stage that the `stage_ms` of the pass
+counts it in, as [Stage durations](./operational_status.md#stage-durations)
+gives it, from right after its `pass_started` record. It shows where a pass
+that stopped advancing waits.
+
+`attribution.stage.duration` records the
+[stage durations](./operational_status.md#stage-durations) of the records, in
+seconds, one observation for each stage visit:
+
+- `collect`, `attribute` and `output`: once for each of these stages that an
+  execution entered, from the `stage_ms` of its `context_finished` record,
+  right after that record.
+- `discover`: once for each pass that ran, from the `stage_ms` of its
+  `pass_finished` record, right after that record, also when discovery raised
+  an error.
+
+A record that cannot be built records nothing. Closing the outputs at the end
+of a pass is in the `output` of the `pass_finished` record's `stage_ms`, not
+in this histogram. Like a counter, the histogram adds up the visits of every
+pass of the process; a new pass does not reset it.
 
 ### `[output.<name>]`
 
@@ -1793,6 +1834,13 @@ Prometheus must convert deltas to cumulative values, for example with the
 values, set `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative`; each
 run's counters then start at zero, so the results are right only when runs with
 the same attributes that push to the same receiver do not overlap.
+
+From OpenTelemetry SDK 1.32 on, a push sends the bucket bounds that Blueprint
+sets for each histogram. With SDK 1.30, it sends the SDK default bounds, 0 to
+10000, and with SDK 1.31, the bounds of the Blueprint histogram that first
+records a value, for every histogram. With
+`OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=base2_exponential_bucket_histogram`,
+it sends exponential buckets instead.
 
 The push can run beside the scrape endpoint. Use either this push or the
 `opentelemetry-instrument` setup below, not both: only the first meter provider

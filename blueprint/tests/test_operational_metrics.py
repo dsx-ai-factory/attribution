@@ -20,6 +20,7 @@ from .test_reporting import (
     WINDOW,
     _break_metrics,
     _break_reporting,
+    _Clock,
     _configs,
     _mixed_outcomes,
     _reporter,
@@ -38,6 +39,8 @@ SUCCEEDED = "attribution.contexts.succeeded"
 REMAINING = "attribution.contexts.remaining"
 OLDEST = "attribution.contexts.oldest_remaining_age"
 SKIPPED_EVENTS = "attribution.discovery.skipped_events"
+RUNNING = "attribution.pass.running"
+STAGE_DURATION = "attribution.stage.duration"
 COUNT_METRICS = {"discovered": DISCOVERED, "started": STARTED, "succeeded": SUCCEEDED, "remaining": REMAINING}
 SACCT_SECONDS = 0.1  # how long the stand-in sacct of a pass runs
 VERDICT = {"verdict": {"attribution_outcome": "Fail User"}}
@@ -54,6 +57,14 @@ def _counts_shown(metric_points, installation: str) -> dict[str, float]:
     }
     return shown | {
         point.attributes["outcome"]: point.value for point in metric_points(FINISHED, installation=installation)
+    }
+
+
+def _stage_times(metric_points, installation: str) -> dict[str, tuple[int, float]]:
+    """Return the number and the total seconds of the stage visits of ``installation``, by stage."""
+    return {
+        point.attributes["stage"]: (point.count, point.sum)
+        for point in metric_points(STAGE_DURATION, installation=installation)
     }
 
 
@@ -139,7 +150,18 @@ def test_pass_metrics_carry_only_bounded_labels_and_no_identifier_or_unlabelled_
 
     labelled = _labelled(reader, "labels")
     names, keys = {name for name, _ in labelled}, {key for _, attributes in labelled for key in attributes}
-    assert names == {PASSES, LAST_STARTED, LAST_FINISHED, DISCOVERED, STARTED, FINISHED, SUCCEEDED, REMAINING}
+    assert names == {
+        PASSES,
+        LAST_STARTED,
+        LAST_FINISHED,
+        DISCOVERED,
+        STARTED,
+        FINISHED,
+        SUCCEEDED,
+        REMAINING,
+        RUNNING,
+        STAGE_DURATION,
+    }
     assert keys == {"installation", "config", "status", "reason", "outcome", "stage"}
     assert {attributes["config"] for _, attributes in labelled} == {""}
     assert all(is_label(value) for _, attributes in labelled for key, value in attributes.items() if key != "config")
@@ -347,7 +369,7 @@ def test_a_pass_shows_counts_of_0_and_none_of_an_earlier_passes_values_under_the
 
     assert shown[1] == (  # while the second pass of p discovers
         NONE_STARTED,
-        {PASSES, LAST_STARTED, LAST_FINISHED, STARTED, FINISHED, SUCCEEDED},
+        {PASSES, LAST_STARTED, LAST_FINISHED, STARTED, FINISHED, SUCCEEDED, RUNNING, STAGE_DURATION},
     )
 
 
@@ -379,3 +401,119 @@ def test_a_pass_shows_each_reason_of_the_events_that_its_discovery_skipped_with_
     assert metric_points(SKIPPED_EVENTS, installation="skips", config="q") == []
     labels = {frozenset(point.attributes) for point in metric_points(SKIPPED_EVENTS, installation="skips")}
     assert labels == {frozenset({"installation", "config", "reason"})}
+
+
+def test_a_running_pass_shows_1_for_the_stage_it_is_in_and_0_for_the_others_and_0_for_all_once_it_ends(
+    cli_env, metric_points, tmp_path, mocker
+):
+    shown = []
+
+    def snapshot(*_args: object) -> object:
+        shown.append(
+            {point.attributes["stage"]: point.value for point in metric_points(RUNNING, installation="stages")}
+        )
+        return DEFAULT
+
+    section = '[reporting]\ninstallation_id = "stages"'
+    settings = {
+        "eca.discover_by_time_range.return_value": [_make_ctx("1"), _make_ctx("2")],
+        "eca.discover_by_time_range.side_effect": snapshot,
+        "collector.collect.side_effect": snapshot,
+        "attribution.get_attribution.side_effect": [VERDICT, None],  # the second gets no verdict and ends in attribute
+        "attribution.delete_attributor.side_effect": snapshot,
+        "output.write.side_effect": snapshot,
+        "output.close.side_effect": snapshot,
+    }
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, settings).argv)
+    snapshot()
+
+    assert shown == [
+        {"discover": 1, "collect": 0, "attribute": 0, "output": 0},
+        {"discover": 0, "collect": 1, "attribute": 0, "output": 0},  # the first execution
+        {"discover": 0, "collect": 0, "attribute": 1, "output": 0},
+        {"discover": 0, "collect": 0, "attribute": 0, "output": 1},
+        {"discover": 0, "collect": 1, "attribute": 0, "output": 0},  # the second execution
+        {"discover": 0, "collect": 0, "attribute": 1, "output": 0},
+        {"discover": 0, "collect": 0, "attribute": 0, "output": 1},  # while the pass closes its outputs
+        {"discover": 0, "collect": 0, "attribute": 0, "output": 0},  # after the pass ended
+    ]
+
+
+@pytest.mark.parametrize(
+    ("instrument", "update", "installation"),
+    [
+        pytest.param("_passes", "add", "uncounted-end", id="pass-count-fails"),
+        pytest.param("_stage_duration", "record", "untimed-end", id="discovery-time-fails"),
+    ],
+)
+def test_a_pass_interrupted_with_work_left_shows_no_stage_and_no_age_once_it_ends_even_when_a_metric_fails(
+    cli_env, metric_points, tmp_path, mocker, instrument, update, installation
+):
+    mocker.patch.object(operational_metrics, instrument, **{f"{update}.side_effect": RuntimeError("metrics bug")})
+    section = f'[reporting]\ninstallation_id = "{installation}"'
+    settings = {
+        "eca.discover_by_time_range.return_value": [_make_ctx("1"), _make_ctx("2"), _make_ctx("3")],
+        "collector.collect.side_effect": KeyboardInterrupt(),
+    }
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, settings).argv)
+
+    shown = {point.attributes["stage"]: point.value for point in metric_points(RUNNING, installation=installation)}
+    assert (shown, metric_points(OLDEST, installation=installation), cli_env.warnings) == (
+        {"discover": 0, "collect": 0, "attribute": 0, "output": 0},
+        [],
+        [METRICS_FAILED + "RuntimeError (config: p)"],
+    )
+
+
+def test_each_stage_an_execution_entered_and_each_discovery_are_timed_with_the_milliseconds_of_the_records(
+    cli_env, metric_points, tmp_path, mocker
+):
+    clock = _Clock(mocker)
+    timed = {
+        "eca.discover_by_time_range.return_value": [_make_ctx("1"), _make_ctx("2")],
+        "eca.discover_by_time_range.side_effect": clock.advance(5_000),
+        "collector.collect.side_effect": clock.advance(30_000),
+        "attribution.get_attribution.side_effect": [VERDICT, None],  # the second gets no verdict and ends in attribute
+        "attribution.delete_attributor.side_effect": clock.advance(20_000),
+        "output.write.side_effect": clock.advance(10_000),
+        "output.close.side_effect": clock.advance(40_000),  # in the output stage of the pass, not of an execution
+    }
+    section = '[reporting]\ninstallation_id = "stage-times"'
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, timed).argv)
+
+    assert _stage_times(metric_points, "stage-times") == {
+        "discover": (1, pytest.approx(0.005)),
+        "collect": (2, pytest.approx(0.06)),
+        "attribute": (2, pytest.approx(0.04)),
+        "output": (1, pytest.approx(0.01)),
+    }
+
+
+def test_a_pass_whose_discovery_raised_still_times_its_discovery(cli_env, metric_points, tmp_path, mocker):
+    advance = _Clock(mocker).advance(5_000)
+
+    def discovery_fails(*args: object) -> object:
+        advance(*args)
+        raise RuntimeError("sacct failed")
+
+    section = '[reporting]\ninstallation_id = "discovery-timed"'
+    settings = {"eca.discover_by_time_range.side_effect": discovery_fails}
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, settings).argv)
+
+    assert _stage_times(metric_points, "discovery-timed") == {"discover": (1, pytest.approx(0.005))}
+
+
+def test_an_execution_whose_records_cannot_be_built_times_no_stage(cli_env, metric_points, tmp_path, mocker):
+    _break_reporting(mocker)
+    section = '[reporting]\ninstallation_id = "unbuilt-stages"'
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, {}).argv)
+
+    assert metric_points(STAGE_DURATION, installation="unbuilt-stages") == []
+
+
+def test_stage_visits_are_counted_in_buckets_from_a_tenth_of_a_second_to_an_hour(metric_points):
+    PassMetrics(installation="stage-buckets", config="p").timed({"collect": 4200})
+
+    [collected] = metric_points(STAGE_DURATION, installation="stage-buckets")
+    assert collected.explicit_bounds == (0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600)
