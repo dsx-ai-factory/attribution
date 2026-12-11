@@ -485,12 +485,8 @@ class PassReporter:
     @_contained
     def pass_started(self) -> None:
         """Report that the pass started, as its first record, then start its heartbeats."""
-        try:
-            self._pass_id = uuid.uuid4().hex  # inside the boundary, so a failure drops the record and is counted
-            self._emit(Kind.PASS_STARTED, "started")
-            self._metrics.started()
-        finally:  # a start record that cannot be built costs that record only, not the heartbeats of the pass
-            self._heartbeat.start()
+        self._report_start()
+        self._heartbeat.start()
 
     @_contained
     def skipped(self) -> None:
@@ -589,6 +585,13 @@ class PassReporter:
         if code is not None:
             fields["reason"] = {"code": code}
         self._finish(status, **fields)
+
+    @_contained
+    def _report_start(self) -> None:
+        """Report the start of the pass, contained on its own so that its failure costs no heartbeats."""
+        self._pass_id = uuid.uuid4().hex  # inside the boundary, so a failure drops the record and is counted
+        self._emit(Kind.PASS_STARTED, "started")
+        self._metrics.started()
 
     def _enter(self, stage: Stage) -> None:
         """Note that the pass is in ``stage`` now, which is progress."""

@@ -1835,6 +1835,18 @@ def test_a_pass_without_executions_counts_closing_its_outputs_only_when_discover
             id="heartbeat-thread-cannot-start",
         ),
         pytest.param(
+            lambda mocker: (
+                mocker.patch.object(reporting._Heartbeat, "start", side_effect=OSError()),
+                # the start record fails; the heartbeat when discovery returns and the three later records are built
+                mocker.patch.object(
+                    reporting, "new_record", wraps=reporting.new_record, side_effect=[RuntimeError(), *[DEFAULT] * 4]
+                ),
+            ),
+            2,
+            ["discover", "collect", "attribute", "output"],
+            id="start-record-and-heartbeat-thread-fail",
+        ),
+        pytest.param(
             lambda mocker: mocker.patch.object(reporting, "datetime", **{"now.side_effect": RuntimeError("no clock")}),
             5,
             ["discover", "collect", "attribute", "output"],
