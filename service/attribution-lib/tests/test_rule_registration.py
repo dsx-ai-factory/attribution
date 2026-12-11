@@ -64,6 +64,7 @@ def test_rule_decorators_share_registration_metadata_and_return_the_decorated_ob
         registered_accumulator = extractor_accumulator_def(
             "Accumulator",
             match_re="trigger",
+            body_patterns=["trigger"],
             derived_rules=["accumulator-derived"],
             derived_event_types=["accumulator-event"],
             tags=["second", "first"],
@@ -114,6 +115,7 @@ def test_rule_decorators_share_registration_metadata_and_return_the_decorated_ob
     accumulator_rule = loader.rules["Accumulator"]
     assert isinstance(accumulator_rule, ExtractorAccumulatorRule)
     assert accumulator_rule.source_filters == frozenset({ObservationSource.APPLOG})
+    assert accumulator_rule.body_patterns == ("trigger",)
 
     assert loader.declared_rule_names == {
         "filter-derived",
@@ -129,7 +131,12 @@ def test_rule_decorators_share_registration_metadata_and_return_the_decorated_ob
     }
 
 
-def test_accumulator_trigger_without_a_four_character_literal_is_rejected():
+@pytest.mark.parametrize(
+    ("match_re", "body_patterns"),
+    [(r"rc=\d+", ("trigger",)), ("trigger", ("trigger", r"#\d+\s+"))],
+    ids=["trigger", "body_pattern"],
+)
+def test_accumulator_pattern_without_a_four_character_literal_is_rejected(match_re, body_patterns):
     class Accumulator(ExtractorAccumulator):
         def process_line(self, source: Source) -> None:
             pass
@@ -143,5 +150,5 @@ def test_accumulator_trigger_without_a_four_character_literal_is_rejected():
 
     with _using_module_globals({"rule_author": "Module Author"}), RuleLoader() as loader:
         with pytest.raises(RuleIngestionError):
-            extractor_accumulator_def("Accumulator", match_re=r"rc=\d+")(Accumulator)
+            extractor_accumulator_def("Accumulator", match_re=match_re, body_patterns=body_patterns)(Accumulator)
     assert "Accumulator" not in loader.rules
