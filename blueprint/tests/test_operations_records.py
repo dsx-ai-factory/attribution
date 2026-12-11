@@ -15,6 +15,7 @@ from attribution_blueprint.operations import (
     STATUSES_BY_KIND,
     Component,
     Count,
+    EvidenceCount,
     InvalidRecordError,
     InvalidTimestampError,
     Kind,
@@ -33,18 +34,35 @@ from attribution_blueprint.operations import (
 from .test_operations_credentials import PASSWORD, TOKENS
 
 REFERENCE = Path(__file__).parents[1] / "docs" / "operational_status.md"
-EVIDENCE = {
+PROBE = {
     "schema_version": "1",
     "record_id": "0b4f1c3e9a6d4e0f8c2b5a7d1e3f9a04",
-    "kind": "evidence",
+    "kind": "probe",
     "installation_id": "example-slurm",
     "component": "blueprint",
     "path": "production",
-    "source": "report",
+    "source": "probe",
     "status": "ok",
     "observed_at": "2026-11-10T08:00:00.000Z",
 }
-PASS_STARTED = EVIDENCE | {"kind": "pass_started", "status": "started", "pass_id": "p1", "seq": 0, "config": "hourly"}
+PASS_STARTED = PROBE | {
+    "kind": "pass_started",
+    "source": "report",
+    "status": "started",
+    "pass_id": "p1",
+    "seq": 0,
+    "config": "hourly",
+}
+# The source of node metrics answered that it could not serve the request.
+EVIDENCE = PASS_STARTED | {
+    "kind": "evidence",
+    "status": "collection_failed",
+    "seq": 1,
+    "execution": {"context_id": "4242"},
+    "evidence_source": "node_metrics",
+    "counts": {"observations_collected": 0},
+    "reason": {"code": "unavailable", "details": {"error_type": "HTTPError", "http_status": 503}},
+}
 COUNTS = {"discovered": None, "started": 1, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0}
 SKIPPED = {"filtered": 1, "malformed": 0, "redeliveries": 2, "superseded": 0}
 # Discovery did not complete, and then an error stopped the first execution in its attribute stage.
@@ -94,10 +112,7 @@ LABEL_FORMAT = "must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}"
 # The problem of each field of EVIDENCE that validate_record checks by value, in the order that it reports them.
 EVIDENCE_PROBLEMS = {
     "schema_version": "schema_version must be '1'",
-    "status": (
-        "status must be one of ['collection_failed', 'empty', 'not_sent', 'ok', 'partial', 'rejected', 'truncated', "
-        "'unavailable'] for evidence records"
-    ),
+    "status": "status must be one of ['collection_failed', 'empty', 'ok', 'partial'] for evidence records",
     "source": "source must be one of ['report'] for evidence records",
     "component": "component must be one of ['attribution_service', 'blueprint', 'kubernetes_daemon']",
     "installation_id": f"installation_id {LABEL_FORMAT}",
@@ -111,13 +126,20 @@ DURATION_PROBLEM = "duration_ms must be an integer from 0 to 9007199254740991"
 STARTED_PROBLEM = "counts.started must be an integer from 0 to 9007199254740991"
 REASON_PROBLEM = "reason must be an object with code and, optionally, details"
 REASON_CODE_PROBLEM = (
-    "reason.code must be one of ['contexts_failed', 'discovery_incomplete', 'exception', 'missing_file', "
-    "'no_output_accepted', 'permission_denied', 'session_conflict', 'timeout', 'verdict_failed']"
+    "reason.code must be one of ['configuration', 'contexts_failed', 'discovery_incomplete', 'exception', "
+    "'missing_file', 'no_output_accepted', 'not_queried', 'permission_denied', 'session_conflict', 'timeout', "
+    "'truncated', 'unavailable', 'verdict_failed']"
 )
-DETAILS_PROBLEM = "reason.details must be an object with error_type only"
+DETAILS_PROBLEM = "reason.details must be an object with error_type and, optionally, http_status"
 ERROR_TYPE_PROBLEM = "reason.details.error_type must match [A-Za-z_][A-Za-z0-9_]{0,127}"
+HTTP_STATUS_PROBLEM = "reason.details.http_status must be an integer from 400 to 599"
 TOKEN = TOKENS["github-token"]
 PASSWORD_PAIR = "password=" + PASSWORD
+
+
+def _with_http_status(status: object) -> dict:
+    """Return EVIDENCE with ``status`` as the HTTP status of its reason."""
+    return EVIDENCE | {"reason": {"code": "unavailable", "details": {"error_type": "HTTPError", "http_status": status}}}
 
 
 def _section(heading: str) -> str:
@@ -183,6 +205,7 @@ def test_reference_page_status_meanings_match_the_statuses_of_each_kind():
     [
         pytest.param(Component, "## Record fields", "component", id="components"),
         pytest.param(Count, "## Counts", None, id="counts"),
+        pytest.param(EvidenceCount, "## Evidence counts", None, id="evidence-counts"),
         pytest.param(Kind, "## Record kinds", None, id="kinds"),
         pytest.param(ReasonCode, "## Reason codes", None, id="reason-codes"),
         pytest.param(SignalSource, "## Record fields", "source", id="signal-sources"),
@@ -296,7 +319,7 @@ def test_new_record_raises_type_error_for_a_generated_field_or_a_keyword_that_is
 @pytest.mark.parametrize(
     "record",
     [
-        pytest.param(EVIDENCE | {"kind": "probe", "source": "scrape"}, id="scraped-probe"),
+        pytest.param(PROBE | {"source": "scrape"}, id="scraped-probe"),
         pytest.param(EVIDENCE | {"record_id": "blueprint/host-1/" + "4" * 495}, id="512-character-record-id"),
         pytest.param(EVIDENCE | {"installation_id": "a" * 64, "path": "t" * 63 + "2"}, id="64-character-labels"),
         pytest.param(EVIDENCE | {"path": "test_2.b-c"}, id="label-punctuation"),
@@ -330,6 +353,8 @@ def test_new_record_raises_type_error_for_a_generated_field_or_a_keyword_that_is
             PASS_STARTED | {"kind": "context_started", "execution": {"context_id": "4242"}},
             id="context-started-with-only-a-context-id",
         ),
+        pytest.param(_with_http_status(400), id="http-status-400"),
+        pytest.param(_with_http_status(599), id="http-status-599"),
     ],
 )
 def test_a_record_at_the_edges_of_the_format_is_valid(record):
@@ -352,6 +377,11 @@ def test_a_record_at_the_edges_of_the_format_is_valid(record):
                 "field 'component' is required for evidence records",
                 "field 'status' is required for evidence records",
                 "field 'observed_at' is required for evidence records",
+                "field 'pass_id' is required for evidence records",
+                "field 'seq' is required for evidence records",
+                "field 'execution' is required for evidence records",
+                "field 'evidence_source' is required for evidence records",
+                "field 'counts' is required for evidence records",
             ],
             id="missing-fields",
         ),
@@ -382,7 +412,7 @@ def test_a_record_at_the_edges_of_the_format_is_valid(record):
             ],
             id="pass-started-without-pass-id-and-seq",
         ),
-        pytest.param(EVIDENCE | {"seq": 0}, ["field 'seq' is not allowed for evidence records"], id="seq-on-evidence"),
+        pytest.param(PROBE | {"seq": 0}, ["field 'seq' is not allowed for probe records"], id="seq-on-probe"),
         pytest.param(PASS_STARTED | {"config": "nightly run"}, [f"config {LABEL_FORMAT}"], id="config-with-space"),
         pytest.param(
             PASS_STARTED | {"config": TOKEN, "pass_id": PASSWORD_PAIR},
@@ -524,6 +554,19 @@ def test_a_record_at_the_edges_of_the_format_is_valid(record):
             id="context-started-without-execution",
         ),
         pytest.param(
+            EVIDENCE | {"evidence_source": TOKEN},
+            ["evidence_source contains credential-like text"],
+            id="credential-like-evidence-source",
+        ),
+        pytest.param(
+            EVIDENCE | {"counts": {"started": 1}},
+            ["counts has an undocumented name 'started'", "counts.observations_collected is required"],
+            id="pass-count-on-evidence",
+        ),
+        pytest.param(_with_http_status(399), [HTTP_STATUS_PROBLEM], id="http-status-399"),
+        pytest.param(_with_http_status(600), [HTTP_STATUS_PROBLEM], id="http-status-600"),
+        pytest.param(_with_http_status(503.0), [HTTP_STATUS_PROBLEM], id="float-http-status"),
+        pytest.param(
             CONTEXT_FINISHED | {"execution": "4242"}, ["execution must be an object"], id="execution-not-an-object"
         ),
         pytest.param(
@@ -626,7 +669,7 @@ class MixedKind(str, Enum):
 @pytest.mark.parametrize(
     "record",
     [
-        pytest.param({key: UnhashableStr(value) for key, value in EVIDENCE.items()}, id="unhashable-envelope"),
+        pytest.param({key: UnhashableStr(value) for key, value in PROBE.items()}, id="unhashable-envelope"),
         pytest.param(EVIDENCE | {"kind": MixedKind.EVIDENCE}, id="mixed-enum-kind"),
         pytest.param(PASS_FINISHED | {"reason": {"code": UnhashableStr("exception")}}, id="unhashable-reason-code"),
     ],

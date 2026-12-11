@@ -9,7 +9,9 @@ The orchestrator defines this interface; reporting implements it.
 from collections.abc import Mapping
 from typing import Protocol
 
+from attribution_blueprint.connectors import EvidenceCollector
 from attribution_blueprint.operations import Count, Stage
+from attribution_blueprint.result import ConnectorReport
 from attribution_blueprint.types import ExecutionContext
 
 
@@ -30,6 +32,14 @@ class PassObserver(Protocol):
 
     def context_started(self, ctx: ExecutionContext) -> None:
         """Processing of ``ctx`` began; it begins by collecting evidence."""
+        ...
+
+    def collected(self, collector: EvidenceCollector, report: ConnectorReport, error: Exception | None) -> None:
+        """``collector`` finished collecting evidence for the execution context being processed.
+
+        ``report`` is its connector report, and ``error`` the error that its collection raised, or None when it returned
+        or raised ``PartialCollectionError``.
+        """
         ...
 
     def entered(self, stage: Stage) -> None:
@@ -63,6 +73,9 @@ class _NoReporting:
         """Do nothing."""
 
     def context_started(self, ctx: ExecutionContext) -> None:
+        """Do nothing."""
+
+    def collected(self, collector: EvidenceCollector, report: ConnectorReport, error: Exception | None) -> None:
         """Do nothing."""
 
     def entered(self, stage: Stage) -> None:

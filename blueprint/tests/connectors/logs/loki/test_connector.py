@@ -498,17 +498,22 @@ def _page(mocker: MockerFixture, values):
 
 def test_one_failed_query_makes_the_collection_partial_and_keeps_the_rest(mocker):
     good = _page(mocker, [["1777636800000000000", "line"]])
-    conn = _loki(mocker, [good, requests.ConnectionError("refused")], ['{{job="a"}}', '{{job="b"}}'])
+    refused = requests.ConnectionError("refused")
+    conn = _loki(mocker, [good, refused], ['{{job="a"}}', '{{job="b"}}'])
+    conn.truncated = True
     with pytest.raises(PartialCollectionError, match="query 1: request failed: ConnectionError") as error:
         conn.collect(_ctx())
     assert str(error.value) == "query 1: request failed: ConnectionError"
     assert len(error.value.observations) == 1
+    assert (conn.truncated, conn.first_failure, refused.__traceback__) == (False, refused, None)
 
 
 def test_every_query_failing_fails_the_collection(mocker):
     conn = _loki(mocker, [requests.Timeout("slow"), requests.Timeout("slow")], ['{{job="a"}}', "{x}", '{{job="b"}}'])
+    conn.truncated, conn.first_failure = True, RuntimeError("earlier")
     with pytest.raises(requests.Timeout):
         conn.collect(_ctx())
+    assert (conn.not_queried, conn.truncated, conn.first_failure) == (False, False, None)
 
 
 def test_a_query_stopped_at_the_page_limit_is_truncated(mocker, monkeypatch):
@@ -518,9 +523,11 @@ def test_a_query_stopped_at_the_page_limit_is_truncated(mocker, monkeypatch):
     full = _page(mocker, [["1777637000000000000", "a"], ["1777636900000000000", "b"]])
     conn = _loki(mocker, [full], ['{{job="a"}}'])
     conn._limit = 2
+    conn.first_failure = RuntimeError("earlier")
     with pytest.raises(PartialCollectionError) as error:
         conn.collect(_ctx())
     assert len(error.value.observations) == 1
+    assert (conn.truncated, conn.first_failure) == (True, None)
 
 
 def test_a_page_limit_keeps_the_collection_truncated_when_another_query_fails(mocker, monkeypatch):
@@ -540,10 +547,12 @@ def test_a_later_page_that_fails_keeps_the_pages_already_read(mocker):
     full = _page(mocker, [["1777637000000000000", "a"], ["1777636900000000000", "b"]])
     conn = _loki(mocker, [full, requests.ConnectionError("refused")], ['{{job="a"}}'])
     conn._limit = 2
+    conn.first_failure = RuntimeError("earlier")
     with pytest.raises(PartialCollectionError) as error:
         conn.collect(_ctx())
     assert str(error.value) == "a later page request failed, so entries in its time range may be unread"
     assert len(error.value.observations) == 1
+    assert (conn.truncated, conn.first_failure) == (True, None)
 
 
 @pytest.mark.parametrize(
@@ -586,10 +595,13 @@ def test_only_a_query_set_whose_every_template_is_skipped_is_a_configuration_err
         MCAError, match="^no loki query template rendered: query 0 is missing 'a'; query 1 is missing 'b'$"
     ):
         conn.collect(_ctx())
+    assert conn.not_queried
 
 
 def test_an_empty_query_set_runs_no_query_and_returns_no_observations(mocker):
-    assert _loki(mocker, [], []).collect(_ctx()) == []
+    conn = _loki(mocker, [], [])
+    assert conn.collect(_ctx()) == []
+    assert conn.not_queried
 
 
 def test_an_unexpected_error_is_not_turned_into_partial_collection(mocker):

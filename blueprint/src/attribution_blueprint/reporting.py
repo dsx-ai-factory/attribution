@@ -20,13 +20,17 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from http import HTTPStatus
 from io import FileIO
 from time import monotonic_ns
 from typing import TYPE_CHECKING, Protocol, cast, runtime_checkable
 
+import requests
 from loguru import logger
 from opentelemetry import metrics
+from urllib3.exceptions import MaxRetryError, ReadTimeoutError
 
+from attribution_blueprint.connectors import EvidenceCollector
 from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.observer import NO_REPORTING, PassObserver
 from attribution_blueprint.operational_metrics import PassMetrics, RetainedGauge
@@ -34,10 +38,12 @@ from attribution_blueprint.operations import (
     LABEL_RULE,
     Component,
     Count,
+    EvidenceCount,
     ExecutionIdentity,
     InvalidRecordError,
     Kind,
     OperationalRecord,
+    Reason,
     ReasonCode,
     SkippedEventReason,
     Stage,
@@ -49,6 +55,7 @@ from attribution_blueprint.operations import (
     utc_timestamp,
     validate_record,
 )
+from attribution_blueprint.result import ConnectorReport
 from attribution_blueprint.types import ExecutionContext
 
 if TYPE_CHECKING:  # a run-time import would register the eca framework early and reorder the MCA help
@@ -66,6 +73,9 @@ _EXECUTION_KEYS = (
     ("attempt_id", "attempt_id"),
     ("cluster", "cluster"),
 )
+# The HTTP statuses of a source that did not allow a request, and of one that could not serve it then.
+_DENIED_STATUSES = frozenset({HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN})
+_UNAVAILABLE_STATUSES = frozenset({HTTPStatus.TOO_MANY_REQUESTS, *range(500, 600)})
 
 _meter = metrics.get_meter("attribution_blueprint")
 _dropped = _meter.create_counter(
@@ -498,6 +508,22 @@ class PassReporter:
         self._emit(Kind.CONTEXT_STARTED, "started", execution=self._execution.identity)
 
     @_contained
+    def collected(self, collector: EvidenceCollector, report: ConnectorReport, error: Exception | None) -> None:
+        """Report how the collection of one evidence source of the execution in processing ended, and why."""
+        if self._execution is None:  # its start failed before the execution was noted, so the record cannot name it
+            self._log.drop(InvalidRecordError())
+            return
+        status, reason = evidence_outcome(collector, report, error)
+        self._emit(
+            Kind.EVIDENCE,
+            status,
+            execution=self._execution.identity,
+            evidence_source=report["source"],
+            counts={EvidenceCount.OBSERVATIONS_COLLECTED: report["observation_count"]},
+            reason=reason,
+        )
+
+    @_contained
     def entered(self, stage: Stage) -> None:
         """Note the stage of the execution in processing."""
         self._enter(stage)
@@ -691,3 +717,60 @@ def error_code(error: BaseException) -> ReasonCode:
     if isinstance(error, TimeoutError | subprocess.TimeoutExpired):
         return ReasonCode.TIMEOUT
     return ReasonCode.EXCEPTION
+
+
+def evidence_outcome(
+    collector: EvidenceCollector, report: ConnectorReport, error: Exception | None
+) -> tuple[str, Reason | None]:
+    """Return the status and reason of the evidence record of one collection, from its report and error, if any."""
+    if error is not None:
+        return "collection_failed", _collection_reason(error)
+    if report["status"] == "partial" or collector.truncated:
+        if collector.first_failure is not None:
+            return "partial", _collection_reason(collector.first_failure)
+        return "partial", {"code": ReasonCode.TRUNCATED} if collector.truncated else None
+    if report["observation_count"] > 0:
+        return "ok", None
+    return "empty", {"code": ReasonCode.NOT_QUERIED} if collector.not_queried else None
+
+
+def _collection_reason(error: Exception) -> Reason:
+    """Return the reason of a collection that ``error`` failed, or made partial, with its HTTP error status, if any."""
+    return error_reason(collection_code(error), error, http_status=_http_status(error))
+
+
+def collection_code(error: Exception) -> ReasonCode:
+    """Return the reason code of an error that a collector raised, or of the first failure of a partial collection."""
+    status = _http_status(error)
+    if status in _DENIED_STATUSES:
+        return ReasonCode.PERMISSION_DENIED
+    if status in _UNAVAILABLE_STATUSES:
+        return ReasonCode.UNAVAILABLE
+    if isinstance(error, requests.Timeout) or _read_timed_out(error):
+        return ReasonCode.TIMEOUT
+    # RetryError: retries of HTTP 429, 502, 503 or 504 answers ran out. Python's ConnectionError: a source such as the
+    # Kubernetes API server could not be reached.
+    if isinstance(error, requests.ConnectionError | requests.exceptions.RetryError | ConnectionError):
+        return ReasonCode.UNAVAILABLE
+    if isinstance(error, MCAError):
+        return ReasonCode.CONFIGURATION
+    return error_code(error)
+
+
+def _http_status(error: Exception) -> int | None:
+    """Return the HTTP status of the source's response when ``error`` is a Requests error that carries one."""
+    response = error.response if isinstance(error, requests.RequestException) else None
+    return None if response is None else response.status_code
+
+
+def _read_timed_out(error: Exception) -> bool:
+    """Return True if ``error`` is a Requests connection error for a read that timed out.
+
+    Requests raises one when a read of the answer's body times out, and when urllib3 retried a read that timed out until
+    its retries ran out. Not for any urllib3 timeout: its errors for a refused connection or a failed name lookup are
+    timeouts by type too.
+    """
+    cause = error.args[0] if isinstance(error, requests.ConnectionError) and error.args else None
+    if isinstance(cause, MaxRetryError):
+        cause = cause.reason
+    return isinstance(cause, ReadTimeoutError)

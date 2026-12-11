@@ -33,6 +33,7 @@ Attribution output quality scales with the quantity and coverage of the logs the
 * With `previous = true` and no `container`, `kubectl_logs` counts a pod as read with no logs when any of its containers, including init and sidecar containers, has no previous terminated instance, even if another one has.
 * When a file's own permissions deny `local_file` reading it, or a directory's own permissions deny listing it, it logs a warning and skips it. It does the same for a `.jsonl` file with a line that is not JSON.
 * `local_file` keeps only the last `max_bytes` of each file, and does not log a warning when it cuts a file.
+* `loki` and `promql` do not read the `warnings` field of an answer, so an answer that says in `warnings` that it holds only part of the data, such as one from Thanos Query with partial response enabled, does not change their `status`.
 
 Each entry in `ingestion_reports` describes one connector's delivery to the Service:
 

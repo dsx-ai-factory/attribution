@@ -460,3 +460,13 @@ that reads single keys is unaffected. `analyze` now sets every key to `0`,
 and `last_run_summaries` to an empty list, when a pass starts. After a pass
 that raised before discovery returned, they used to keep the values of the
 pass before; now they are `0` and empty.
+
+## Log and metrics connectors declare not_queried, truncated and first_failure
+
+A log or metrics connector registered outside Blueprint must set
+`not_queried`, `truncated` and `first_failure`, which the `LogConnector` and
+`MetricsConnector` protocols declare. Without them, with `[reporting]` set,
+Blueprint drops and counts the
+[`evidence` record](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/operational_status.md#what-evidence-records-cover)
+of each collection by that connector that returns or raises
+`PartialCollectionError`.

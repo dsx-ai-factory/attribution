@@ -13,7 +13,7 @@ from requests.adapters import HTTPAdapter
 from requests.exceptions import RequestException
 from urllib3.util.retry import Retry
 
-from attribution_blueprint.connectors import request_failure_reason
+from attribution_blueprint.connectors import request_failure_reason, without_tracebacks
 from attribution_blueprint.connectors.auth import Auth
 from attribution_blueprint.connectors.cluster import query_cluster
 from attribution_blueprint.connectors.logs import log_observation, unix_ns
@@ -94,6 +94,8 @@ class VictoriaLogsConnector:
         self._node_field = node_field or None
         self._cluster_from_context = cluster_from_context
         self._auth = auth
+        self.not_queried, self.truncated = False, False
+        self.first_failure: Exception | None = None
 
         self._session = MeteredSession("victorialogs", (QUERY_PATH,))
         retry = Retry(
@@ -125,6 +127,11 @@ class VictoriaLogsConnector:
     def collect(self, context: ExecutionContext) -> list[Observation]:
         """Collect deduplicated entries within the workload window.
 
+        Each call first resets ``truncated`` and ``first_failure``, and keeps ``not_queried`` True until it sends a
+        query. It then sets ``truncated`` when a query may have left entries in its window unread, such as at the page
+        limit or when a later page failed, and ``first_failure`` to the error of the first query that failed while
+        another query answered. A later page that fails sets only ``truncated``.
+
         Args:
             context: Workload identity, nodes, cluster and collection interval.
 
@@ -136,6 +143,7 @@ class VictoriaLogsConnector:
             PartialCollectionError: Paging or a configured query was incomplete; retains available observations.
             RequestException: Every attempted query failed without returning a response.
         """
+        self.not_queried, self.truncated, self.first_failure = True, False, None
         start = assert_aware(context["start_time"], "start_time")
         end = assert_aware(context["end_time"], "end_time")
         start_ns = unix_ns(start)
@@ -186,6 +194,7 @@ class VictoriaLogsConnector:
                 skipped_templates += 1
                 continue
             query = self._inject_node_filter(query, nodes)
+            self.not_queried = False
             try:
                 query_rows, query_issues = self._query_window(query, start_ns, end_ns_excl)
             except RequestException as error:
@@ -205,6 +214,7 @@ class VictoriaLogsConnector:
             raise MCAError(f"no victorialogs query template rendered: {'; '.join(issues)}")
         if request_error is not None and not received_response:
             raise request_error
+        self.first_failure = without_tracebacks(request_error)
         return rows, issues
 
     def _context_query_kwargs(self, context: ExecutionContext) -> dict[str, str]:
@@ -315,6 +325,8 @@ class VictoriaLogsConnector:
             logger.warning(f"victorialogs: {issues[-1]}")
             truncations.add(QueryTruncation.PAGE_LIMIT)
         record_paginated_query("victorialogs", QUERY_PATH, entries=len(rows), pages=pages, truncations=truncations)
+        if truncations:
+            self.truncated = True
         return rows, issues
 
     def _inject_node_filter(self, query: str, nodes: list[str]) -> str:

@@ -721,15 +721,18 @@ Optional. With `installation_id` set, Blueprint writes
 [operational status records](./operational_status.md), each as one JSON line,
 for a log collector to read: a `pass_started` record at the start of each
 pass, a `heartbeat` record every `heartbeat_seconds` while the pass runs, a
-`context_started` record when processing of an execution begins and a
-`context_finished` record when it ends, and a `pass_finished` record when the
-pass ends, as
+`context_started` record when processing of an execution begins, an
+`evidence` record for each of its evidence sources once that source's
+collection ends, a `context_finished` record when processing of the execution
+ends, and a `pass_finished` record when the pass ends, as
 [Liveness and progress](./operational_status.md#liveness-and-progress),
-[What execution records cover](./operational_status.md#what-execution-records-cover)
+[What execution records cover](./operational_status.md#what-execution-records-cover),
+[What evidence records cover](./operational_status.md#what-evidence-records-cover)
 and
 [How Blueprint ends a pass](./operational_status.md#how-blueprint-ends-a-pass)
 describe. The records identify the installation, the pass and its
-configuration, and execution records also the execution, as
+configuration, execution and evidence records also the execution, and
+evidence records also the evidence source, as
 [How a record identifies what it describes](./operational_status.md#how-a-record-identifies-what-it-describes)
 explains. When neither the TOML file, the environment nor the CLI sets a
 reporting value, Blueprint writes no records and logs nothing about
