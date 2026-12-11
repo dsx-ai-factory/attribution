@@ -352,9 +352,9 @@ def test_an_interval_that_is_not_a_number_is_left_to_the_sdk_default(tmp_path, r
 @pytest.mark.parametrize(
     ("sacct", "returncode", "ended"),
     [
-        pytest.param("exit 0", 0, {"status": "no_work", "reason": "none", "stage": "none"}, id="no-matching-jobs"),
+        pytest.param("exit 0", 0, {"status": "no_work", "reason": "", "stage": ""}, id="no-matching-jobs"),
         pytest.param(
-            CTRL_C_IN_DISCOVERY, -2, {"status": "interrupted", "reason": "none", "stage": "discover"}, id="ctrl-c"
+            CTRL_C_IN_DISCOVERY, -2, {"status": "interrupted", "reason": "", "stage": "discover"}, id="ctrl-c"
         ),
     ],
 )

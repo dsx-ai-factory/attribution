@@ -85,9 +85,7 @@ def _labelled(reader, installation: str) -> list[tuple[str, dict]]:
 @pytest.mark.parametrize(
     ("sacct", "installation", "ended"),
     [
-        pytest.param(
-            "exit 0", "no-work", {"status": "no_work", "reason": "none", "stage": "none"}, id="no-matching-jobs"
-        ),
+        pytest.param("exit 0", "no-work", {"status": "no_work", "reason": "", "stage": ""}, id="no-matching-jobs"),
         pytest.param(
             None, "no-sacct", {"status": "failed", "reason": "missing_file", "stage": "discover"}, id="sacct-missing"
         ),
@@ -115,7 +113,7 @@ def test_each_discovery_outcome_is_counted_once_under_the_status_reason_and_stag
             {"p": IDS},
             _mixed_outcomes,
             "mixed",
-            {"status": "partial", "reason": "contexts_failed", "stage": "none"},
+            {"status": "partial", "reason": "contexts_failed", "stage": ""},
             id="mixed-outcomes",
         ),
     ],
@@ -175,7 +173,10 @@ def test_pass_metrics_carry_only_bounded_labels_and_no_identifier_or_unlabelled_
     }
     assert keys == {"installation", "config", "status", "reason", "outcome", "stage"}
     assert {attributes["config"] for _, attributes in labelled} == {""}
-    assert all(is_label(value) for _, attributes in labelled for key, value in attributes.items() if key != "config")
+    unlabelled = {
+        (key, value) for _, attributes in labelled for key, value in attributes.items() if not is_label(value)
+    }
+    assert unlabelled == {("config", ""), ("reason", ""), ("stage", "")}  # the records of the pass have none of them
 
 
 def test_passes_whose_records_cannot_be_built_set_no_pass_metric(cli_env, reader, tmp_path, mocker):
@@ -198,7 +199,7 @@ def test_a_configuration_that_never_ran_is_counted_skipped_and_moves_no_time(cli
     never_ran = {"installation": "never-ran", "config": "b"}
     [skipped] = metric_points(PASSES, **never_ran)
     assert (skipped.attributes, skipped.value) == (
-        {"installation": "never-ran", "config": "b", "status": "skipped", "reason": "none", "stage": "none"},
+        {"installation": "never-ran", "config": "b", "status": "skipped", "reason": "", "stage": ""},
         1,
     )
     assert (metric_points(LAST_STARTED, **never_ran), metric_points(LAST_FINISHED, **never_ran)) == ([], [])

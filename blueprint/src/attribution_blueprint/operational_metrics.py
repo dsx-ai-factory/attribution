@@ -6,7 +6,7 @@
 Blueprint records them only when reporting is on (``[reporting] installation_id``); they reach a backend only when a
 metrics export is on. The instruments are process-global, as every OpenTelemetry instrument is. Their labels are
 limited to installation, config, status, reason, outcome and stage, whose values are labels or documented codes, with
-config empty for a pass whose records carry no config, so identifiers stay in the records.
+config, reason and stage empty when the records carry none, so identifiers stay in the records.
 """
 
 import threading
@@ -19,8 +19,6 @@ from opentelemetry.metrics import CallbackOptions, Observation
 
 from attribution_blueprint.operations import STATUSES_BY_KIND, Count, Kind, OperationalRecord, SkippedEventReason, Stage
 
-# The label value for a field that the pass_finished record leaves out.
-NO_VALUE = "none"
 # The outcomes of an execution whose processing ended, as its counts name them.
 _OUTCOMES = tuple(sorted(STATUSES_BY_KIND[Kind.CONTEXT_FINISHED]))
 # The counts of a pass before its first execution starts; discovered is None until discovery returns.
@@ -186,8 +184,8 @@ class PassMetrics:
         """
         status = record["status"]
         reason = record.get("reason")
-        reason_label = NO_VALUE if reason is None else reason["code"]
-        stage_label = record.get("stage", NO_VALUE)
+        reason_label = "" if reason is None else reason["code"]
+        stage_label = record.get("stage", "")
         _passes.add(1, {**self._labels, "status": status, "reason": reason_label, "stage": stage_label})
         _last_finished.set(time.time(), {**self._labels, "status": status})
         self._show_counts(record["counts"])
@@ -198,7 +196,7 @@ class PassMetrics:
 
     def skipped(self) -> None:
         """Count the pass of a configuration that never ran. It sets no time, since the pass never started."""
-        _passes.add(1, {**self._labels, "status": "skipped", "reason": NO_VALUE, "stage": NO_VALUE})
+        _passes.add(1, {**self._labels, "status": "skipped", "reason": "", "stage": ""})
 
     def _show_counts(self, counts: Mapping[str, int | None]) -> None:
         """Show the pass's counts, and its remaining work and the age of that work when ``discovered`` is measured."""

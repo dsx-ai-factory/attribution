@@ -862,10 +862,14 @@ On the built-in scrape endpoint they are `attribution_passes_total`,
 | Label | Value |
 | --- | --- |
 | `installation` | The `installation_id` of the records |
-| `config` | The `config` of the records, or empty when the records have none: without a configuration file, or when its name is not a label. Prometheus treats an empty label as absent |
+| `config` | The `config` of the records. They have none without a configuration file, or when its name is not a label |
 | `status` | The status of the `pass_finished` record: `succeeded`, `partial`, `failed`, `interrupted`, `no_work` or `skipped`, as [How a pass ends](./operational_status.md#how-a-pass-ends) defines them |
-| `reason` | The [reason code](./operational_status.md#reason-codes) of the `pass_finished` record, or `none` when it has none |
-| `stage` | The stage of the `pass_finished` record: `discover`, `collect`, `attribute` or `output`, or `none` when it has none |
+| `reason` | The [reason code](./operational_status.md#reason-codes) of the `pass_finished` record |
+| `stage` | The stage of the `pass_finished` record: `discover`, `collect`, `attribute` or `output` |
+
+`config`, `reason` and `stage` are empty when the records have none, such as
+`reason` for a pass that succeeded. Prometheus treats an empty label as absent,
+so `reason=""` selects the passes without a reason code.
 
 The metrics carry no `path`, pass ID or other value that changes from run to
 run; the records carry those. Each installation and configuration has one
