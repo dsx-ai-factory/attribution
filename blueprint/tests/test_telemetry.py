@@ -329,7 +329,7 @@ nothing = {"discovered": 0, "started": 0, "attributed": 0, "succeeded": 0, "fail
 skipped_events = {"filtered": 1, "malformed": 0, "redeliveries": 0, "superseded": 0}
 pass_metrics.finished({"status": "no_work", "counts": nothing, "skipped_events": skipped_events, "stage_ms": {"discover": 5}})
 # a running pass, with work left
-PassMetrics(installation="site-a", config="nightly").progressed({**nothing, "discovered": 1})
+PassMetrics(installation="site-a", config="nightly").progressed({**nothing, "discovered": 1}, 0.0)
 with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/metrics", timeout=5) as response:
     print(response.read().decode())
 """,
@@ -356,6 +356,7 @@ with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/metrics", tim
         "attribution_passes_total",
         "attribution_pass_last_started_timestamp_seconds",
         "attribution_pass_last_finished_timestamp_seconds",
+        "attribution_pass_last_progress_timestamp_seconds",
         "attribution_contexts_discovered",
         "attribution_contexts_started",
         "attribution_contexts_finished",

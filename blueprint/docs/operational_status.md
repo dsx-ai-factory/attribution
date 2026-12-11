@@ -42,14 +42,15 @@ This page defines the record format. Its values and code are in
 
 When `[reporting] installation_id` is set, as
 [`[reporting]`](./CONFIGURATION.md#reporting) describes, Blueprint writes a
-`pass_started` record at the start of each pass, a `context_started` record
-when processing of an execution begins and a `context_finished` record when it
-ends, and a `pass_finished` record when the pass ends. It writes no other kind
-of record.
+`pass_started` record at the start of each pass, `heartbeat` records while the
+pass runs, a `context_started` record when processing of an execution begins
+and a `context_finished` record when it ends, and a `pass_finished` record
+when the pass ends. It writes no other kind of record.
 [How Blueprint ends a pass](#how-blueprint-ends-a-pass) gives the
-`pass_finished` record of each way that a pass ends, and
+`pass_finished` record of each way that a pass ends,
 [What execution records cover](#what-execution-records-cover) what the
-execution records say. With metrics on, Blueprint also counts each
+execution records say, and [Liveness and progress](#liveness-and-progress)
+what the heartbeats tell. With metrics on, Blueprint also counts each
 `pass_finished` record in `attribution.passes`, labelled with its status,
 reason code and stage, as [Pass metrics](./CONFIGURATION.md#pass-metrics)
 describes.
@@ -74,8 +75,9 @@ The fields that a record requires and allows depend on its kind. Refer to
 | `seq` | Position of the record among the records of its pass, from `0`. |
 | `config` | Name of the configuration that the pass runs: its TOML file name without `.toml`. |
 | `execution` | The identity of the execution that the record describes, as its execution context gives it. Refer to [How a record identifies what it describes](#how-a-record-identifies-what-it-describes). |
-| `stage` | A stage of a pass. Refer to [Stages](#stages), to [How a pass ends](#how-a-pass-ends) for the stage of a `pass_finished` record, and to [What execution records cover](#what-execution-records-cover) for the stage of a `context_finished` record. |
+| `stage` | A stage of a pass. Refer to [Stages](#stages), to [Liveness and progress](#liveness-and-progress) for the stage of a `heartbeat` record, to [How a pass ends](#how-a-pass-ends) for the stage of a `pass_finished` record, and to [What execution records cover](#what-execution-records-cover) for the stage of a `context_finished` record. |
 | `stage_ms` | Milliseconds spent in each stage, by name. Refer to [Stage durations](#stage-durations). |
+| `progress_at` | When the pass last progressed, by the producer's clock. Refer to [Liveness and progress](#liveness-and-progress). |
 | `counts` | Counts of the executions of the pass, by name, each `null` when the producer could not measure it. Refer to [Counts](#counts). |
 | `skipped_events` | Counts of the events that the discovery of the pass read and did not return on purpose, by reason, each `null` when the producer could not measure it. Refer to [Skipped events](#skipped-events). |
 | `duration_ms` | In a `pass_finished` record, milliseconds from the start of the pass, which its `pass_started` record marks, to its end. In a `context_finished` record, milliseconds from the start of processing of the execution, which its `context_started` record marks, to its end. Measured with a monotonic clock, so a change of the wall clock does not change it. |
@@ -126,9 +128,9 @@ Value formats:
   [stages](#stages). `reason` has `code` and, optionally, `details`, and
   `details` has `error_type` only. `execution` has `context_id` and,
   optionally, `scheduler`, `job_id`, `attempt_id` and `cluster`.
-- Timestamps (`observed_at`) are UTC with exactly millisecond precision, in
-  the form `YYYY-MM-DDTHH:MM:SS.mmmZ`, such as `2026-11-10T08:00:00.000Z`, so
-  they sort correctly as text.
+- Timestamps (`observed_at`, `progress_at`) are UTC with exactly millisecond
+  precision, in the form `YYYY-MM-DDTHH:MM:SS.mmmZ`, such as
+  `2026-11-10T08:00:00.000Z`, so they sort correctly as text.
   `utc_timestamp` formats a moment this way, cutting any finer fraction of a
   second. It raises `InvalidTimestampError` for a moment without a UTC offset,
   or one outside the years 1 to 9999 in UTC.
@@ -143,7 +145,7 @@ each required field that is missing.
 | --- | --- | --- |
 | Every kind | `schema_version`, `record_id`, `kind`, `installation_id`, `component`, `source`, `status`, `observed_at` | `path` |
 | `pass_started` | `pass_id`, `seq` | `config` |
-| `heartbeat` | None | None |
+| `heartbeat` | `pass_id`, `seq`, `stage` | `config`, `progress_at`, `counts` |
 | `context_started` | `pass_id`, `seq`, `execution` | `config` |
 | `context_finished` | `pass_id`, `seq`, `execution`, `stage`, `stage_ms`, `duration_ms` | `config`, `reason` |
 | `evidence` | None | None |
@@ -159,9 +161,9 @@ each required field that is missing.
   and the component that the record describes. `path` is optional metadata on
   the scope of the processing, such as `production` or `test`, and is not part
   of that identity.
-- `pass_started`, `context_started`, `context_finished` and `pass_finished`
-  records also identify their pass. A pass is one configuration processed once
-  by one invocation of Blueprint, so an
+- `pass_started`, `heartbeat`, `context_started`, `context_finished` and
+  `pass_finished` records also identify their pass. A pass is one
+  configuration processed once by one invocation of Blueprint, so an
   invocation with several configurations runs several passes. A run of
   attribution, in the sense of one processing cycle with a start, an end and
   an outcome, is a pass, and [How a pass ends](#how-a-pass-ends) gives how it
@@ -172,9 +174,10 @@ each required field that is missing.
     `0`. It orders the records of one pass only, never the records of
     different passes. A gap in `seq` means that a record of the pass is
     missing. Blueprint writes the `pass_started` record of a pass with `seq`
-    `0`, and each later record of the pass, its execution records and then its
-    `pass_finished` record, with the next `seq`. A pass whose configuration
-    never ran has only its `pass_finished` record, with `seq` `0`.
+    `0`, and each later record of the pass, its heartbeats and execution
+    records and then its `pass_finished` record, with the next `seq`. A pass
+    whose configuration never ran has only its `pass_finished` record, with
+    `seq` `0`.
   - `config` is the configuration's TOML file name without `.toml`, such as
     `hourly` for `hourly.toml`. It is absent when the pass runs without a
     configuration file, or when the name is not a label or contains
@@ -276,14 +279,12 @@ of it by less than one millisecond for each stage given.
 - In a `context_finished` record, `stage_ms` covers that execution, from its
   `context_started` record to its end: `collect`, then `attribute` and
   `output` if it reached them.
-- In a `pass_finished` record, `stage_ms` covers the whole pass: `discover`
-  until the first execution starts, then the stage of the execution in
-  processing, and after an execution ends, the stage that it ended in until
-  the next execution starts. While the pass closes its outputs, which can
-  flush them, it is in `output`. The pass closes its outputs after its last
-  execution, even when it had none, but not when it stops during discovery,
-  because discovery raised an exception, such as an error or an interrupt. A
-  `skipped` record has no `stage_ms`.
+- In a `pass_finished` record, `stage_ms` covers the whole pass, each moment
+  in the stage that a heartbeat would report then, as
+  [Liveness and progress](#liveness-and-progress) gives it. The pass closes its
+  outputs after its last execution, even when it had none, but not when it
+  stops during discovery, because discovery raised an exception, such as an
+  error or an interrupt. A `skipped` record has no `stage_ms`.
 
 Closing the outputs does not change the `stage` of a `pass_finished` record:
 it stays the stage where the pass stopped.
@@ -348,15 +349,15 @@ skip reason, and `validate_record` rejects one that leaves a name out. A
 `pass_finished` record without `counts`, such as that of a `skipped` pass, has
 no counts.
 
-`skipped_events` follows `discovered`: a pass that reads Kafka gives each skip
-reason as `null` when `discovered` is `null`, such as when discovery failed or
-did not complete. It also gives a reason as `null` when an adapter that counts
-skipped events leaves that reason out of its `last_discovery_stats` or gives it
-a count that is not an integer from 0 to 2^53 - 1, such as `-1`, `True` or
-`False`, and still gives the other reasons as their counts. When that
-`last_discovery_stats` is not a mapping, every reason is `null`. A pass whose
-execution context adapter counts no skipped events, such as Slurm, Kueue or
-KAI, has no `skipped_events`.
+`skipped_events` follows `discovered` in the `pass_finished` record: the
+`pass_finished` record of a pass that reads Kafka gives each skip reason as
+`null` when `discovered` is `null`, such as when discovery failed or did not
+complete. It also gives a reason as `null` when an adapter that counts skipped
+events leaves that reason out of its `last_discovery_stats` or gives it a count
+that is not an integer from 0 to 2^53 - 1, such as `-1`, `True` or `False`, and
+still gives the other reasons as their counts. When that `last_discovery_stats`
+is not a mapping, every reason is `null`. A pass whose execution context adapter
+counts no skipped events, such as Slurm, Kueue or KAI, has no `skipped_events`.
 
 ## Reason codes
 
@@ -396,7 +397,8 @@ comes first, then incomplete discovery, then the counts.
 A `pass_started` record without a `pass_finished` record of the same pass
 says only that the pass started: the pass may still be running, or may have
 ended without a `pass_finished` record, such as when its process was killed.
-It does not mean that the pass succeeded.
+It does not mean that the pass succeeded. The heartbeats of the pass tell
+these apart, as [Liveness and progress](#liveness-and-progress) explains.
 
 ## How Blueprint ends a pass
 
@@ -465,6 +467,50 @@ Ctrl-C, and SIGTERM or SIGKILL leave the execution in processing with its
 [How Blueprint ends a pass](#how-blueprint-ends-a-pass) gives the
 `pass_finished` record of each.
 
+## Liveness and progress
+
+While a pass runs, Blueprint writes a `heartbeat` record every
+[`heartbeat_seconds`](./CONFIGURATION.md#reporting), 60 seconds by default,
+from the start of the pass until its `pass_finished` record, and one more when
+discovery returns. No heartbeat of a pass follows its `pass_finished` record.
+
+| Field | In a `heartbeat` record |
+| --- | --- |
+| `stage` | The stage of the pass when the heartbeat is written: `discover` until its first execution starts, then the stage of the execution in processing. After an execution ends, the stage that it ended in, until the next execution starts, and `output` while the pass closes its outputs. |
+| `progress_at` | When the pass last progressed: discovery returned, an execution entered a stage, or an execution finished. Writing a heartbeat does not move it. |
+| `counts` | The counts of the pass when it last progressed, with the meanings of a `pass_finished` record: `discovered` is `null` when discovery did not complete. A heartbeat has no `skipped_events`. |
+
+Before discovery returns, the pass has not progressed, so a heartbeat has no
+`progress_at`, `discovered` is `null`, and the other counts are 0.
+
+Read the heartbeats of a pass against its `progress_at`:
+
+- Heartbeats arrive and `progress_at` moves: the pass is running and
+  advancing.
+- Heartbeats arrive and `progress_at` stays the same: the pass is running and
+  not advancing.
+- The counts of the latest heartbeat give the work left when the pass last
+  progressed: `discovered` − (`attributed` + `failed` + `conflicted`).
+- Neither a `pass_finished` record nor a heartbeat arrives for well over
+  `heartbeat_seconds`, plus the delay of your log collection: the process
+  stopped without reporting how the pass ended, or it cannot report the pass,
+  such as when its records cannot be written.
+
+### Runs that Blueprint cannot report
+
+Blueprint writes no record for these runs, so it cannot report them:
+
+- A cron or scrontab entry that did not run.
+- A Kubernetes CronJob run that was skipped, such as under
+  `concurrencyPolicy: Forbid`.
+- A batch job that was cancelled before it ran.
+- A configuration that fails before its pass starts, as
+  [How Blueprint ends a pass](#how-blueprint-ends-a-pass) gives, or a command
+  with an invalid argument.
+
+Detecting these needs a check outside Blueprint that expects the records of a
+pass on a schedule.
+
 ## Examples
 
 A pass of the configuration `hourly.toml` starts:
@@ -517,7 +563,7 @@ seconds in `collect` and 4.18 seconds in `attribute`:
   "status": "failed",
   "observed_at": "2026-11-10T08:00:52.300Z",
   "pass_id": "9c41e7b2d05f4a8e8b3f6a2c1d7e0f93",
-  "seq": 6,
+  "seq": 7,
   "config": "hourly",
   "execution": {
     "context_id": "sluid-7f3a9c2e",
@@ -537,10 +583,40 @@ seconds in `collect` and 4.18 seconds in `attribute`:
 }
 ```
 
-An interrupt, such as Ctrl-C, then stops the pass while it attributes its
-sixth execution. Discovery returned 10 executions: 4 results reached an
-output, 1 execution failed, 1 was in processing and 4 were waiting. The pass
-closes its outputs, and the execution in processing gets no
+Three minutes after its start, the same pass is attributing its sixth
+execution, which entered the `attribute` stage at `progress_at`. Discovery
+returned 10 executions: 4 results reached an output, 1 execution failed, 1 is
+in processing and 4 are waiting:
+
+```json
+{
+  "schema_version": "1",
+  "record_id": "3f8a1c6e2b9d4f07a5c4e1d2b3a6f890",
+  "kind": "heartbeat",
+  "installation_id": "example-slurm",
+  "component": "blueprint",
+  "path": "production",
+  "source": "report",
+  "status": "running",
+  "observed_at": "2026-11-10T08:03:00.000Z",
+  "pass_id": "9c41e7b2d05f4a8e8b3f6a2c1d7e0f93",
+  "seq": 15,
+  "config": "hourly",
+  "stage": "attribute",
+  "progress_at": "2026-11-10T08:02:41.125Z",
+  "counts": {
+    "discovered": 10,
+    "started": 6,
+    "attributed": 4,
+    "succeeded": 4,
+    "failed": 1,
+    "conflicted": 0
+  }
+}
+```
+
+An interrupt, such as Ctrl-C, then stops the pass while it attributes the same
+execution. The pass closes its outputs, and the execution gets no
 `context_finished` record:
 
 ```json
@@ -555,7 +631,7 @@ closes its outputs, and the execution in processing gets no
   "status": "interrupted",
   "observed_at": "2026-11-10T08:03:20.500Z",
   "pass_id": "9c41e7b2d05f4a8e8b3f6a2c1d7e0f93",
-  "seq": 12,
+  "seq": 16,
   "config": "hourly",
   "stage": "attribute",
   "stage_ms": {
@@ -592,7 +668,7 @@ discovery returns no executions:
   "status": "no_work",
   "observed_at": "2026-11-10T09:00:01.250Z",
   "pass_id": "4e7b2c9a1d5f4b3e9c8a6d2f0b1e7c35",
-  "seq": 1,
+  "seq": 2,
   "config": "events",
   "counts": {
     "discovered": 0,

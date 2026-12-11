@@ -58,6 +58,13 @@ PASS_FINISHED = PASS_STARTED | {
     "counts": COUNTS,
     "reason": {"code": "exception", "details": {"error_type": "OSError"}},
 }
+HEARTBEAT = PASS_STARTED | {
+    "kind": "heartbeat",
+    "status": "running",
+    "seq": 1,
+    "stage": "collect",
+    "progress_at": "2026-11-10T07:59:59.000Z",
+}
 EXECUTION = {"context_id": "4242", "scheduler": "slurm", "job_id": "4242", "attempt_id": "a-1", "cluster": "west"}
 # The execution stopped in its attribute stage, without a verdict.
 CONTEXT_FINISHED = PASS_STARTED | {
@@ -69,6 +76,15 @@ CONTEXT_FINISHED = PASS_STARTED | {
     "stage_ms": {"collect": 30, "attribute": 20},
     "duration_ms": 50,
     "reason": {"code": "verdict_failed"},
+}
+# The arguments of new_record for a valid heartbeat.
+RUNNING = {
+    "installation_id": "example-slurm",
+    "component": Component.BLUEPRINT,
+    "status": "running",
+    "pass_id": "p1",
+    "seq": 1,
+    "stage": "discover",
 }
 UNKNOWN_KIND_PROBLEM = (
     "kind must be one of ['context_finished', 'context_started', 'delivery', 'evidence', 'heartbeat', 'pass_finished', "
@@ -122,7 +138,7 @@ def _documented_values(heading: str, field: str | None) -> list[str]:
 def test_the_reference_page_examples_are_records_of_the_documented_format():
     examples = re.findall(r"```json\n(.*?)```", REFERENCE.read_text(), flags=re.S)
 
-    assert [validate_record(json.loads(example)) for example in examples] == [[], [], [], [], []]
+    assert [validate_record(json.loads(example)) for example in examples] == [[], [], [], [], [], []]
 
 
 def test_reference_page_record_fields_match_the_record_type():
@@ -208,15 +224,14 @@ def test_reference_page_sources_match_the_sources_of_each_kind():
 
 def test_new_record_generates_the_envelope_and_adds_no_path():
     before = datetime.now(UTC)
-    running = {"installation_id": "example-slurm", "component": Component.BLUEPRINT, "status": "running"}
 
-    first, second = new_record(Kind.HEARTBEAT, **running), new_record(Kind.HEARTBEAT, **running)
+    first, second = new_record(Kind.HEARTBEAT, **RUNNING), new_record(Kind.HEARTBEAT, **RUNNING)
     record_id, observed_at = first.pop("record_id"), first.pop("observed_at")
 
     # The enum members dump as their values.
     assert json.dumps(first) == (
         '{"schema_version": "1", "kind": "heartbeat", "installation_id": "example-slurm", "component": "blueprint", '
-        '"source": "report", "status": "running"}'
+        '"source": "report", "status": "running", "pass_id": "p1", "seq": 1, "stage": "discover"}'
     )
     assert re.fullmatch(r"[0-9a-f]{32}", record_id)
     assert record_id != second["record_id"]
@@ -230,6 +245,7 @@ def test_new_record_generates_the_envelope_and_adds_no_path():
         pytest.param(
             Kind.PASS_FINISHED,
             {
+                "status": "failed",
                 "path": "test",
                 "observed_at": "2026-01-02T03:04:05.006Z",
                 "pass_id": "p1",
@@ -244,19 +260,20 @@ def test_new_record_generates_the_envelope_and_adds_no_path():
             },
             id="pass-finished",
         ),
+        pytest.param(Kind.HEARTBEAT, RUNNING | {"progress_at": "2026-11-10T07:59:59.000Z"}, id="heartbeat"),
     ],
 )
 def test_new_record_keeps_the_optional_fields_it_is_given(kind, given):
-    failed = {"installation_id": "example-slurm", "component": Component.BLUEPRINT, "status": "failed"}
+    producer = {"installation_id": "example-slurm", "component": Component.BLUEPRINT}
 
-    assert new_record(kind, **failed, **given).items() >= given.items()
+    assert new_record(kind, **producer | given).items() >= given.items()
 
 
 def test_new_record_raises_the_problems_of_the_fields_it_is_given():
     given = {"source": "probe", "status": "ok", "path": "", "observed_at": ""}
 
     with pytest.raises(InvalidRecordError) as raised:
-        new_record("heartbeat", installation_id="example-slurm", component="blueprint", **given)
+        new_record("heartbeat", **RUNNING | given)
 
     assert str(raised.value) == (
         "status must be one of ['running'] for heartbeat records; "
@@ -385,6 +402,20 @@ def test_a_record_at_the_edges_of_the_format_is_valid(record):
                 "field 'seq' is required for pass_finished records",
             ],
             id="pass-finished-without-pass-id-and-seq",
+        ),
+        pytest.param(
+            {k: v for k, v in HEARTBEAT.items() if k not in ("pass_id", "seq", "stage")},
+            [
+                "field 'pass_id' is required for heartbeat records",
+                "field 'seq' is required for heartbeat records",
+                "field 'stage' is required for heartbeat records",
+            ],
+            id="heartbeat-without-pass-id-seq-and-stage",
+        ),
+        pytest.param(
+            HEARTBEAT | {"progress_at": "2026-11-10T07:59:59Z"},
+            ["progress_at must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp"],
+            id="progress-at-without-milliseconds",
         ),
         pytest.param(
             PASS_FINISHED | {"stage": "deliver"},

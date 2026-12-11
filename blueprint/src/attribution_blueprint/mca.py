@@ -55,7 +55,7 @@ if "workload" not in _registry._FRAMEWORKS:
 if "reporting" not in _registry._FRAMEWORKS:
     _registry.register_framework(
         name="reporting",
-        direct_params={"installation_id": _PARAM, "path": _PARAM, "log_file": _PARAM},
+        direct_params={"installation_id": _PARAM, "path": _PARAM, "log_file": _PARAM, "heartbeat_seconds": _PARAM},
     )
 
 # Auto-discover every connector package under attribution_blueprint.connectors.
