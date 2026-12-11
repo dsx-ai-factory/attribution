@@ -19,6 +19,9 @@ from typing import Any, Optional, cast
 
 LiteralScore = tuple[Optional[str], float]
 
+# Shortest literal worth indexing; shorter ones hit too many lines to filter anything.
+MIN_LITERAL_LENGTH = 4
+
 
 def extract_literals_from_regex(pattern: str) -> list[str]:
     """
@@ -151,6 +154,19 @@ def required_literal_covers(pattern: str) -> list[frozenset[str]]:
     return sorted(_covers_from_parsed(parsed), key=_cover_strength, reverse=True)
 
 
+def has_required_literal(pattern: str, min_length: int = MIN_LITERAL_LENGTH) -> bool:
+    """
+    Say whether every match of the pattern contains a literal at least min_length long.
+
+    True when some set from required_literal_covers holds only literals of at
+    least min_length characters, so each alternative of a branch has one.
+
+    Raises:
+        re.error: If the pattern is not a valid regex
+    """
+    return any(min(len(lit) for lit in cover) >= min_length for cover in required_literal_covers(pattern))
+
+
 def _covers_from_parsed(parsed: Any) -> list[frozenset[str]]:
     """Return the literal sets that a match of this parsed sequence must hit."""
     covers: list[frozenset[str]] = []
@@ -159,13 +175,19 @@ def _covers_from_parsed(parsed: Any) -> list[frozenset[str]]:
         if op == sre_constants.LITERAL:
             current += chr(av)
             continue
+        alternatives = av[1] if op == sre_constants.BRANCH else []
+        if alternatives and current:
+            # The parser moves a prefix shared by every alternative out of the
+            # branch, so `INFO|INIT` arrives as `IN` then `FO|IT`; this puts it back.
+            prefix = [(sre_constants.LITERAL, ord(ch)) for ch in current]
+            alternatives = [prefix + list(alternative) for alternative in alternatives]
         if current:
             covers.append(frozenset({current}))
             current = ""
         if op == sre_constants.SUBPATTERN:
             covers.extend(_covers_from_parsed(av[-1]))
         elif op == sre_constants.BRANCH:
-            branch_covers = [_covers_from_parsed(branch) for branch in av[1]]
+            branch_covers = [_covers_from_parsed(branch) for branch in alternatives]
             if all(branch_covers):
                 # Each alternative contributes its own strongest set, so the
                 # union is hit by whichever alternative matched.

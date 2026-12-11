@@ -374,7 +374,7 @@ gamma = {{ type = "interesting_node", symptom = "gamma int" }}
 
 [[extractor]]
 name = "HC"
-match_re = "HC (?P<check>\\\\w+)"
+match_re = "\\\\[HC\\\\] (?P<check>\\\\w+)"
 emit = {{ type = "catalog_lookup", catalog = "hc", key = "check", derived_rule = "HC/{{key}}", not_found = "none" }}
 {cases}
 """
@@ -383,9 +383,9 @@ emit = {{ type = "catalog_lookup", catalog = "hc", key = "check", derived_rule =
 def test_partial_row_coverage_names_uncovered_row(tmp_path):
     cases = """
 [[extractor.cases]]
-line = "HC alpha"
+line = "[HC] alpha"
 [[extractor.cases]]
-line = "HC beta"
+line = "[HC] beta"
 """
     with pytest.raises(LoadError, match="row:gamma"):
         load_toml_rules(RuleLoader(), _write(tmp_path, _THREE_ROW.format(cases=cases)))
@@ -394,13 +394,13 @@ line = "HC beta"
 def test_all_rows_plus_not_found_covers(tmp_path):
     cases = """
 [[extractor.cases]]
-line = "HC alpha"
+line = "[HC] alpha"
 [[extractor.cases]]
-line = "HC beta"
+line = "[HC] beta"
 [[extractor.cases]]
-line = "HC gamma"
+line = "[HC] gamma"
 [[extractor.cases]]
-line = "HC unknown_check"
+line = "[HC] unknown_check"
 """
     added = load_toml_rules(RuleLoader(), _write(tmp_path, _THREE_ROW.format(cases=cases)))
     assert "HC" in added
@@ -409,11 +409,11 @@ line = "HC unknown_check"
 def test_missing_not_found_case_fails(tmp_path):
     cases = """
 [[extractor.cases]]
-line = "HC alpha"
+line = "[HC] alpha"
 [[extractor.cases]]
-line = "HC beta"
+line = "[HC] beta"
 [[extractor.cases]]
-line = "HC gamma"
+line = "[HC] gamma"
 """
     with pytest.raises(LoadError, match="not_found"):
         load_toml_rules(RuleLoader(), _write(tmp_path, _THREE_ROW.format(cases=cases)))
@@ -429,15 +429,15 @@ gamma = { type = "interesting_node", symptom = "gamma int" }
 
 [[extractor]]
 name = "HC"
-match_re = "HC (?P<check>\\\\w+)"
+match_re = "\\\\[HC\\\\] (?P<check>\\\\w+)"
 emit = { type = "catalog_lookup", catalog = "hc", key = "check", not_found = "none" }
 untested_rows = ["gamma"]
 [[extractor.cases]]
-line = "HC alpha"
+line = "[HC] alpha"
 [[extractor.cases]]
-line = "HC beta"
+line = "[HC] beta"
 [[extractor.cases]]
-line = "HC unknown_check"
+line = "[HC] unknown_check"
 """
     added = load_toml_rules(RuleLoader(), _write(tmp_path, toml))
     assert "HC" in added
@@ -451,7 +451,7 @@ alpha = { type = "bad_node", symptom = "alpha bad" }
 
 [[extractor]]
 name = "HC"
-match_re = "HC (?P<check>\\\\w+)"
+match_re = "\\\\[HC\\\\] (?P<check>\\\\w+)"
 emit = { type = "catalog_lookup", catalog = "hc", key = "check", not_found = "none" }
 """
     with pytest.raises(LoadError):
@@ -471,13 +471,13 @@ gamma = { type = "interesting_node", symptom = "gamma int" }
 
 [[extractor]]
 name = "HC"
-match_re = "HC (?P<check>\\\\w+)"
+match_re = "\\\\[HC\\\\] (?P<check>\\\\w+)"
 emit = { type = "catalog_lookup", catalog = "hc", key = "check", not_found = "none" }
 [[extractor.cases]]
 expansion = "catalog"
-line_template = "HC {key}"
+line_template = "[HC] {key}"
 [[extractor.cases]]
-line = "HC unknown_check"
+line = "[HC] unknown_check"
 """
     added = load_toml_rules(RuleLoader(), _write(tmp_path, toml))
     assert "HC" in added
@@ -491,11 +491,11 @@ alpha = { type = "bad_node", symptom = "alpha bad" }
 
 [[extractor]]
 name = "HC"
-match_re = "HC (?P<check>\\\\w+)"
+match_re = "\\\\[HC\\\\] (?P<check>\\\\w+)"
 emit = { type = "catalog_lookup", catalog = "hc", key = "check", not_found = "none" }
 [[extractor.cases]]
 expansion = "catalog"
-line_template = "HC {key}"
+line_template = "[HC] {key}"
 """
     with pytest.raises(LoadError, match="not_found"):
         load_toml_rules(RuleLoader(), _write(tmp_path, toml))
@@ -512,13 +512,13 @@ alpha = { type = "bad_node", symptom = "alpha bad" }
 
 [[extractor]]
 name = "HC"
-match_re = "HC (?P<check>\\\\w+)(?: at (?P<loc>\\\\S+))?"
+match_re = "\\\\[HC\\\\] (?P<check>\\\\w+)(?: at (?P<loc>\\\\S+))?"
 emit = { type = "catalog_lookup", catalog = "hc", key = "check", not_found = { type = "interesting_node", symptom = "unknown at {loc}" } }
 [[extractor.cases]]
 expansion = "catalog"
-line_template = "HC {key}"
+line_template = "[HC] {key}"
 [[extractor.cases]]
-line = "HC nope at x"
+line = "[HC] nope at x"
 """
     with pytest.raises(LoadError, match="loc"):
         load_toml_rules(RuleLoader(), _write(tmp_path, toml))
@@ -536,13 +536,13 @@ beta = { type = "bad_node", symptom = "beta bad" }
 
 [[extractor]]
 name = "HC"
-match_re = "HC (?P<check>\\\\w+)"
+match_re = "\\\\[HC\\\\] (?P<check>\\\\w+)"
 emit = { type = "catalog_lookup", catalog = "hc", key = "check", derived_rule = "X/{key}", not_found = "none" }
 [[extractor.cases]]
 expansion = "catalog"
-line_template = "HC {key}"
+line_template = "[HC] {key}"
 [[extractor.cases]]
-line = "HC nope"
+line = "[HC] nope"
 """
     loader = RuleLoader()
     load_toml_rules(loader, _write(tmp_path, toml))
@@ -560,13 +560,13 @@ beta = { type = "bad_node", symptom = "beta bad" }
 
 [[extractor]]
 name = "HC"
-match_re = "HC (?P<check>\\\\w+)"
+match_re = "\\\\[HC\\\\] (?P<check>\\\\w+)"
 emit = { type = "catalog_lookup", catalog = "hc", key = "check", derived_rule = "X/{key}", not_found = { type = "interesting_node", symptom = "unknown", derived_rule = "MISS/none" } }
 [[extractor.cases]]
 expansion = "catalog"
-line_template = "HC {key}"
+line_template = "[HC] {key}"
 [[extractor.cases]]
-line = "HC nope"
+line = "[HC] nope"
 """
     loader = RuleLoader()
     load_toml_rules(loader, _write(tmp_path, toml))

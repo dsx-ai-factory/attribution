@@ -139,16 +139,16 @@ key = "Segmentation fault"
 symptom = "Segmentation fault"
 
 [[family.rows]]
-key = "OOM"
+key = "Out of memory"
 symptom = "out of memory"
 """
     loader = RuleLoader()
     added = load_toml_rules(loader, _write(tmp_path, toml))
     assert "gk:Segmentation fault" in added
-    assert "gk:OOM" in added
+    assert "gk:Out of memory" in added
     rule = added["gk:Segmentation fault"]
     assert rule.match_re == re.escape("Segmentation fault")
-    assert loader.rules["gk:OOM"] is added["gk:OOM"]
+    assert loader.rules["gk:Out of memory"] is added["gk:Out of memory"]
 
 
 # --- Task 2: patterns (indexed) + rows_from a record table ----------------------
@@ -198,7 +198,7 @@ symptom = "Segmentation fault"
 rule = "A"
 
 [[family.rows]]
-key = "OOM"
+key = "Out of memory"
 symptom = "out of memory"
 rule = "B"
 
@@ -208,7 +208,7 @@ expect = "bad"
 """
     loader = RuleLoader()
     added = load_toml_rules(loader, _write(tmp_path, toml))
-    assert "gk:Segmentation fault" in added and "gk:OOM" in added
+    assert "gk:Segmentation fault" in added and "gk:Out of memory" in added
 
 
 def test_family_missing_cases_and_untested_fails(tmp_path):
@@ -229,7 +229,7 @@ symptom = "out of memory"
 
 
 def test_family_untested_rows_waives_a_row(tmp_path):
-    # Only "OOM" is exercised by an explicit case; "rare" is waived by untested_rows.
+    # Only "Out of memory" is exercised by an explicit case; "rare" is waived by untested_rows.
     toml = """
 sources = ["SYSLOG"]
 [[family]]
@@ -239,7 +239,7 @@ emit = { type = "bad_node", symptom = "{symptom}" }
 untested_rows = ["rare"]
 
 [[family.rows]]
-key = "OOM"
+key = "Out of memory"
 symptom = "out of memory"
 
 [[family.rows]]
@@ -247,12 +247,12 @@ key = "rare"
 symptom = "rare thing"
 
 [[family.cases]]
-line = "OOM"
+line = "Out of memory"
 expect = "bad"
 """
     loader = RuleLoader()
     added = load_toml_rules(loader, _write(tmp_path, toml))
-    assert "gk:OOM" in added and "gk:rare" in added
+    assert "gk:Out of memory" in added and "gk:rare" in added
 
 
 def test_family_untested_rows_still_requires_others(tmp_path):
@@ -291,12 +291,12 @@ pattern = "{key}"
 emit = { type = "bad_node", symptom = "{symptom}", derived_rule = "{rule}" }
 
 [[family.rows]]
-key = "seg"
+key = "Segmentation fault"
 symptom = "Segmentation fault"
 rule = "A"
 
 [[family.rows]]
-key = "oom"
+key = "out of memory"
 symptom = "out of memory"
 rule = "B"
 
@@ -329,11 +329,11 @@ untested = "validation"
 tags = ["external"]
 
 [[family.rows]]
-key = "seg"
+key = "Segmentation fault"
 symptom = "Segmentation fault"
 
 [[family.rows]]
-key = "oom"
+key = "out of memory"
 symptom = "out of memory"
 
 [[family.rows]]
