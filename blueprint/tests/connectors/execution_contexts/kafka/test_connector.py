@@ -910,6 +910,49 @@ def test_correlation_metadata_is_preserved(encoding, cluster):
     assert consumer.closed
 
 
+def test_undeclared_event_fields_are_kept_unchanged():
+    event = _events()[0]
+    extra = {
+        "scheduling_domain": "domain-a",
+        "reason": "restart-limit",
+        "termination": "",
+        "incarnation": 3,
+        "labels": {"team": "a"},
+    }
+    event["data"] |= extra | {"absent": None}
+    eca, _ = _make_eca(_structured([event]))
+    [context] = eca.discover()
+    assert {key: context[key] for key in extra} == extra
+    assert "absent" not in context
+
+
+def test_event_fields_never_replace_declared_context_fields():
+    event = _events()[0]
+    event["data"] |= {"event_id": "from-data", "run_id": "run-x", "time_limit": 0, "name": ""}
+    eca, _ = _make_eca(_structured([event]))
+    [context] = eca.discover()
+    assert context["event_id"] == event["id"]
+    assert {"run_id", "time_limit", "name"}.isdisjoint(context)
+
+
+def test_event_fields_never_set_the_gpu_fields_that_fleet_totals_trust():
+    event = _events()[0]
+    event["data"] |= {"gpus_per_node": 8, "d_gpu_hours": "unavailable"}
+    eca, _ = _make_eca(_structured([event]))
+    [context] = eca.discover()
+    assert {"gpus_per_node", "d_gpu_hours"}.isdisjoint(context)
+
+
+def test_event_fields_that_strict_json_cannot_hold_are_left_out():
+    event = _events()[0]
+    event["data"] |= {"nan": float("nan"), "metrics": {"loss": float("inf")}, "kept": [1.5]}
+    eca, _ = _make_eca(_structured([event]))
+    [context] = eca.discover()
+    assert {"nan", "metrics"}.isdisjoint(context)
+    assert context["kept"] == [1.5]
+    json.dumps(context, default=str, allow_nan=False)
+
+
 @pytest.mark.parametrize(
     "value",
     [[], "", False, {"worker": None}, {"worker": 2}, {"worker": ""}, {"worker": " "}, {"": "node"}, {" ": "node"}],
