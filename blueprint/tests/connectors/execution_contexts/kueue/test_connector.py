@@ -20,7 +20,9 @@ from attribution_blueprint.connectors.execution_contexts.kueue.attempts import (
 from attribution_blueprint.kubernetes.client import (
     KubernetesClientError,
 )
+from attribution_blueprint.kubernetes.daemon.client import KubernetesDaemonClient
 
+from ....test_reporting import _pass_end, _reporting_section
 from ...test_kubernetes_client import _stand_in_api_client
 
 FIXTURES = Path(__file__).parent.parent.parent.parent / "fixtures"
@@ -2658,3 +2660,31 @@ def test_a_removed_workload_api_version_with_retained_history_uses_it_after_the_
     assert [(ctx["job_id"], ctx["state"]) for ctx in contexts] == [("team-alpha/job-train-mnist-abc12", "COMPLETED")]
     assert adapter.discovery_incomplete is True
     assert requests == _REMOVED_WORKLOAD_VERSION_REQUESTS
+
+
+def test_a_workload_list_failure_answered_from_retained_history_is_reported_as_incomplete_discovery_in_the_pass_record(
+    mocker, tmp_path
+):
+    mocker.patch.dict("os.environ", clear=True)
+    _wire_failing_kind(
+        mocker,
+        failing_kinds={"workloads"},
+        error=KubernetesClientError("Kubernetes API query failed with status 504: Gateway Timeout", status=504),
+    )
+    mocker.patch.object(KubernetesDaemonClient, "find_histories", return_value=[{"snapshots": [], "coverage": {}}])
+    log = tmp_path / "records.jsonl"
+    path = tmp_path / "p.toml"
+    path.write_text(
+        f'{_reporting_section(log)}\n[eca]\ncomponent = "kueue"\n'
+        '[eca.kueue]\nnamespace = "team-alpha"\nplacement_records_enabled = true\n'
+        'start_time = "2026-05-01T00:00:00Z"\nend_time = "2026-05-02T00:00:00Z"\n'
+        '[eca.kueue.kubernetes_daemon]\nendpoint = "http://127.0.0.1:9"\n'
+    )
+    cli.main(["--config", str(path)])
+
+    assert _pass_end(log) == {
+        "status": "failed",
+        "stage": "discover",
+        "reason": {"code": "discovery_incomplete"},
+        "counts": {"discovered": None, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
+    }

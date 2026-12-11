@@ -20,6 +20,7 @@ from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.kubernetes.client import KubernetesClientError
 from attribution_blueprint.kubernetes.daemon.models import PlacementRecord
 
+from ....test_reporting import _pass_end, _reporting_section
 from ...test_kubernetes_client import _stand_in_api_client
 
 FIXTURES = Path(__file__).parent.parent.parent.parent / "fixtures"
@@ -2788,6 +2789,24 @@ def test_a_forbidden_owner_lookup_fails_the_run_as_incomplete_discovery(mocker, 
 
     assert cli.main(["--connector", "eca", "kai", "namespace", "team-alpha", *selection]) == 1
     error.assert_called_once_with("attribution run incomplete: execution-context discovery did not complete cleanly")
+
+
+def test_a_forbidden_owner_lookup_is_reported_as_incomplete_discovery_in_the_pass_record(mocker, tmp_path):
+    mocker.patch.dict("os.environ", clear=True)
+    _fail_on(mocker, "Job", "Kubernetes API query failed with status 403: Forbidden", status=403)
+    log = tmp_path / "records.jsonl"
+    path = tmp_path / "p.toml"
+    path.write_text(
+        f'{_reporting_section(log)}\n[eca]\ncomponent = "kai"\n[eca.kai]\nnamespace = "team-alpha"\nids = "pg-a"\n'
+    )
+    cli.main(["--config", str(path)])
+
+    assert _pass_end(log) == {
+        "status": "failed",
+        "stage": "discover",
+        "reason": {"code": "discovery_incomplete"},
+        "counts": {"discovered": None, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
+    }
 
 
 def test_a_complete_discovery_clears_the_incomplete_flag(mocker):
