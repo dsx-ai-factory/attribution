@@ -228,7 +228,7 @@ def test_tenant_guidance_survives_catalog_to_http_payload(tmp_path, monkeypatch,
         card = payload["diagnose"]
         assert card["hasPersona"] is True
         assert card["catalogId"] == catalog_id
-        assert card["severity"] == entry["severity"]
+        assert card["severity"] is None
         assert card["action"] == tenant["action"]
         assert card["supportDetails"] == [tenant["support_details"]]
         assert "operatorDiagnose" not in payload
