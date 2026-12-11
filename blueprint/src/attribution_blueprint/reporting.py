@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from io import FileIO
 from time import monotonic_ns
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, cast, runtime_checkable
 
 from loguru import logger
 from opentelemetry import metrics
@@ -34,6 +34,7 @@ from attribution_blueprint.operations import (
     LABEL_RULE,
     Component,
     Count,
+    ExecutionIdentity,
     InvalidRecordError,
     Kind,
     OperationalRecord,
@@ -403,13 +404,13 @@ class _StageClock:
         return now_ns
 
 
-def _execution_identity(ctx: Mapping[str, object]) -> dict[str, object]:
+def _execution_identity(ctx: Mapping[str, object]) -> ExecutionIdentity:
     """Return the identity of the execution of ``ctx``: each of its values that records accept as an identifier.
 
-    The values are copied unchanged, and any other is left out, never replaced, so without a valid ``id`` the records
-    of the execution cannot be built.
+    The values are copied unchanged, and any other is left out, never replaced. So without a valid ``id`` the identity
+    has no ``context_id``, which ``ExecutionIdentity`` requires, and the records of the execution cannot be built.
     """
-    return {name: ctx[key] for name, key in _EXECUTION_KEYS if is_identifier(ctx.get(key))}
+    return cast(ExecutionIdentity, {name: ctx[key] for name, key in _EXECUTION_KEYS if is_identifier(ctx.get(key))})
 
 
 class _Execution:
