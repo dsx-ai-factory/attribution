@@ -16,7 +16,7 @@ FIXTURE = Path(__file__).parent.parent.parent.parent / "fixtures" / "sacct_outpu
 
 
 def _mock_sacct(mocker, stdout: str):
-    completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout, stderr="")
+    completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout.encode(), stderr=b"")
     return mocker.patch("subprocess.run", return_value=completed)
 
 
@@ -58,13 +58,146 @@ def test_parses_fixture(mocker):
     assert c2["nodes"] == ["node001", "node002", "other5", "other6"]
 
 
-def test_slurm_pre_2511_row_is_skipped(mocker):
-    # SLURM 25.11+ is required; rows without SLUID are skipped with a warning
-    # rather than fabricating an `id` from job_id.
-    row = "9100|9100||COMPLETED|2026-05-01T15:00:00|2026-05-01T15:30:00|node[001,003,005]||60|cpu=8|/o|/e|alice|train\n"
-    _mock_sacct(mocker, row)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["9100"])
-    assert contexts == []
+@pytest.mark.parametrize(
+    ("nodelist", "job_ids"),
+    [
+        (None, ["1001", "1002", "1003", "1004", "2001", "2001.0", "2001", "2001.0", "2001.1", "9105"]),
+        (["node005"], ["1001", "1004", "9105"]),
+    ],
+    ids=["all-nodes", "nodelist-without-the-unreadable-rows-node"],
+)
+def test_unreadable_sacct_rows_mark_discovery_incomplete_and_keep_the_readable_rows(
+    mocker, log_messages, nodelist, job_ids
+):
+    # No line completes a short row: 9100 has no `|` and comes first, 9101 has 12 fields and a full
+    # row on each side, and 9106 has a newline in StdOut and a `|` in JobName, so its second line would make 15 fields.
+    # 9102 has a Start and 9103 an End that are not ISO 8601, and neither has its other time, so neither is skipped
+    # like a pending job. 9104 has no SLUID, and its JobName goes on after a newline with text and 13 `|`, read as a
+    # row with no Start or End whose JobID does not start with a digit. The step 9104.interactive has no SLUID and
+    # times that are not ISO 8601, and is skipped before either is checked.
+    unreadable_rows = (
+        "9100\n"
+        "9102|9102|sluid-9102|SUSPENDED|Ystday 15:00|Unknown|node001||60|cpu=8|/o|/e|alice|train\n"
+        "9103|9103|sluid-9103|CANCELLED|None|15:30:00|node001||60|cpu=8|/o|/e|alice|train\n"
+        "9104|9104||COMPLETED|2026-05-01T15:00:00|2026-05-01T15:30:00|node001||60|cpu=8|/o|/e|alice|train\n"
+        f"notes{'|' * 13}\n"
+        "9104.interactive|9104.interactive||COMPLETED|Ystday 15:00|Ystday 15:30|node001||60|cpu=8|||alice|interactive\n"
+    )
+    short_row = "9101|9101|sluid-9101|COMPLETED|2026-05-01T15:00:00|2026-05-01T15:30:00|node001||60|cpu=8|/o|/e\n"
+    # 9105 is RUNNING with End Unknown, so it is read, and its JobName stays as it is.
+    running_row = "9105|9105|sluid-9105|RUNNING|2026-05-01T15:00:00|Unknown|node005||60|cpu=8|||alice|train\n"
+    split_row = (
+        "9106|9106|sluid-9106|COMPLETED|2026-05-01T15:00:00|2026-05-01T15:30:00|node001||60|cpu=8|/o\nut|/e|alice|a|b\n"
+    )
+    _mock_sacct(mocker, unreadable_rows + FIXTURE.read_text() + short_row + running_row + split_row)
+    adapter = SlurmExecutionContextAdapter()
+
+    contexts = adapter.discover_by_time_range(datetime(2026, 5, 1), datetime(2026, 5, 3), nodelist=nodelist)
+
+    assert [c["job_id"] for c in contexts] == job_ids
+    assert contexts[-1]["name"] == "train"
+    assert adapter.discovery_incomplete is True
+    assert log_messages == [
+        "sacct: skipped 8 row(s) that could not be read: 4 with fewer than 14 fields, "
+        "2 with a Start or End that cannot be parsed, 1 with no SLUID (needs Slurm 25.11 or later), "
+        "1 with a JobID that does not start with a digit"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("std_out", "std_err", "name"),
+    [
+        pytest.param("/o", "/e", "train\n", id="newline-ending-the-last-field-job-name"),
+        pytest.param("/o\nut", "/e\nrr", "train", id="two-newlines-in-std-out-and-std-err"),
+        pytest.param("/o\n \nut", "/e", "train", id="a-blank-line-in-std-out-path"),
+        pytest.param("/o\rut", "/e\r\nrr", "tr\rain\r\nv2", id="carriage-returns-in-std-out-std-err-and-job-name"),
+        pytest.param("/o", "/e", "train\n9201", id="a-line-with-no-pipe-after-a-full-row-even-a-job-id"),
+    ],
+)
+def test_a_sacct_row_split_by_newlines_in_its_fields_is_read_whole(tmp_path, std_out, std_err, name):
+    rows = tmp_path / "rows"
+    rows.write_text(
+        f"9200|9200|sluid-9200|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|{std_out}|{std_err}|alice|{name}\n"
+    )
+    sacct = tmp_path / "sacct"
+    sacct.write_text(f"#!/bin/sh\ncat '{rows}'\n")
+    sacct.chmod(0o755)
+    adapter = SlurmExecutionContextAdapter(sacct_path=str(sacct))
+
+    [context] = adapter.discover_by_ids(["9200"])
+
+    assert (context["std_out"], context["std_err"], context["name"]) == (std_out, std_err, name)
+    assert adapter.discovery_incomplete is False
+
+
+@pytest.mark.parametrize(
+    ("later_job_name_lines", "warning"),
+    [
+        pytest.param(
+            "metrics|stage",
+            "sacct: skipped 1 row(s) that could not be read: 1 with fewer than 14 fields",
+            id="a-line-of-2-fields",
+        ),
+        pytest.param(
+            f"metrics{'|' * 9}\nstage",
+            "sacct: skipped 2 row(s) that could not be read: 2 with fewer than 14 fields",
+            id="a-line-of-10-fields-then-a-line-with-no-pipe",
+        ),
+        pytest.param(
+            "7 runs|a|b|c|d|e|f|g|h|i|j|k|l|m",
+            "sacct: skipped 1 row(s) that could not be read: 1 with a Start or End that cannot be parsed",
+            id="a-line-of-14-fields-that-starts-with-a-digit",
+        ),
+    ],
+)
+def test_each_job_name_line_that_cannot_be_read_is_skipped_as_a_row_and_the_split_row_after_it_is_read_whole(
+    mocker, log_messages, later_job_name_lines, warning
+):
+    # A later line of 9300's JobName holds a `|` and starts a row, and the line after it starts a row too. 9301 has a
+    # newline in StdOut.
+    rows = (
+        "9300|9300|sluid-9300|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|/o|/e|alice|train\n"
+        f"{later_job_name_lines}\n"
+        "9301|9301|sluid-9301|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|/o\nut|/e|alice|eval\n"
+    )
+    _mock_sacct(mocker, rows)
+    adapter = SlurmExecutionContextAdapter()
+
+    contexts = adapter.discover_by_ids(["9300", "9301"])
+
+    assert [(c["job_id"], c["std_out"], c["name"]) for c in contexts] == [
+        ("9300", "/o", "train"),
+        ("9301", "/o\nut", "eval"),
+    ]
+    assert adapter.discovery_incomplete is True
+    assert log_messages == [warning]
+
+
+@pytest.mark.parametrize(
+    ("lines_before", "incomplete", "warnings"),
+    [
+        pytest.param("\n \t\r\n", False, [], id="blank-lines-before-the-first-row"),
+        pytest.param(
+            f"9401{'|' * 9}\n\n \n",
+            True,
+            ["sacct: skipped 1 row(s) that could not be read: 1 with fewer than 14 fields"],
+            id="blank-lines-after-a-row-of-10-fields",
+        ),
+    ],
+)
+def test_a_blank_line_that_joins_no_row_is_skipped(mocker, log_messages, lines_before, incomplete, warnings):
+    # The blank lines are skipped. No line is added to a row of 10 fields, so only that row cannot be read.
+    _mock_sacct(
+        mocker,
+        lines_before + "9400|9400|sluid-9400|COMPLETED|2026-05-01|2026-05-02|node001||60|cpu=8|/o|/e|alice|train\n",
+    )
+    adapter = SlurmExecutionContextAdapter()
+
+    contexts = adapter.discover_by_ids(["9400"])
+
+    assert [(c["job_id"], c["name"]) for c in contexts] == [("9400", "train")]
+    assert adapter.discovery_incomplete is incomplete
+    assert log_messages == warnings
 
 
 def test_sluid_present(mocker):
@@ -191,16 +324,6 @@ def test_discover_by_time_range_filters_by_nodelist(mocker):
     assert job_ids == {"1002", "1003", "1004"}
 
 
-def test_discover_by_time_range_no_filter_returns_all(mocker):
-    _mock_sacct(mocker, FIXTURE.read_text())
-    start = datetime(2026, 5, 1, 0, 0, 0)
-    end = datetime(2026, 5, 2, 0, 0, 0)
-    contexts = SlurmExecutionContextAdapter().discover_by_time_range(start, end)
-    # 4 single-attempt parent_job_ids + 2001 attempt 1 (head + .0) +
-    # attempt 2 (head + .0 + .1) = 9.
-    assert len(contexts) == 9
-
-
 def test_discover_by_time_range_passes_time_args(mocker):
     """sacct does NOT accept a timezone offset in --starttime/--endtime, so
     tz-aware inputs must be converted into the slurmctld's local TZ and
@@ -235,30 +358,25 @@ def test_discover_by_time_range_converts_to_cluster_tz(mocker):
 
 
 @pytest.mark.parametrize("by_ids", [False, True], ids=["time-range", "job-ids"])
-def test_a_failed_sacct_query_returns_no_contexts_marks_discovery_incomplete_and_logs_the_cause(mocker, by_ids):
+def test_a_failed_sacct_query_returns_no_contexts_marks_discovery_incomplete_and_logs_the_cause(
+    mocker, by_ids, log_messages
+):
     from datetime import timezone
 
-    from loguru import logger
-
-    err = subprocess.CalledProcessError(returncode=1, cmd=[], stderr="sacct: error: Problem talking to the database")
+    err = subprocess.CalledProcessError(returncode=1, cmd=[], stderr=b"sacct: error: Problem talking to the database")
     mocker.patch("subprocess.run", side_effect=err)
     adapter = SlurmExecutionContextAdapter(cluster_tz="UTC")
     start = datetime(2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc)
     end = datetime(2026, 5, 1, 13, 0, 0, tzinfo=timezone.utc)
 
-    logged: list[str] = []
-    sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
-    try:
-        if by_ids:
-            contexts = adapter.discover_by_ids(["4242"])
-        else:
-            contexts = adapter.discover_by_time_range(start, end)
-    finally:
-        logger.remove(sink)
+    if by_ids:
+        contexts = adapter.discover_by_ids(["4242"])
+    else:
+        contexts = adapter.discover_by_time_range(start, end)
 
     assert contexts == []
     assert adapter.discovery_incomplete is True
-    assert any("sacct exited 1: sacct: error: Problem talking to the database" in line for line in logged)
+    assert log_messages == ["sacct exited 1: sacct: error: Problem talking to the database"]
 
 
 @pytest.mark.parametrize("call", ["time-range", "job-ids", "no-selector"])
@@ -297,15 +415,6 @@ def test_nodelist_expansion_mixed_width_range():
     """`[9-010]` zero-pads to the wider of the two endpoints."""
     expanded = _expand_nodelist("node[9-010]")
     assert expanded == [f"node{n:03d}" for n in range(9, 11)]
-
-
-def test_unknown_start_end_skipped_with_warning(mocker, caplog):
-    bad_row = "9999|sluid-xxxx-9999|FAILED|Unknown|Unknown|node007||60|cpu=8|/o|/e\n"
-    _mock_sacct(mocker, FIXTURE.read_text() + bad_row)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["1001", "1002", "1003", "1004", "2001", "9999"])
-    # 4 single-attempt parent_job_ids + 2001 head/step/step rows; bad row 9999 dropped.
-    assert len(contexts) == 9
-    assert {c["parent_job_id"] for c in contexts} == {"1001", "1002", "1003", "1004", "2001"}
 
 
 def test_cluster_tz_anchors_naive_sacct_timestamps(mocker):
@@ -535,7 +644,7 @@ def test_uid0_step_of_timed_out_attempt_without_a_limit_keeps_uid0(mocker):
 
 
 def test_uid0_step_without_retained_head_keeps_uid0(mocker):
-    """A head row with an unparseable Start/End is skipped, leaving its UID 0 step orphaned.
+    """A head row with no Start or End is skipped, leaving its UID 0 step orphaned.
 
     Without the head there is no way to tell a time-limit kill from a scancel. The
     step keeps the raw UID 0 the connector sent before resolution existed, rather

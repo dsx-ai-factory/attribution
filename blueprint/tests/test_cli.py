@@ -12,6 +12,8 @@ from attribution_blueprint.connectors.attribution import AttributionConnector
 from attribution_blueprint.connectors.outputs.sqlite import SQLiteOutput
 from attribution_blueprint.connectors.outputs.stdout import StdoutOutput
 
+from .test_operations_records import TOKEN
+
 
 @pytest.fixture
 def patched_pipeline(mocker, tmp_path, monkeypatch):
@@ -1933,6 +1935,53 @@ def test_mca_help_unknown_path_errors(capsys, clean_env):
     assert "unknown --connector key 'nope'" in err
 
 
+@pytest.mark.parametrize(
+    ("arguments", "error"),
+    [
+        pytest.param(
+            ["log", "applog", "loki", "endpoint", "https://loki.example.com", TOKEN],
+            "error: --connector log.applog.loki.endpoint expects exactly one value; got 2\n",
+            id="token-after-the-value",
+        ),
+        pytest.param(
+            ["reporting", f"installation_id={TOKEN}"],
+            "error: unknown --connector key 'installation_id=...' at reporting; give the value as the next token\n",
+            id="value-after-equals",
+        ),
+        pytest.param(
+            ["output", f"password={TOKEN}"],
+            "error: --connector output.password=... requires a component selection\n",
+            id="value-after-equals-as-instance-name",
+        ),
+        pytest.param(
+            ["output", f"password={TOKEN}", "sqlite", "path"],
+            "error: --connector output.password=....sqlite.path expects exactly one value; got 0\n",
+            id="value-after-equals-as-instance-name-in-a-path",
+        ),
+        pytest.param(
+            ["output", f"_password={TOKEN}", "sqlite"],
+            "error: --connector output instance name '_password=...' is reserved\n",
+            id="value-after-equals-as-reserved-instance-name",
+        ),
+        pytest.param(
+            ["output", f"password={TOKEN}", "sqlite", "nope", "help"],
+            "error: unknown --connector key 'nope' at output.password=....sqlite\n",
+            id="value-after-equals-as-instance-name-before-an-unknown-key",
+        ),
+    ],
+)
+def test_a_connector_option_error_names_the_key_not_the_values(arguments, error, capsys, monkeypatch, clean_env):
+    monkeypatch.setenv("PYTHON_COLORS", "0")  # Python 3.14 colours argparse errors under FORCE_COLOR
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--connector", *arguments])
+
+    stderr = capsys.readouterr().err
+    assert exc.value.code == 2
+    assert stderr.endswith(error)
+    assert TOKEN not in stderr
+
+
 def test_total_failure_exits_nonzero(patched_pipeline, clean_env):
     """If the orchestrator attempts contexts but none succeed (all errored, or
     sqlite couldn't persist a single verdict), the CLI must surface that as a
@@ -2127,17 +2176,57 @@ def test_an_adapter_without_discovery_incomplete_raises_after_its_pass_and_stops
 
 
 @pytest.mark.parametrize(
-    ("sacct_script", "exit_code", "reports_incomplete"),
+    ("sacct_script", "exit_code", "logged", "reports_incomplete"),
     [
-        ("exit 0\n", 0, False),
-        ("echo 'sacct: error: Problem talking to the database' >&2\nexit 1\n", 1, True),
+        ("exit 0\n", 0, "Attribution complete: 0 execution contexts discovered.", False),
+        ("echo\n", 0, "Attribution complete: 0 execution contexts discovered.", False),
+        (
+            "echo 'sacct: error: Problem talking to the database' >&2\nexit 1\n",
+            1,
+            "sacct exited 1: sacct: error: Problem talking to the database",
+            True,
+        ),
+        (
+            "echo '4242|4242||COMPLETED|2026-05-01T12:00:00|2026-05-01T12:30:00|node001||60|cpu=8|/o|/e|alice|run-7731'\n",
+            1,
+            "sacct: skipped 1 row(s) that could not be read: 1 with no SLUID (needs Slurm 25.11 or later)",
+            True,
+        ),
+        (
+            "echo '4242|4242||COMPLETED|2026-05-01T12:00:00|2026-05-01T12:30:00|node001||60|cpu=8|/o|/e|alice|run-7731'\n"
+            "echo '4243|4243|sluid-4243|COMPLETED|2026-05-01T12:00:00|2026-05-01T12:30:00|node001||60|cpu=8|/o|/e|alice|run-7731'\n",
+            1,
+            "Attribution complete: 1/1 execution contexts succeeded.",
+            True,
+        ),
+        (
+            "printf '4242|4242|sluid-4242|PENDING|Unknown|Unknown|None assigned||60|cpu=8|/o|/e|alice|run-7731\\rv2\\nv3\\n'\n"
+            "echo '4243|4243|sluid-4243|CANCELLED by 1000|None|2026-05-01T12:10:00|None assigned||60|cpu=8|/o|/e|alice|run-7731'\n"
+            "echo '4244|4244||PENDING|||None assigned||60|cpu=8|/o|/e|alice|run-7731'\n",
+            0,
+            "sacct row has no Start or End ('Unknown', 'Unknown'); skipping ExecutionContext 4242",
+            False,
+        ),
     ],
-    ids=["no-matching-jobs-exits-0", "failed-query-exits-1"],
+    ids=[
+        "no-matching-jobs-exits-0",
+        "an-empty-line-exits-0",
+        "failed-query-exits-1",
+        "unreadable-row-exits-1",
+        "readable-row-beside-an-unreadable-row-is-attributed-then-exits-1",
+        "rows-with-no-start-or-end-and-a-multi-line-job-name-exit-0",
+    ],
 )
-def test_only_a_failed_sacct_query_fails_the_slurm_run(
-    tmp_path, capsys, monkeypatch, clean_env, sacct_script, exit_code, reports_incomplete
+def test_slurm_run_exits_1_only_when_discovery_is_incomplete(
+    tmp_path, mocker, monkeypatch, clean_env, log_messages, sacct_script, exit_code, logged, reports_incomplete
 ):
-    monkeypatch.delenv("ATTRIBUTION_LOG_LEVEL", raising=False)  # the default level, INFO, shows the error
+    monkeypatch.setattr(cli, "_configure_logging", lambda: None)  # cli.main would remove the test's log sink
+    # The Service is stubbed, so a readable row gets a verdict, which the default stdout output writes.
+    mocker.patch.object(AttributionConnector, "create_attributor", return_value="attributor-4243")
+    mocker.patch.object(
+        AttributionConnector, "get_attribution", return_value={"verdict": {"attribution_outcome": "Pass"}}
+    )
+    mocker.patch.object(AttributionConnector, "delete_attributor")
     sacct = tmp_path / "sacct"
     sacct.write_text("#!/bin/sh\n" + sacct_script)
     sacct.chmod(0o755)
@@ -2147,9 +2236,11 @@ def test_only_a_failed_sacct_query_fails_the_slurm_run(
     )
 
     assert cli.main(["--config", str(cfg)]) == exit_code
-    err = capsys.readouterr().err
-    assert ("execution-context discovery did not complete cleanly" in err) is reports_incomplete
-    assert ("Attribution complete: 0 execution contexts discovered." in err) is not reports_incomplete
+    log = "\n".join(log_messages)
+    assert logged in log
+    assert ("execution-context discovery did not complete cleanly" in log) is reports_incomplete
+    assert ("Attribution complete: 0 execution contexts discovered." in log) is not reports_incomplete
+    assert "run-7731" not in log  # the job name in the stand-in rows never reaches the log
 
 
 def test_run_summary_warns_for_incomplete_scheduler_history(mocker):

@@ -126,6 +126,25 @@ def is_help_request(tokens: list[str]) -> bool:
     return True
 
 
+def _masked(token: str) -> str:
+    """Return `token` for an error, without the value of a `key=value` token."""
+    key, equals, _value = token.partition("=")
+    return key + "=..." if equals else token
+
+
+def _cli_path(path: list[str]) -> str:
+    """Return the `--connector` path for an error; an instance name written as `key=value` shows only its key."""
+    return ".".join(_masked(segment) for segment in path)
+
+
+def _unknown_key_error(tok: str, path: list[str]) -> MCAError:
+    """Return the error for `tok`, which is not a key at `path`, without the value of a `key=value` token."""
+    location = _cli_path(path) or "<root>"
+    if "=" in tok:
+        return MCAError(f"unknown --connector key {_masked(tok)!r} at {location}; give the value as the next token")
+    return MCAError(f"unknown --connector key {tok!r} at {location}")
+
+
 def format_mca_help(tokens: list[str]) -> str:
     """Render help text for the MCA path described by `tokens` (without the
     trailing `help`). Empty list -> root help."""
@@ -140,17 +159,17 @@ def format_mca_help(tokens: list[str]) -> str:
         canonical = _resolve_alias(node, tok)
         if canonical is None and "_instances" in node:
             if not tok or tok == "component" or tok.startswith("_"):
-                raise MCAError(f"--connector {'.'.join(path)} instance name {tok!r} is reserved")
+                raise MCAError(f"--connector {_cli_path(path)} instance name {_masked(tok)!r} is reserved")
             path.append(tok)
             node = {"_selector": node["_instances"]}
             continue
         if canonical is None:
-            raise MCAError(f"unknown --connector key {tok!r} at {'.'.join(path) or '<root>'}")
+            raise _unknown_key_error(tok, path)
         child = node[canonical]
         if child is _PARAM:
-            raise MCAError(f"--connector {'.'.join(path + [canonical])} is a value parameter, not a section")
+            raise MCAError(f"--connector {_cli_path(path + [canonical])} is a value parameter, not a section")
         if isinstance(child, dict) and child.get("_open"):
-            raise MCAError(f"--connector {'.'.join(path + [canonical])} is an open key/value namespace")
+            raise MCAError(f"--connector {_cli_path(path + [canonical])} is an open key/value namespace")
         path.append(canonical)
         node = child
     return _render_help(path, node)
@@ -240,30 +259,30 @@ def resolve_cli_tokens(tokens: list[str]) -> tuple[tuple[str, ...], str]:
             # descend into a synthesized selector node so further tokens
             # reuse the existing selector resolution path.
             if not tok or tok == "component" or tok.startswith("_"):
-                raise MCAError(f"--connector {'.'.join(path) or '<root>'} instance name {tok!r} is reserved")
+                raise MCAError(f"--connector {_cli_path(path) or '<root>'} instance name {_masked(tok)!r} is reserved")
             if i == len(tokens) - 1:
-                raise MCAError(f"--connector {'.'.join(path + [tok])} requires a component selection")
+                raise MCAError(f"--connector {_cli_path(path + [tok])} requires a component selection")
             path.append(tok)
             node = {"_selector": node["_instances"]}
             i += 1
             continue
         if canonical is None:
-            raise MCAError(f"unknown --connector key {tok!r} at {'.'.join(path) or '<root>'}")
+            raise _unknown_key_error(tok, path)
         child = node[canonical]
         if child is _PARAM:
             if i != len(tokens) - 2:
                 raise MCAError(
-                    f"--connector {'.'.join(path + [canonical])} expects exactly one value; got {tokens[i + 1 :]!r}"
+                    f"--connector {_cli_path(path + [canonical])} expects exactly one value; got {len(tokens) - i - 1}"
                 )
             return tuple(path + [canonical]), tokens[i + 1]
         if isinstance(child, dict) and child.get("_open"):
             if i >= len(tokens) - 2:
-                raise MCAError(f"--connector {'.'.join(path + [canonical])} requires sub-key and value")
+                raise MCAError(f"--connector {_cli_path(path + [canonical])} requires sub-key and value")
             return tuple(path + [canonical] + list(tokens[i + 1 : -1])), tokens[-1]
         path.append(canonical)
         node = child
         i += 1
-    raise MCAError(f"--connector path {'.'.join(path)} is incomplete")
+    raise MCAError(f"--connector path {_cli_path(path)} is incomplete")
 
 
 def _implicit_component_assignment(path: tuple[str, ...]) -> tuple[tuple[str, ...], str] | None:

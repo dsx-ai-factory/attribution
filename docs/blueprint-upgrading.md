@@ -162,13 +162,26 @@ code 1. Before, it exited 0, as for a query that found no jobs. `sacct` exits
 0 with no rows when nothing matches, so a non-zero exit means that `sacct`
 could not run the accounting query, such as when `slurmdbd` cannot be reached,
 or that the command line is not valid. A later discovery whose `sacct` query
-succeeds, or a call to `discover()`, clears the flag. When discovery is
-incomplete and found no execution contexts, the command no longer logs
+succeeds and returns no rows that the adapter cannot read, as the next
+paragraph describes, or a call to `discover()`, clears the flag. When discovery
+is incomplete and found no execution contexts, the command no longer logs
 `Attribution complete: 0 execution contexts discovered.` for any adapter.
 When the command runs more than one configuration,
 from a repeated `--config` or from `--configs`, the configurations after the
 one whose `sacct` query failed do not run, as after any configuration that
 exits 1.
+
+When `sacct` returns rows that the Slurm adapter cannot read, such as a row
+with an empty `SLUID` (Slurm before 25.11) or a time that is not ISO 8601,
+discovery is now marked incomplete: the command attributes the rows it can
+read, then exits with code 1. Before, these rows were skipped without changing
+the exit code. One warning,
+`sacct: skipped <n> row(s) that could not be read: ...`, replaces their
+per-row warnings, and the warning for a row with no `Start` or `End` now says
+`no Start or End`. The adapter now joins back a row that a newline in
+`StdOut`, `StdErr` or the job name splits across lines, unless a `|` in those
+fields keeps the lines from fitting. For each reason and what to do, refer to
+[Some sacct rows cannot be read](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/SCHEDULER_REQUIREMENTS.md#some-sacct-rows-cannot-be-read).
 
 ## Service rejections and ingestion report counts
 
@@ -447,3 +460,22 @@ An execution context adapter registered outside Blueprint must set
 cleanly, otherwise `False`. Without it, the command raises `AttributeError`
 after the pass, once the outputs have its verdicts, and the configurations
 after it do not run. Before, such an adapter counted as complete.
+
+## --connector errors that quoted a value
+
+This change affects scripts and log searches that match the text of these
+`--connector` errors. Each error still stops the command with exit code 2.
+
+- A `--connector` key with no value or more than one value gives the number of
+  values instead of quoting them:
+
+  ```text
+  nvidia-attribution-blueprint: error: --connector log.applog.loki.endpoint expects exactly one value; got 2
+  ```
+
+- A `--connector` token written as `key=value`, also in the place of an instance
+  name, is shown without its value:
+  `unknown --connector key 'installation_id=...' at reporting; give the value as the next token`.
+
+A token that is not a key and has no `=` is still quoted, so that a mistyped key
+shows in the error.
