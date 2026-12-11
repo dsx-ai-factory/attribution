@@ -1390,6 +1390,17 @@ def test_an_execution_whose_start_is_dropped_gets_no_end_record_with_the_identit
     )
 
 
+def test_the_end_of_an_execution_with_no_start_is_dropped_as_an_invalid_record(cli_env, tmp_path, mocker):
+    mocker.patch.object(reporting.PassReporter, "context_started")
+
+    assert _stubbed_pass(mocker, tmp_path, {}) == 0
+
+    assert (_of_kind(tmp_path / "records.jsonl", "context_finished"), cli_env.warnings) == (
+        [],
+        [FIRST_DROP + "InvalidRecordError (config: p)", "operational reporting dropped records: 1 (config: p)"],
+    )
+
+
 @pytest.mark.parametrize(
     ("settings", "ended"),
     [

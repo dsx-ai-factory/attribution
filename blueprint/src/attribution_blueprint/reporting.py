@@ -406,8 +406,7 @@ class PassReporter:
         self._counting = [adapter for adapter in adapters if isinstance(adapter, SkipCountingAdapter)]
         self._seq = 0
         self._clock = _StageClock(Stage.DISCOVER)
-        # None between executions; the end of an execution whose start was dropped cannot be built, so it is dropped and
-        # counted too.
+        # None between executions, and while one runs whose start failed before it was noted.
         self._execution: _Execution | None = None
         self._stage = Stage.DISCOVER
         self._discovered: int | None = None
@@ -450,6 +449,9 @@ class PassReporter:
     def context_finished(self, outcome: Count, error: Exception | None = None) -> None:
         """Report that processing of the execution ended with ``outcome``, in the stage that it reached."""
         execution, self._execution = self._execution, None
+        if execution is None:  # its start failed before the execution was noted, so the end record cannot name it
+            self._log.drop(InvalidRecordError())
+            return
         stage_ms, duration_ms = execution.clock.stop()
         fields: dict[str, object] = {}
         if error is not None:
