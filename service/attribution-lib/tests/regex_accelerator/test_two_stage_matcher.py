@@ -704,7 +704,10 @@ class TestAlternationPrefilter:
     def test_required_literal_replaces_partial_selection(self):
         matcher = TwoStageMatcher({"rule": r"error: (?:timeout|connection reset by peer)"})
         assert matcher.always_check == []
-        assert matcher.debug_info()["automaton_literal_usage"] == {"error: ": ["rule"]}
+        assert matcher.debug_info()["automaton_literal_usage"] == {
+            "error: timeout": ["rule"],
+            "error: connection reset by peer": ["rule"],
+        }
 
     def test_sound_selection_is_kept(self):
         # "connection" is in every match, so the strategy's own choice stays as it is.

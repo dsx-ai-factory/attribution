@@ -175,13 +175,19 @@ def _covers_from_parsed(parsed: Any) -> list[frozenset[str]]:
         if op == sre_constants.LITERAL:
             current += chr(av)
             continue
+        alternatives = av[1] if op == sre_constants.BRANCH else []
+        if alternatives and current:
+            # The parser moves a prefix shared by every alternative out of the
+            # branch, so `INFO|INIT` arrives as `IN` then `FO|IT`; this puts it back.
+            prefix = [(sre_constants.LITERAL, ord(ch)) for ch in current]
+            alternatives = [prefix + list(alternative) for alternative in alternatives]
         if current:
             covers.append(frozenset({current}))
             current = ""
         if op == sre_constants.SUBPATTERN:
             covers.extend(_covers_from_parsed(av[-1]))
         elif op == sre_constants.BRANCH:
-            branch_covers = [_covers_from_parsed(branch) for branch in av[1]]
+            branch_covers = [_covers_from_parsed(branch) for branch in alternatives]
             if all(branch_covers):
                 # Each alternative contributes its own strongest set, so the
                 # union is hit by whichever alternative matched.

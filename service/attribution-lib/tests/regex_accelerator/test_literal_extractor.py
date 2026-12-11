@@ -264,6 +264,9 @@ class TestRequiredLiteralCovers:
     def test_branch_yields_one_literal_per_alternative(self):
         assert required_literal_covers(r"(?:timeout|connection reset)") == [frozenset({"timeout", "connection reset"})]
 
+    def test_prefix_shared_by_every_alternative_stays_on_each_literal(self):
+        assert required_literal_covers(r"INFO|INIT") == [frozenset({"INFO", "INIT"}), frozenset({"IN"})]
+
     def test_branch_without_literal_in_an_alternative_yields_nothing(self):
         assert required_literal_covers(r"(?:timeout|\d+)") == []
 
