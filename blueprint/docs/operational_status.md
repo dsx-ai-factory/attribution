@@ -243,15 +243,17 @@ The statuses mean:
   the Attribution Service did with it.
   [What evidence records cover](#what-evidence-records-cover) gives the
   reason code of each status.
-  - `ok`: the connector returned at least one observation and raised no
-    error. It does not prove that every expected log or metric record exists:
-    a query returns only the records that the source holds.
-  - `empty`: the connector returned no observation and raised no error. This
-    is not by itself missing evidence: the source may hold no records for the
-    execution.
+  - `ok`: the connector returned at least one observation, raised no error
+    and did not set `truncated`. It does not prove that every expected log or
+    metric record exists: a query returns only the records that the source
+    holds.
+  - `empty`: the connector returned no observation, raised no error and did
+    not set `truncated`. This is not by itself missing evidence: the source
+    may hold no records for the execution.
   - `partial`: the connector returned the observations that it read, and
-    raised `PartialCollectionError` because it could not read everything that
-    it asked for, such as when one of its queries failed.
+    raised `PartialCollectionError` or set `truncated` because it could not
+    read everything that it asked for, such as when one of its queries failed
+    or it cut a file to a size cap.
   - `collection_failed`: the connector raised another error, so it returned
     no observation.
 - `delivery`:
@@ -532,7 +534,8 @@ The `LogConnector` and `MetricsConnector` protocols declare `not_queried`,
 of `collect` or in their constructor. Records that a connector skips or cuts
 without reporting it, as
 [Missing signals and data gaps](../ATTRIBUTION_GUIDE.md#missing-signals-and-data-gaps)
-lists, do not change the status.
+lists, do not change the status, except that `local_file` sets `truncated`
+when it cuts a file to `max_bytes`.
 
 ## Liveness and progress
 

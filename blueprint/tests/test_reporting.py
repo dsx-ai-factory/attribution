@@ -31,6 +31,7 @@ from attribution_blueprint.connectors.attribution import AttributorConflictError
 from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.connectors.execution_contexts.slurm import SlurmExecutionContextAdapter
 from attribution_blueprint.connectors.logs.kubectl_logs import KubectlLogsConnectionError
+from attribution_blueprint.connectors.logs.local_file import LocalFileLogConnector
 from attribution_blueprint.exceptions import MCAError, PartialCollectionError
 from attribution_blueprint.mca import build_config
 from attribution_blueprint.operations import OperationalRecord, Stage
@@ -1970,6 +1971,11 @@ def test_a_failed_collection_gets_the_reason_code_of_its_error(cli_env, tmp_path
             ("empty", {"code": "not_queried"}, 0),
             id="nothing-to-query",
         ),
+        pytest.param(
+            {"collector.collect.return_value": [], "collector.truncated": True},
+            ("partial", {"code": "truncated"}, 0),
+            id="no-observations-and-truncated",
+        ),
         pytest.param({"collector.collect.side_effect": _partial()}, ("partial", None, 1), id="partial-without-a-cause"),
         pytest.param(
             {"collector.collect.side_effect": _partial(), "collector.truncated": True},
@@ -1994,6 +2000,22 @@ def test_an_evidence_record_gives_the_status_and_reason_of_each_way_a_collection
 
     [record] = _of_kind(tmp_path / "records.jsonl", "evidence")
     assert (record["status"], record.get("reason"), record["counts"]["observations_collected"]) == evidence
+
+
+def test_a_local_file_collection_that_cuts_a_file_to_max_bytes_is_partial_and_truncated(cli_env, tmp_path, mocker):
+    log = tmp_path / "app.log"
+    log.write_text("first line\nlast line\n")
+    run = _StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, RECORDS, {})
+    run.stubs.collector = LocalFileLogConnector(log_path_templates=[str(log)], max_bytes_per_file=10)
+
+    assert cli.main(run.argv) == 0
+
+    [record] = _of_kind(tmp_path / "records.jsonl", "evidence")
+    assert (record["status"], record.get("reason"), record["counts"]["observations_collected"]) == (
+        "partial",
+        {"code": "truncated"},
+        1,
+    )
 
 
 def test_each_evidence_source_of_an_execution_reports_its_own_collection_outcome(cli_env, tmp_path, mocker):

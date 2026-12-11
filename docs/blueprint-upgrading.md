@@ -468,4 +468,5 @@ A log or metrics connector registered outside Blueprint must set
 `MetricsConnector` protocols declare. Without them, with `[reporting]` set,
 Blueprint drops and counts the
 [`evidence` record](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/operational_status.md#what-evidence-records-cover)
-of each partial or empty collection by that connector.
+of each collection by that connector that returns or raises
+`PartialCollectionError`.

@@ -725,7 +725,7 @@ def evidence_outcome(
     """Return the status and reason of the evidence record of one collection, from its report and error, if any."""
     if error is not None:
         return "collection_failed", _collection_reason(error)
-    if report["status"] == "partial":
+    if report["status"] == "partial" or collector.truncated:
         if collector.first_failure is not None:
             return "partial", _collection_reason(collector.first_failure)
         return "partial", {"code": ReasonCode.TRUNCATED} if collector.truncated else None
