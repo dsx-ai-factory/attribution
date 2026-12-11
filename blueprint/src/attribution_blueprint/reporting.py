@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from io import FileIO
 from time import monotonic_ns
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, cast, runtime_checkable
 
 from loguru import logger
 from opentelemetry import metrics
@@ -34,6 +34,7 @@ from attribution_blueprint.operations import (
     LABEL_RULE,
     Component,
     Count,
+    ExecutionIdentity,
     InvalidRecordError,
     Kind,
     OperationalRecord,
@@ -403,13 +404,13 @@ class _StageClock:
         return now_ns
 
 
-def _execution_identity(ctx: Mapping[str, object]) -> dict[str, object]:
+def _execution_identity(ctx: Mapping[str, object]) -> ExecutionIdentity:
     """Return the identity of the execution of ``ctx``: each of its values that records accept as an identifier.
 
-    The values are copied unchanged, and any other is left out, never replaced, so without a valid ``id`` the records
-    of the execution cannot be built.
+    The values are copied unchanged, and any other is left out, never replaced. So without a valid ``id`` the identity
+    has no ``context_id``, which ``ExecutionIdentity`` requires, and the records of the execution cannot be built.
     """
-    return {name: ctx[key] for name, key in _EXECUTION_KEYS if is_identifier(ctx.get(key))}
+    return cast(ExecutionIdentity, {name: ctx[key] for name, key in _EXECUTION_KEYS if is_identifier(ctx.get(key))})
 
 
 class _Execution:
@@ -457,7 +458,7 @@ class PassReporter:
         self._clock = _StageClock(Stage.DISCOVER)
         # None between executions, and while one runs whose start failed before it was noted.
         self._execution: _Execution | None = None
-        self._stage = Stage.DISCOVER
+        self._stopped_in: Stage | None = None  # the stage of the pass when its outputs start to close
         self._discovered: int | None = None
         # Orders the seq of the records of the pass, and pairs each heartbeat's stage with its progress_at, since the
         # heartbeat thread also writes records. Re-entrant, so a method that holds it can call another that takes it.
@@ -534,6 +535,7 @@ class PassReporter:
 
         The stage that the pass reports if it fails stays the one where it stopped, and progress does not move.
         """
+        self._stopped_in = self._clock.stage  # the outputs close after whatever stopped the pass
         self._clock.enter(Stage.OUTPUT)
         self._metrics.entered(Stage.OUTPUT)
 
@@ -557,11 +559,12 @@ class PassReporter:
         fields: dict[str, object] = {"counts": self._pass_counts(stats)}
         if self._counting:
             fields["skipped_events"] = self._skipped_events()
+        stage = self._clock.stage if self._stopped_in is None else self._stopped_in
         if isinstance(error, KeyboardInterrupt):
-            self._finish("interrupted", stage=self._stage, **fields)
+            self._finish("interrupted", stage=stage, **fields)
             return
         if error is not None:
-            self._finish("failed", stage=self._stage, reason=error_reason(error_code(error), error), **fields)
+            self._finish("failed", stage=stage, reason=error_reason(error_code(error), error), **fields)
             return
         if self._discovered is None:  # discovery returned, but did not complete
             self._finish("failed", stage=Stage.DISCOVER, reason={"code": ReasonCode.DISCOVERY_INCOMPLETE}, **fields)
@@ -581,7 +584,6 @@ class PassReporter:
     def _enter(self, stage: Stage) -> None:
         """Note that the pass is in ``stage`` now, which is progress."""
         with self._lock:  # so that no heartbeat pairs the new stage with the progress before it
-            self._stage = stage
             self._progressed()
             self._clock.enter(stage)
             self._metrics.entered(stage)
