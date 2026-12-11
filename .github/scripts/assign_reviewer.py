@@ -175,6 +175,23 @@ def outside_team(pr_or_issue: dict[str, Any], team: list[dict[str, Any]]) -> boo
     return author.get("type") != "Bot" and author["login"] not in {member["login"] for member in team}
 
 
+def from_fork(pr: dict[str, Any], repo: str) -> bool:
+    """Return True when the PR head is not a branch in this repository.
+
+    Args:
+        pr: Pull request object.
+        repo: Base repository as owner/name.
+
+    Returns:
+        True for a fork PR or a PR whose head repository was deleted.
+    """
+    head_repo = (pr.get("head") or {}).get("repo")
+    if head_repo is None:
+        return True
+    full_name = head_repo.get("full_name")
+    return full_name is None or full_name.lower() != repo.lower()
+
+
 def primary_history(timeline: list[dict[str, Any]]) -> list[tuple[str, datetime]]:
     """Return every primary the bot recorded, oldest first.
 
@@ -488,8 +505,8 @@ def assign(
         drop_team_request(team_token, repo, pr)
         return messages
     team = github_pages(team_token, f"/orgs/{repo.split('/')[0]}/teams/{MAINTAINER_TEAM}/members")
-    # Drafts included: on-call owns the PR before automated reviews finish.
-    if event["action"] == "opened" and outside_team(pr, team) is True:
+    # Drafts included: on-call owns fork PRs before automated reviews finish.
+    if event["action"] == "opened" and outside_team(pr, team) is True and from_fork(pr, repo) is True:
         queue_oncall(
             messages,
             f"New pull request from {pr['user']['login']}: {pr['title']}\n{pr['html_url']}\n"
