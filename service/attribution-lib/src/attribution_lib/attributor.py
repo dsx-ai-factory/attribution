@@ -42,6 +42,7 @@ from attribution_lib.observation.inbound import (
     Source as ObservationSource,
 )
 from attribution_lib.observation.processing import EntrySourceBase
+from attribution_lib.provenance import ProvenanceGraph, store
 from attribution_lib.rule_types.definitions import RuleId, RuleParameters
 from attribution_lib.rules_engine import SOURCE_CONFIGS, body_fallbacks_for, process_observation_source
 
@@ -189,6 +190,7 @@ class Attributor:
         if new_observation.context.id in self.ingested_observations:
             raise DuplicateObservationError(new_observation.context.id)
 
+        store.pin_end(self.event_stream.conn, self.event_stream.ctx_id)
         # Register observation context in the database immediately upon ingestion
         self.event_stream.register_observation_context(new_observation.context)
 
@@ -309,6 +311,8 @@ class Attributor:
 
         self._source_fingerprints = current_fingerprints
 
+        # A cache restore may rewrite this stream's events, so first undo the changes the latest attribute() made.
+        store.undo(self.event_stream.conn, self.event_stream.ctx_id)
         cache_result = load_or_update_extraction_cache(
             checkpoint_backend, cache_key, current_fingerprints, skipped_sources=skipped_sources
         )
@@ -397,18 +401,43 @@ class Attributor:
         rule_params: Optional[Mapping[RuleId, RuleParameters]] = None,
         run_collectors: bool = False,
     ) -> AttributionResult:
-        """Run attribution with checkpoint support.
+        """Run attribution over the extracted events.
 
-        Saves extraction cache if fingerprints changed since last save,
-        protects the event table from mutation via checkpoint/restore,
-        then runs attribution.
+        Undoes the changes the previous call made to the stream's events, saves the extraction cache if
+        fingerprints changed since the last save, then runs attribution. This call's changes, and their
+        provenance, stay until the next call (or ``ingest_batch()``) undoes them; ``ingest()`` in between only
+        adds events.
 
         Works after either ingest() (streaming) or ingest_batch() (batch).
         When no backend is provided, a NullCheckpointBackend is used so
-        mutation protection still applies but nothing is persisted.
+        nothing is persisted.
         """
-        if checkpoint_backend is None:
-            checkpoint_backend = NullCheckpointBackend()
+        stream = self.event_stream
+        stream.journal = store.begin(stream)
+        try:
+            self._save_extraction_cache(checkpoint_backend or NullCheckpointBackend())
+            result = self._run_attribution(recorder=recorder, rule_params=rule_params, run_collectors=run_collectors)
+            store.end(stream)
+            return result
+        except BaseException as error:
+            stream.discard_pending()  # rows this call added but never wrote
+            try:
+                store.end(stream, error)
+            except Exception:
+                try:
+                    store.undo(stream.conn, stream.ctx_id)
+                except Exception as undo_error:
+                    error.add_note(f"undoing the failed attribute() call also failed: {undo_error!r}")
+            raise
+        finally:
+            stream.journal = None
+
+    def provenance(self) -> Optional[ProvenanceGraph]:
+        """The provenance of the latest ``attribute()`` call, failed or not; None before the first call."""
+        return store.graph(self.event_stream.conn, self.event_stream.ctx_id)
+
+    def _save_extraction_cache(self, checkpoint_backend: CheckpointBackend) -> None:
+        """Save the extracted events if fingerprints or extractors changed since the last save."""
         cache_key = self.get_cache_key(self.job_info)
         job_id_str = str(self.job_info.id)
         event_manager = self.event_stream.mgr
@@ -434,18 +463,6 @@ class Attributor:
                 current_fingerprints,
                 raw_keywords=raw_keywords,
             )
-
-        ckpt_name = f"_attr_{cache_key}"
-        event_manager.checkpoint(ckpt_name)
-        try:
-            return self._run_attribution(
-                recorder=recorder,
-                rule_params=rule_params,
-                run_collectors=run_collectors,
-            )
-        finally:
-            event_manager.restore(ckpt_name)
-            event_manager.drop_checkpoint(ckpt_name)
 
 
 def _extract_observations(

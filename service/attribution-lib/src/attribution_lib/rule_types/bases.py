@@ -14,11 +14,13 @@ rather than through isinstance chains, so adding a rule type means adding one
 module, not editing five.
 """
 
+import contextlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from itertools import groupby
 from typing import Any, ClassVar, Generic, Optional, TypeVar
 
+from attribution_lib.events import EventStream
 from attribution_lib.exceptions import DuplicateRuleError
 from attribution_lib.rule_types.definitions import ExecutionContext, Rule, RuleId, RuleLocation
 
@@ -107,6 +109,11 @@ class LoaderBase(Generic[R]):
     def declarative_emit_store(self) -> Optional[dict[str, str]]:
         """Return this loader's declarative_emit dict, or None if it has no such concept."""
         return None
+
+
+def executing(stream: Optional[EventStream], rule: RuleId) -> contextlib.AbstractContextManager:
+    """Name ``rule`` as the one changing ``stream`` while it runs; nothing to name without a stream."""
+    return stream.executing(rule) if stream is not None else contextlib.nullcontext()
 
 
 class OrderedSubEngine(SubEngineBase[R], Generic[R, P]):
