@@ -4,6 +4,8 @@
 name: Tests
 
 on:
+  merge_group:
+    types: [checks_requested]
   push:
     # "pull_request" events are not permitted on NVIDIA self-hosted runners,
     # so CI runs from push events instead. "**" covers main, every feature
@@ -14,6 +16,7 @@ on:
     # CI from this workflow.
     branches:
       - "**"
+      - "!gh-readonly-queue/**"
   workflow_dispatch:
 
 concurrency:

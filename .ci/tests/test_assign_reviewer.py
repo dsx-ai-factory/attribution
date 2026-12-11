@@ -22,7 +22,11 @@ TEAM = [{"login": name, "type": "User"} for name in ("author", "alice", "bob", "
 
 
 def pr(
-    draft: bool = False, labels: tuple[str, ...] = (), requested: tuple[str, ...] = (), author: str = AUTHOR
+    draft: bool = False,
+    labels: tuple[str, ...] = (),
+    requested: tuple[str, ...] = (),
+    author: str = AUTHOR,
+    head_repo: str | None = "o/r",
 ) -> dict:
     """Build a pull request object."""
     return {
@@ -36,6 +40,7 @@ def pr(
         "created_at": "2026-09-21T16:00:00Z",
         "requested_reviewers": [{"login": name} for name in requested],
         "requested_teams": [],
+        "head": {"repo": None if head_repo is None else {"full_name": head_repo}},
     }
 
 
@@ -342,23 +347,61 @@ def test_teammate_rerequest_starts_a_new_round() -> None:
     assert start.isoformat() == "2026-09-22T16:00:00+00:00"
 
 
+@pytest.mark.parametrize(
+    ("head", "expected"),
+    [
+        ({"repo": {"full_name": "outsider/r"}}, True),
+        ({"repo": None}, True),
+        ({"repo": {}}, True),
+        (None, True),
+        ({"repo": {"full_name": "o/r"}}, False),
+        ({"repo": {"full_name": "O/R"}}, False),
+    ],
+    ids=["fork", "deleted_fork", "missing_full_name", "missing_head", "same_repo", "same_repo_case_insensitive"],
+)
+def test_from_fork_identifies_non_branch_prs(head: dict | None, expected: bool) -> None:
+    """Only a head repository matching the base repository counts as an in-repo branch."""
+    pull = pr() | {"head": head}
+    assert ar.from_fork(pull, "o/r") is expected
+
+
 def test_outside_pr_opened_tags_oncall(monkeypatch: pytest.MonkeyPatch) -> None:
-    """On-call hears about a new PR from outside the team, even a draft. Team and bot PRs stay quiet."""
+    """On-call hears about a new fork PR from outside the team, even a draft. Branch, team, and bot PRs stay quiet."""
     opened = {"action": "opened", "pull_request": {"number": 7}, "sender": {"login": "outsider"}}
-    fake_github(monkeypatch, pr(draft=True, author="outsider"), [])
-    assert ar.assign("t", "t", "o/r", opened) == [
+    expected = [
         {
             "channel": "CHAN",
             "text": "<!subteam^S1> New pull request from outsider: fix: thing\nhttps://github.com/o/r/pull/7\n"
             "Acknowledge it and make sure it has a reviewer.",
         }
     ]
-    fake_github(monkeypatch, pr(draft=True), [])
+    fake_github(monkeypatch, pr(draft=True, author="outsider", head_repo="outsider/r"), [])
+    assert ar.assign("t", "t", "o/r", opened) == expected
+    fake_github(monkeypatch, pr(draft=True, author="outsider", head_repo=None), [])
+    assert ar.assign("t", "t", "o/r", opened) == expected
+    fake_github(monkeypatch, pr(draft=True, author="outsider", head_repo="o/r"), [])
     assert ar.assign("t", "t", "o/r", opened) == []
-    bot = pr(draft=True, author="dependabot[bot]")
+    fake_github(monkeypatch, pr(draft=True, author="outsider", head_repo="O/R"), [])
+    assert ar.assign("t", "t", "o/r", opened) == []
+    fake_github(monkeypatch, pr(draft=True, head_repo="author/r"), [])
+    assert ar.assign("t", "t", "o/r", opened) == []
+    bot = pr(draft=True, author="dependabot[bot]", head_repo="dependabot/r")
     bot["user"]["type"] = "Bot"
     fake_github(monkeypatch, bot, [])
     assert ar.assign("t", "t", "o/r", opened) == []
+
+
+def test_ready_branch_pr_from_outside_author_picks_primary_without_oncall(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ready PR from a branch in this repo assigns a primary reviewer and skips the on-call post."""
+    opened = {"action": "opened", "pull_request": {"number": 7}, "sender": {"login": "outsider"}}
+    fake_github(
+        monkeypatch,
+        pr(author="outsider", requested=("carol",), head_repo="o/r"),
+        [requested("carol", "2026-09-21T16:00:00Z", actor="outsider")],
+    )
+    assert [(m["channel"], m["text"].splitlines()[0]) for m in ar.assign("t", "t", "o/r", opened)] == [
+        ("U3", "You are the primary reviewer: fix: thing")
+    ]
 
 
 def test_outside_issue_gets_team_triager(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -390,7 +433,7 @@ def test_outside_issue_gets_team_triager(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_maintainer_team_sets_outside_authors_and_primaries(monkeypatch: pytest.MonkeyPatch) -> None:
     """A non-maintainer is an outside author, and only a maintainer becomes primary."""
     opened = {"action": "opened", "pull_request": {"number": 7}, "sender": {"login": "alice"}}
-    fake_github(monkeypatch, pr(author="alice"), [])
+    fake_github(monkeypatch, pr(author="alice", head_repo="alice/r"), [])
     monkeypatch.setattr(
         ar,
         "github_pages",
@@ -410,7 +453,11 @@ def test_unchanged_pick_gets_no_primary_or_slack_message(
 ) -> None:
     """The bot approves an unchanged pick, so nobody is picked or told. Either way the team request goes."""
     opened = {"action": "opened", "pull_request": {"number": 7}, "sender": {"login": "outsider"}}
-    comments = fake_github(monkeypatch, pr(author="outsider") | {"requested_teams": [{"slug": ar.REVIEWER_TEAM}]}, [])
+    comments = fake_github(
+        monkeypatch,
+        pr(author="outsider", head_repo="outsider/r") | {"requested_teams": [{"slug": ar.REVIEWER_TEAM}]},
+        [],
+    )
     serve = ar.github
     calls: list[tuple[str, str]] = []
 

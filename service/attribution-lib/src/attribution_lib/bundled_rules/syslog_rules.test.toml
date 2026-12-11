@@ -688,6 +688,90 @@ expected_symptom = "NV_ERR_BUSY_RETRY mem_multicast_fabric.c"
 expected_rule = "NV_ERR_"
 
 [[cases]]
+description = "nv err object not found outside multicast is interesting"
+line = "NVRM: nvAssertOkFailedNoLog: Assertion failed: Requested object not found [NV_ERR_OBJECT_NOT_FOUND] (0x00000057) returned from status @ mem_mgr_gm107.c:283"
+expect = "interesting"
+expected_symptom = "NV_ERR_OBJECT_NOT_FOUND mem_mgr_gm107.c"
+expected_rule = "NV_ERR_"
+
+[[cases]]
+description = "nv err object not found without a filename is interesting"
+line = "NVRM: nvCheckOkFailedNoLog: Check failed: Requested object not found [NV_ERR_OBJECT_NOT_FOUND] (0x00000057) returned from status"
+expect = "interesting"
+expected_symptom = "NV_ERR_OBJECT_NOT_FOUND "
+expected_rule = "NV_ERR_"
+
+[[cases]]
+description = "nv err object not found for multicast is bad"
+line = "NVRM: nvCheckOkFailedNoLog: Check failed: Requested object not found [NV_ERR_OBJECT_NOT_FOUND] (0x00000057) returned from status @ mem_multicast_fabric.c:3039"
+expect = "bad"
+expected_symptom = "NV_ERR_OBJECT_NOT_FOUND mem_multicast_fabric.c"
+expected_rule = "NV_ERR_"
+
+[[cases]]
+description = "nv err insufficient permissions with filename is interesting"
+line = "NVRM: nvCheckOkFailedNoLog: Check failed: Insufficient permissions [NV_ERR_INSUFFICIENT_PERMISSIONS] (0x00000018) returned from status @ kern_profiler_v2_ctrl.c:142"
+expect = "interesting"
+expected_symptom = "NV_ERR_INSUFFICIENT_PERMISSIONS kern_profiler_v2_ctrl.c"
+expected_rule = "DemoteInsufficientPermissions"
+
+[[cases]]
+description = "nv err insufficient permissions without a filename is interesting"
+line = "NVRM: nvCheckOkFailedNoLog: Check failed: Insufficient permissions [NV_ERR_INSUFFICIENT_PERMISSIONS] (0x00000018) returned from status"
+expect = "interesting"
+expected_symptom = "NV_ERR_INSUFFICIENT_PERMISSIONS "
+expected_rule = "DemoteInsufficientPermissions"
+
+[[cases]]
+description = "nv err insufficient permissions fatal stays bad"
+line = "NVRM: nvCheckOkFailedNoLog: Check failed [NV_ERR_INSUFFICIENT_PERMISSIONS_FATAL] (0x00000018) returned from status @ kern_profiler_v2_ctrl.c:142"
+expect = "bad"
+expected_symptom = "NV_ERR_INSUFFICIENT_PERMISSIONS_FATAL kern_profiler_v2_ctrl.c"
+expected_rule = "NV_ERR_"
+
+[[cases]]
+description = "nv err buffer too small at journal.c is interesting"
+line = "NVRM: nvCheckOkFailedNoLog: Check failed: Buffer too small [NV_ERR_BUFFER_TOO_SMALL] (0x00000002) returned from status @ journal.c:1184"
+expect = "interesting"
+expected_symptom = "NV_ERR_BUFFER_TOO_SMALL journal.c"
+expected_rule = "DemoteBufferTooSmallJournal"
+
+[[cases]]
+description = "nv err buffer outside journal.c stays bad"
+line = "NVRM: nvCheckOkFailedNoLog: Check failed: Buffer too small [NV_ERR_BUFFER_TOO_SMALL] (0x00000002) returned from status @ mem_multicast_fabric.c:100"
+expect = "bad"
+expected_symptom = "NV_ERR_BUFFER_TOO_SMALL mem_multicast_fabric.c"
+expected_rule = "NV_ERR_"
+
+[[cases]]
+description = "nv err invalid state at osapi.c is interesting"
+line = "NVRM: nvCheckOkFailedNoLog: Check failed: Invalid state [NV_ERR_INVALID_STATE] (0x00000040) returned from status @ osapi.c:210"
+expect = "interesting"
+expected_symptom = "NV_ERR_INVALID_STATE osapi.c"
+expected_rule = "DemoteNonFatalInvalidState"
+
+[[cases]]
+description = "nv err invalid state at nv_gpu_ops.c stays bad"
+line = "NVRM: nvCheckOkFailedNoLog: Check failed: Invalid state [NV_ERR_INVALID_STATE] (0x00000040) returned from status @ nv_gpu_ops.c:512"
+expect = "bad"
+expected_symptom = "NV_ERR_INVALID_STATE nv_gpu_ops.c"
+expected_rule = "NV_ERR_"
+
+[[cases]]
+description = "nv err invalid state at kern_bus_ctrl.c stays bad"
+line = "NVRM: nvCheckOkFailedNoLog: Check failed: Invalid state [NV_ERR_INVALID_STATE] (0x00000040) returned from status @ kern_bus_ctrl.c:210"
+expect = "bad"
+expected_symptom = "NV_ERR_INVALID_STATE kern_bus_ctrl.c"
+expected_rule = "NV_ERR_"
+
+[[cases]]
+description = "nv err invalid state at gpu_fabric_probe.c stays bad"
+line = "NVRM: nvCheckOkFailedNoLog: Check failed: Invalid state [NV_ERR_INVALID_STATE] (0x00000040) returned from status @ gpu_fabric_probe.c:210"
+expect = "bad"
+expected_symptom = "NV_ERR_INVALID_STATE gpu_fabric_probe.c"
+expected_rule = "NV_ERR_"
+
+[[cases]]
 description = "collect nvlink status failure is bad"
 line = "Failed to collect nvlink status info!"
 expect = "bad"

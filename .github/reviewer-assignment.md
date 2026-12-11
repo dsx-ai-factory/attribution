@@ -68,9 +68,9 @@ or comment. A plain PR comment does not count.
 `.github/workflows/auto-assign-pr.yml` and
 `.github/workflows/auto-assign-issue.yml` run `.github/scripts/assign_reviewer.py`.
 
-- When a PR opens, the author becomes the assignee. If the author is not on
-  the `attribution-maintainer` team, the bot posts the PR to the team's Slack
-  channel and tags on-call. Drafts are included.
+- When a PR opens, the author becomes the assignee. If the PR comes from a fork
+  and the author is not on the `attribution-maintainer` team, the bot posts the
+  PR to the team's Slack channel and tags on-call. Drafts are included.
 - When someone outside the `attribution-maintainer` team opens an issue, the
   bot assigns a random team member, skipping `EXCLUDED_REVIEWERS`, to triage
   it. An issue that already has an assignee is left alone. Issues get no
