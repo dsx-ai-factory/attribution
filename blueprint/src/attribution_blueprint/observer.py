@@ -21,7 +21,11 @@ class PassObserver(Protocol):
         ...
 
     def discovered(self, stats: Mapping[str, int]) -> None:
-        """Discovery returned ``stats["attempted"]`` contexts; ``stats`` is the orchestrator's ``last_run_stats``."""
+        """Discovery returned ``stats["attempted"]`` contexts; ``stats`` is the orchestrator's ``last_run_stats``.
+
+        The orchestrator keeps updating ``stats`` in place until the pass ends, so an observer can read the counts again
+        at later events.
+        """
         ...
 
     def context_started(self, ctx: ExecutionContext) -> None:
