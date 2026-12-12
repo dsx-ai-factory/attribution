@@ -21,6 +21,7 @@ from attribution_blueprint.operations import (
     OperationalRecord,
     ReasonCode,
     SignalSource,
+    SkippedEventReason,
     Stage,
     error_reason,
     new_record,
@@ -45,6 +46,7 @@ EVIDENCE = {
 }
 PASS_STARTED = EVIDENCE | {"kind": "pass_started", "status": "started", "pass_id": "p1", "seq": 0, "config": "hourly"}
 COUNTS = {"discovered": None, "started": 1, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0}
+SKIPPED = {"filtered": 1, "malformed": 0, "redeliveries": 2, "superseded": 0}
 # Discovery did not complete, and then an error stopped the first execution in its attribute stage.
 PASS_FINISHED = PASS_STARTED | {
     "kind": "pass_finished",
@@ -107,7 +109,7 @@ def _documented_values(heading: str, field: str | None) -> list[str]:
 def test_the_reference_page_examples_are_records_of_the_documented_format():
     examples = re.findall(r"```json\n(.*?)```", REFERENCE.read_text(), flags=re.S)
 
-    assert [validate_record(json.loads(example)) for example in examples] == [[], [], []]
+    assert [validate_record(json.loads(example)) for example in examples] == [[], [], [], []]
 
 
 def test_reference_page_record_fields_match_the_record_type():
@@ -152,6 +154,7 @@ def test_reference_page_status_meanings_match_the_statuses_of_each_kind():
         pytest.param(Kind, "## Record kinds", None, id="kinds"),
         pytest.param(ReasonCode, "## Reason codes", None, id="reason-codes"),
         pytest.param(SignalSource, "## Record fields", "source", id="signal-sources"),
+        pytest.param(SkippedEventReason, "## Skipped events", None, id="skipped-event-reasons"),
         pytest.param(Stage, "## Stages", None, id="stages"),
     ],
 )
@@ -215,6 +218,7 @@ def test_new_record_keeps_the_optional_fields_it_is_given():
         "config": "hourly",
         "stage": Stage.ATTRIBUTE,
         "counts": COUNTS,
+        "skipped_events": SKIPPED,
         "duration_ms": 0,
         "reason": {"code": ReasonCode.EXCEPTION},
     }
@@ -256,13 +260,16 @@ def test_new_record_raises_type_error_for_a_generated_field_or_a_keyword_that_is
         pytest.param(EVIDENCE | {"observed_at": "0001-01-01T00:00:00.000Z"}, id="first-moment"),
         pytest.param(EVIDENCE | {"observed_at": "9999-12-31T23:59:59.999Z"}, id="last-moment"),
         pytest.param(PASS_STARTED | {"seq": 2**53 - 1}, id="largest-seq"),
-        pytest.param(PASS_FINISHED, id="pass-finished-with-every-field"),
+        pytest.param(PASS_FINISHED | {"skipped_events": SKIPPED}, id="pass-finished-with-every-field"),
         pytest.param(PASS_FINISHED | {"duration_ms": 2**53 - 1}, id="largest-duration"),
         pytest.param(
             {k: v for k, v in PASS_FINISHED.items() if k != "reason"} | {"status": "interrupted"},
             id="interrupted-pass-without-a-reason",
         ),
-        pytest.param(PASS_FINISHED | {"counts": dict.fromkeys(COUNTS)}, id="no-count-measured"),
+        pytest.param(
+            PASS_FINISHED | {"counts": dict.fromkeys(COUNTS), "skipped_events": dict.fromkeys(SKIPPED)},
+            id="no-count-measured",
+        ),
         pytest.param(PASS_STARTED | {"kind": "pass_finished", "status": "skipped"}, id="skipped-pass-without-counts"),
         pytest.param(
             PASS_FINISHED | {"stage": "discover", "reason": {"code": "discovery_incomplete"}},
@@ -374,6 +381,21 @@ def test_a_record_at_the_edges_of_the_format_is_valid(record):
             PASS_FINISHED | {"counts": {k: v for k, v in COUNTS.items() if k != "discovered"}},
             ["counts.discovered is required"],
             id="count-left-out",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"skipped_events": SKIPPED | {"filtered": -1}},
+            ["skipped_events.filtered must be an integer from 0 to 9007199254740991"],
+            id="negative-skipped-count",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"skipped_events": SKIPPED | {"duplicate": 1}},
+            ["skipped_events has an undocumented name 'duplicate'"],
+            id="undocumented-skip-reason",
+        ),
+        pytest.param(
+            PASS_FINISHED | {"skipped_events": {k: v for k, v in SKIPPED.items() if k != "superseded"}},
+            ["skipped_events.superseded is required"],
+            id="skip-reason-left-out",
         ),
         pytest.param(PASS_FINISHED | {"reason": "exception"}, [REASON_PROBLEM], id="reason-not-an-object"),
         pytest.param(

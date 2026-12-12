@@ -12,6 +12,8 @@ import pytest
 
 from attribution_blueprint.connectors.execution_contexts.kafka import connector as connector_module
 from attribution_blueprint.connectors.execution_contexts.kafka.connector import KafkaConsumerError
+from attribution_blueprint.connectors.execution_contexts.kafka.telemetry import SkipReason
+from attribution_blueprint.operations import SkippedEventReason
 
 from .connectors.execution_contexts.kafka.test_connector import (
     TOPIC,
@@ -126,6 +128,7 @@ def test_poll_and_ack_count_consumed_skipped_accepted_acknowledged_and_committed
         "filtered": 1,
         "malformed": 1,
     }
+    assert set(SkipReason) <= set(SkippedEventReason)
     assert by_partition(reader, "acknowledged", group) == {0: 2}
     assert by_partition(reader, "commits", group) == {0: 2}
     assert points(reader, "commit.errors", group) == []

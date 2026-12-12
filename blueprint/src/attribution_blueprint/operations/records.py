@@ -81,6 +81,20 @@ class ReasonCode(StrEnum):
     SESSION_CONFLICT = "session_conflict"
 
 
+class SkippedEventReason(StrEnum):
+    """Why the discovery of a pass read an event and did not return it on purpose: a name of ``skipped_events``.
+
+    ``event_types`` does not select its type (filtered), it is not a valid event (malformed), an earlier event that is
+    neither had the same source and id (redeliveries), or a later event of the same workload attempt replaced it
+    (superseded).
+    """
+
+    FILTERED = "filtered"
+    MALFORMED = "malformed"
+    REDELIVERIES = "redeliveries"
+    SUPERSEDED = "superseded"
+
+
 # Each kind has its own values, so these tables are written out; tests check their kinds against Kind and their
 # sources against SignalSource. They hold plain strings, as a record read from JSON does.
 STATUSES_BY_KIND: dict[str, frozenset[str]] = {
@@ -137,6 +151,7 @@ class OperationalRecord(TypedDict):
     config: NotRequired[str]
     stage: NotRequired[str]
     counts: NotRequired[dict[str, int | None]]
+    skipped_events: NotRequired[dict[str, int | None]]
     duration_ms: NotRequired[int]
     reason: NotRequired[Reason]
 
@@ -181,7 +196,7 @@ _FIELDS_BY_KIND: dict[str, _KindFields] = {
     **{kind.value: _KindFields() for kind in Kind},
     Kind.PASS_STARTED.value: _KindFields(required=("pass_id", "seq"), optional=("config",)),
     Kind.PASS_FINISHED.value: _KindFields(
-        required=("pass_id", "seq"), optional=("config", "stage", "counts", "duration_ms", "reason")
+        required=("pass_id", "seq"), optional=("config", "stage", "counts", "skipped_events", "duration_ms", "reason")
     ),
 }
 _REQUIRED_BY_KIND = {kind: _REQUIRED + fields.required for kind, fields in _FIELDS_BY_KIND.items()}
@@ -192,6 +207,7 @@ _COMPONENTS = frozenset(component.value for component in Component)
 _STAGES = frozenset(stage.value for stage in Stage)
 _REASON_CODES = frozenset(code.value for code in ReasonCode)
 _COUNTS = tuple(count.value for count in Count)
+_SKIPPED_EVENT_REASONS = tuple(reason.value for reason in SkippedEventReason)
 _REASON_FIELDS = frozenset(Reason.__annotations__)
 _DETAILS_FIELDS = frozenset(ReasonDetails.__annotations__)
 # An ASCII Python class name.
@@ -232,6 +248,7 @@ def new_record(
     config: str | None = None,
     stage: Stage | None = None,
     counts: dict[str, int | None] | None = None,
+    skipped_events: dict[str, int | None] | None = None,
     duration_ms: int | None = None,
     reason: Reason | None = None,
 ) -> OperationalRecord:
@@ -240,9 +257,9 @@ def new_record(
     ``schema_version`` and ``record_id`` are generated, and ``observed_at`` is
     the current time unless it is given. ``path`` has no default, so an
     unlabeled run is never reported as production. An optional field that is
-    None is left out, and a None count in ``counts`` is kept, as null. Giving
-    ``schema_version``, ``record_id`` or a keyword that is not a field raises
-    TypeError.
+    None is left out, and a None count in ``counts`` or ``skipped_events`` is
+    kept, as null. Giving ``schema_version``, ``record_id`` or a keyword that
+    is not a field raises TypeError.
     """
     record: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
@@ -261,6 +278,7 @@ def new_record(
         "config": config,
         "stage": stage,
         "counts": counts,
+        "skipped_events": skipped_events,
         "duration_ms": duration_ms,
         "reason": reason,
     }
@@ -281,6 +299,11 @@ def error_reason(code: ReasonCode, error: BaseException) -> Reason:
     if not _details_problems(details):
         reason["details"] = details
     return reason
+
+
+def is_count(value: object) -> TypeGuard[int]:
+    """Return True if records accept ``value`` as a count: an integer from 0 to 2^53 - 1 that is not a bool."""
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX_COUNT
 
 
 def is_label(value: object) -> TypeGuard[str]:
@@ -327,7 +350,7 @@ def _format_problems(record: dict[str, object]) -> list[str]:
         if key in record:
             problems += _text_problems(key, record[key], pattern)
     for key in ("seq", "duration_ms"):
-        if key in record and not _is_count(record[key]):
+        if key in record and not is_count(record[key]):
             problems.append(f"{key} must be an integer from 0 to {_MAX_COUNT}")
     if "observed_at" in record and not _is_timestamp(record["observed_at"]):
         problems.append("observed_at must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp")
@@ -344,10 +367,12 @@ def _text_problems(key: str, value: object, pattern: re.Pattern[str]) -> list[st
 
 
 def _pass_end_problems(record: dict[str, object]) -> list[str]:
-    """Return the problems of the ``counts`` and ``reason`` of ``record``."""
+    """Return the problems of the ``counts``, ``skipped_events`` and ``reason`` of ``record``."""
     problems: list[str] = []
     if "counts" in record:
         problems += _measured_counts_problems("counts", record["counts"], _COUNTS)
+    if "skipped_events" in record:
+        problems += _measured_counts_problems("skipped_events", record["skipped_events"], _SKIPPED_EVENT_REASONS)
     if "reason" in record:
         problems += _reason_problems(record["reason"])
     return problems
@@ -375,7 +400,7 @@ def _named_counts_problems(field: str, value: Mapping[object, object], names: Co
         choice = _as_choice(name, names)
         if choice is None:
             problems.append(f"{field} has an undocumented name {_shown(name)}")
-        elif not _is_count(count):
+        elif not is_count(count):
             problems.append(f"{field}.{choice} must be an integer from 0 to {_MAX_COUNT}")
     return problems
 
@@ -397,10 +422,6 @@ def _details_problems(details: object) -> list[str]:
     if not isinstance(details, dict) or details.keys() != _DETAILS_FIELDS:
         return ["reason.details must be an object with error_type only"]
     return _text_problems("reason.details.error_type", details["error_type"], _ERROR_TYPE)
-
-
-def _is_count(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX_COUNT
 
 
 def _as_choice(value: object, choices: Collection[str]) -> str | None:
