@@ -176,7 +176,7 @@ def test_completion_to_service_to_result_event(services, completion_event, pipel
     brokers, _, (input_topic, output_topic) = services
     _publish_completion(brokers, input_topic, completion_event)
     [result] = pipeline.analyze()
-    assert pipeline.last_run_stats == {"attempted": 1, "succeeded": 1, "conflicted": 0}
+    assert pipeline.last_run_stats == dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0)
     _assert_result(_read_result(brokers, output_topic), completion_event, result)
 
 
