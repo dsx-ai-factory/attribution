@@ -89,15 +89,18 @@ def test_a_failure_that_cannot_be_recorded_is_undone_at_once(make_demoting, monk
     end, undo = store.end, store.undo
     monkeypatch.setattr(store, "end", lambda stream, error=None: end(stream) if error is None else 1 / 0)
     attributor = make_demoting(failures=2)
-    with pytest.raises(RuntimeError, match="boom"):
+    end_note = "recording the failed attribute() call also failed: ZeroDivisionError('division by zero')"
+    with pytest.raises(RuntimeError, match="boom") as raised:
         attributor.attribute()
     assert (events(attributor), attributor.provenance()) == ([("T.a", 3, 1)], None)
+    assert raised.value.__notes__ == [end_note]
 
     monkeypatch.setattr(store, "undo", lambda *_: 1 / 0)
     with pytest.raises(RuntimeError, match="boom") as raised:
         attributor.attribute()
     assert raised.value.__notes__ == [
-        "undoing the failed attribute() call also failed: ZeroDivisionError('division by zero')"
+        end_note,
+        "undoing the failed attribute() call also failed: ZeroDivisionError('division by zero')",
     ]
     monkeypatch.setattr(store, "undo", undo)
 
@@ -121,3 +124,15 @@ def test_events_still_buffered_when_the_call_ends_are_part_of_it(make_demoting, 
     assert attributor.provenance().unexplained_changes == 1
     attributor.attribute()
     assert events(attributor).count(("T.a", 9, 1)) == 1  # undone with the call that wrote it
+
+
+def test_undoing_a_call_keeps_the_rows_that_were_inactive_before_it(make_demoting, add) -> None:
+    attributor = make_demoting()
+    add(attributor, 5, "T.b")
+    stream = attributor.event_stream
+    stream.flush()
+    stream.conn.execute("UPDATE events SET status = 0 WHERE context_id = ? AND line_num = 5", [stream.ctx_id])
+    attributor.attribute()
+    assert attributor.provenance().unexplained_changes == 0
+    store.undo(stream.conn, stream.ctx_id)
+    assert events(attributor) == [("T.a", 3, 1), ("T.b", 5, 0)]

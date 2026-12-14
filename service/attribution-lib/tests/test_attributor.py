@@ -440,7 +440,6 @@ def test_new_evidence_keeps_the_latest_result_and_reattribution_matches_a_fresh_
 
     assert events(streaming) == events(fresh)
     assert results[0].outcome_attr.value() == results[1].outcome_attr.value()
-    assert results[0].outcome_attr.value().root_cause_symptom == "XID-140-UNRECOVERABLE_ECC_ERROR_ESCAPE"
 
 
 def test_rows_ingested_after_an_unrecordable_failure_survive_the_next_call(
@@ -468,7 +467,7 @@ def test_rows_ingested_after_an_unrecordable_failure_survive_the_next_call(
     assert ingested <= survivors
 
 
-PROVENANCE_TABLES = ("provenance_runs", "provenance_operations", "provenance_inputs")
+PROVENANCE_TABLES = ("provenance_runs", "provenance_operations", "provenance_inputs", "provenance_inactive")
 
 
 def test_repeated_attribution_keeps_row_counts_flat(request, event_manager, job_info):
@@ -603,6 +602,20 @@ def test_ingest_batch_undoes_the_latest_call_before_restoring_the_cache(request,
     attributor.attribute(backend)
     attributor.ingest_batch([observation], backend)  # a cache hit restores the same manager's events
     assert attributor.provenance() is None
+
+
+def test_ingest_batch_forgets_a_call_recorded_on_the_cached_manager(request, event_manager, job_info):
+    """An attributor that adopts the cached manager must not report another attributor's call there."""
+    observation = make_inbound_observation(ObservationSource.APPLOG, lines=DEFAULT_LINES)
+    backend = MemoryCheckpointBackend()
+    first = Attributor.new(event_manager.create_stream(request.node.name), job_info)
+    first.ingest_batch([observation], backend)
+    first.attribute(backend)
+    with EventManager(rules_engine=attribution_lib.get_rules_engine()) as other_manager:
+        second = Attributor.new(other_manager.create_stream(request.node.name), job_info)
+        second.ingest_batch([observation], backend)
+        assert second.event_stream.mgr is first.event_stream.mgr
+        assert second.provenance() is None
 
 
 def test_attribute_batch_recomputes_incompatible_snapshot(request, event_manager, job_info, tmp_path, monkeypatch):

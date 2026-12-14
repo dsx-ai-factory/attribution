@@ -262,6 +262,7 @@ CREATE TABLE provenance_operations (
 CREATE TABLE provenance_inputs (
     context_id INTEGER NOT NULL, operation_id BIGINT NOT NULL, event_id BIGINT NOT NULL, role VARCHAR NOT NULL
 );
+CREATE TABLE provenance_inactive (context_id INTEGER NOT NULL, event_id BIGINT NOT NULL);
 """
 
 _COLS = "context_id,event_type,timestamp,status,line_num,source_datum,source_rule,resources,obs_context_id,payload"

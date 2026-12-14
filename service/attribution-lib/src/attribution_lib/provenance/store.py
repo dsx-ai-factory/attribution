@@ -6,9 +6,10 @@
 Tables live on the EventManager's connection and are keyed by the stream's context id. Like the manager, they
 are used by one thread at a time.
 
-Each call records the stream's highest event id when it starts and ends (its watermarks). Extracted rows,
-at or below the start, never change except that the call may retire them; the call's own rows lie between the
-watermarks. So undoing the call is exact: delete its rows and reactivate the extracted rows it retired.
+Each call records the stream's highest event id when it starts and ends (its watermarks), and the rows that
+were already inactive when it started. Extracted rows, at or below the start, never change except that the call
+may retire them; the call's own rows lie between the watermarks. So undoing the call is exact: delete its rows
+and reactivate the extracted rows that it retired.
 Extraction lineage is not stored: the graph derives it from the extracted rows when read.
 """
 
@@ -45,6 +46,10 @@ def begin(stream: EventStream) -> Journal:
             "FROM events WHERE context_id = ?",
             [stream.ctx_id, RunStatus.RUNNING.value, stream.ctx_id],
         )
+        stream.conn.execute(
+            "INSERT INTO provenance_inactive SELECT context_id, id FROM events WHERE context_id = ? AND status = 0",
+            [stream.ctx_id],
+        )
     return Journal(stream)
 
 
@@ -53,6 +58,7 @@ def end(stream: EventStream, error: Optional[BaseException] = None) -> None:
     """End the stream's running call: record its last row, its outcome, and the changes it left unexplained.
 
     An unexplained change is a row the call added, or an extracted row it retired that no operation targeted.
+    A row already inactive when the call started is not a change.
     """
     stream.flush()
     stream.conn.execute(
@@ -60,8 +66,9 @@ def end(stream: EventStream, error: Optional[BaseException] = None) -> None:
         UPDATE provenance_runs r SET status = $status, error = $error, end_watermark = w.last,
             unexplained_changes = w.unexplained
         FROM (SELECT coalesce(max(e.id), 0) AS last, count(*) FILTER (
-                  e.id > run.start_watermark OR e.status = 0 AND e.id NOT IN
-                      (SELECT event_id FROM provenance_inputs WHERE context_id = $ctx)
+                  e.id > run.start_watermark OR e.status = 0
+                      AND e.id NOT IN (SELECT event_id FROM provenance_inputs WHERE context_id = $ctx)
+                      AND e.id NOT IN (SELECT event_id FROM provenance_inactive WHERE context_id = $ctx)
               ) AS unexplained
               FROM events e, provenance_runs run WHERE e.context_id = $ctx AND run.context_id = $ctx) w
         WHERE r.context_id = $ctx
@@ -90,6 +97,12 @@ def undo(conn: duckdb.DuckDBPyConnection, context_id: int) -> None:
         _undo(conn, context_id)
 
 
+def forget(conn: duckdb.DuckDBPyConnection, context_id: int) -> None:
+    """Drop the records of the latest call on stream ``context_id`` but leave its events as they are."""
+    with _translate_out_of_memory(), atomic(conn):
+        _forget(conn, context_id)
+
+
 def _undo(conn: duckdb.DuckDBPyConnection, context_id: int) -> None:
     # A call with no recorded end owns every row above its start: ingest() pins the end before it adds rows.
     conn.execute(
@@ -99,10 +112,15 @@ def _undo(conn: duckdb.DuckDBPyConnection, context_id: int) -> None:
     )
     conn.execute(
         "UPDATE events SET status = 1 FROM provenance_runs r WHERE r.context_id = $ctx "
-        "AND events.context_id = $ctx AND events.id <= r.start_watermark AND events.status = 0",
+        "AND events.context_id = $ctx AND events.id <= r.start_watermark AND events.status = 0 "
+        "AND events.id NOT IN (SELECT event_id FROM provenance_inactive WHERE context_id = $ctx)",
         {"ctx": context_id},
     )
-    for table in ("provenance_inputs", "provenance_operations", "provenance_runs"):
+    _forget(conn, context_id)
+
+
+def _forget(conn: duckdb.DuckDBPyConnection, context_id: int) -> None:
+    for table in ("provenance_inactive", "provenance_inputs", "provenance_operations", "provenance_runs"):
         conn.execute(f"DELETE FROM {table} WHERE context_id = ?", [context_id])
 
 

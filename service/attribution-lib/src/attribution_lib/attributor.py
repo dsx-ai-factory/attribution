@@ -346,6 +346,9 @@ class Attributor:
             ):
                 raise RuntimeError("Cache reported valid but returned incomplete checkpoint state")
             event_manager = cache_result.event_manager
+            # The restore set this stream's events to the cached extraction, so a call recorded on it is stale.
+            cached_stream = event_manager.create_stream(job_id_str)
+            store.forget(cached_stream.conn, cached_stream.ctx_id)
             self._batch_raw_keywords = set(cache_result.metadata.raw_keywords)
             incremental_observations = []
             for source_name, diff in cache_result.data_diffs.items():
@@ -423,7 +426,8 @@ class Attributor:
             stream.discard_pending()  # rows this call added but never wrote
             try:
                 store.end(stream, error)
-            except Exception:
+            except Exception as end_error:
+                error.add_note(f"recording the failed attribute() call also failed: {end_error!r}")
                 try:
                     store.undo(stream.conn, stream.ctx_id)
                 except Exception as undo_error:
