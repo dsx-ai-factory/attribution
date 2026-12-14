@@ -6,6 +6,7 @@ import pytest
 from attribution_blueprint.connectors.auth import MTLSAuth, TokenAuth
 from attribution_blueprint.connectors.metrics.promql.client import (
     PrometheusClient,
+    PromQLStatusError,
     promql_string,
     re2_escape,
 )
@@ -55,6 +56,13 @@ def test_a_status_error_is_caught_as_a_blueprint_component_error(mocker):
     client = PrometheusClient(endpoint="https://prom.example")
     with pytest.raises(BlueprintComponentError, match="^promql query 'q' returned status='error'$"):
         client.query_range(name="q", query="up", start=0, end=60, step=15, raise_on_status=True)
+
+
+def test_instant_query_can_raise_on_backend_failure(mocker):
+    _mock_response(mocker, [], status="error", error="query timeout")
+    client = PrometheusClient(endpoint="https://prom.example")
+    with pytest.raises(PromQLStatusError, match="returned status='error'"):
+        client.query(name="raw-counter", query="counter[20m]", timestamp=1000, raise_on_status=True)
 
 
 def test_non_list_result_returns_empty(mocker):

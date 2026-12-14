@@ -9,6 +9,7 @@ import pytest
 from attribution_blueprint.connectors.auth import MTLSAuth, TokenAuth
 from attribution_blueprint.connectors.metrics.promql import PromQLMetricsConnector
 from attribution_blueprint.connectors.metrics.promql.client import PromQLStatusError
+from attribution_blueprint.connectors.metrics.promql.raw_samples import ProcessedSample, RawSampleTemplate
 from attribution_blueprint.exceptions import MCAError, PartialCollectionError
 from attribution_blueprint.types import Source
 
@@ -81,6 +82,31 @@ def test_substitutes_name_cluster_and_nodes(mocker):
     args, kwargs = post.call_args
     assert args[0] == "https://prom.example/api/v1/query_range"
     assert kwargs["data"]["query"] == 'my_metric{s_cluster="example-cluster", net_host_name=~"n1|n2"}'
+
+
+def test_raw_sample_template_uses_its_processor_for_an_arbitrary_metric(mocker):
+    ctx = _ctx(nodes=("node001",))
+    start, end = ctx["start_time"].timestamp(), ctx["end_time"].timestamp()
+    labels = {"net_host_name": "node001"}
+    raw = [{"metric": labels, "values": [[start + 15, "7"], [start + 45, "9"]]}]
+    post = _mock_response(mocker, raw)
+    processor = mocker.Mock(return_value=[ProcessedSample(labels, start + 45, 2)])
+    conn = PromQLMetricsConnector(
+        endpoint="https://prom.example",
+        cluster="example-cluster",
+        templates={Source.NODE_METRICS: {"example_counter": RawSampleTemplate("{name}[4m]", processor)}},
+    )
+
+    (observation,) = conn.collect(ctx)
+
+    assert post.call_args.args == ("https://prom.example/api/v1/query",)
+    assert post.call_args.kwargs["data"] == {"query": "example_counter[4m]", "time": int(end)}
+    processor.assert_called_once_with(
+        raw, start_s=start, end_s=end, node_label="net_host_name", cluster_label="s_cluster"
+    )
+    (entry,) = json.loads(observation["body"])
+    assert entry["ts"] == int(start + 45) * 10**9
+    assert "metric_name: example_counter, metric_value: 2," in entry["body"]
 
 
 def test_node_regex_does_not_backslash_escape_hyphens(mocker):
@@ -308,25 +334,6 @@ def test_bundled_templates_render_with_no_overrides(mocker):
     assert any("ib_roce_adp_retrans" in q for q in queries)
     assert any('s_cluster="example-cluster"' in q for q in queries)
     assert any("net_host_name=~`n1`" in q for q in queries)
-
-
-def test_bundled_carrier_down_template_uses_changes_threshold_gt_zero(mocker):
-    """attribution_lib's nm_carrier_down_changes treats value > 0 as a
-    link-flap; the template must surface only points where the counter
-    actually changed, mirroring the infiniband link-down query shape."""
-    post = _mock_response(mocker, [])
-    conn = PromQLMetricsConnector(
-        endpoint="https://prom.example",
-        auth=TokenAuth("tok"),
-        cluster="c",
-        source=Source.NODE_METRICS,
-    )
-    conn.collect(_ctx(nodes=("n1",)))
-    queries = [call.kwargs["data"]["query"] for call in post.call_args_list]
-    carrier = [q for q in queries if "node_network_carrier_down_changes_total" in q]
-    assert carrier, "no node_network_carrier_down_changes_total query rendered"
-    assert "changes(" in carrier[0]
-    assert "> 0" in carrier[0]
 
 
 @pytest.mark.parametrize("bundled", [True, False])

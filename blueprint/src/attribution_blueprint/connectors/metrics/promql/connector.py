@@ -3,6 +3,9 @@
 
 import json
 import re
+from collections.abc import Mapping
+from datetime import datetime
+from math import ceil
 from typing import NotRequired, TypedDict
 
 from loguru import logger
@@ -16,6 +19,7 @@ from attribution_blueprint.connectors.metrics.promql.client import (
     PromQLStatusError,
     re2_escape,
 )
+from attribution_blueprint.connectors.metrics.promql.raw_samples import RawSampleProcessor, RawSampleTemplate
 from attribution_blueprint.connectors.metrics.promql.templates import TEMPLATES
 from attribution_blueprint.exceptions import MCAError, PartialCollectionError
 from attribution_blueprint.types import (
@@ -105,7 +109,7 @@ class PromQLMetricsConnector:
         cluster_from_context: bool = False,
         auth: Auth | None = None,
         source: Source = Source.NODE_METRICS,
-        templates: dict[Source, dict[str, str]] = TEMPLATES,
+        templates: Mapping[Source, Mapping[str, str | RawSampleTemplate]] = TEMPLATES,
         timeout_seconds: float = 60.0,
         step_seconds: int = DEFAULT_STEP_SECONDS,
         node_label: str = DEFAULT_NODE_LABEL,
@@ -168,7 +172,7 @@ class PromQLMetricsConnector:
         skipped_templates = 0
         for name, tmpl in self._templates.items():
             try:
-                query = tmpl.format(
+                query = (tmpl.query if isinstance(tmpl, RawSampleTemplate) else tmpl).format(
                     name=name,
                     cluster=cluster,
                     nodes=nodes_regex,
@@ -182,7 +186,14 @@ class PromQLMetricsConnector:
                 continue
             # One failed query leaves the others' evidence usable; the collection is then partial, not ok.
             try:
-                samples.extend(self._query_range(name, query, start_s, end_s, cluster))
+                if isinstance(tmpl, RawSampleTemplate):
+                    samples.extend(
+                        self._query_raw_samples(
+                            name, query, processor=tmpl.processor, start=start, end=end, cluster=cluster
+                        )
+                    )
+                else:
+                    samples.extend(self._query_range(name, query, start_s, end_s, cluster))
             except (RequestException, PromQLStatusError) as e:
                 reason = request_failure_reason(e) if isinstance(e, RequestException) else e.reason
                 detail = f": {e.detail}" if isinstance(e, PromQLStatusError) and e.detail else ""
@@ -212,6 +223,32 @@ class PromQLMetricsConnector:
                 },
                 "body": json.dumps([_timeseries_entry(sample) for sample in samples]),
             }
+        ]
+
+    def _query_raw_samples(
+        self, name: str, query: str, *, processor: RawSampleProcessor, start: datetime, end: datetime, cluster: str
+    ) -> list[PrometheusMetricEntry]:
+        """Fetch a raw range vector and format the processor's selected points."""
+        end_s = end.timestamp()
+        # Include the last partial second; the processor receives the exact job bounds.
+        result = self._client.query(name=name, query=query, timestamp=ceil(end_s), raise_on_status=True)
+        return [
+            {
+                "timestamp": int(time_s),
+                "value": str(value),
+                "metric": name,
+                "labels": labels,
+                "node": node,
+                "cluster": labels.get(self._cluster_label) or cluster,
+            }
+            for labels, time_s, value in processor(
+                result,
+                start_s=start.timestamp(),
+                end_s=end_s,
+                node_label=self._node_label,
+                cluster_label=self._cluster_label,
+            )
+            if (node := labels.get(self._node_label))
         ]
 
     def _query_range(

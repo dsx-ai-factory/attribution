@@ -1409,6 +1409,14 @@ The bundled PromQL templates use the configured node and cluster labels. Returne
 series must retain the node label. If an aggregation drops the cluster label,
 the connector uses the queried cluster value for the observation.
 
+For the two built-in link-down checks, the connector reads raw samples and
+reports changes observed in the last 13 minutes of the job. Both samples must
+be in the job, from the same series, and no more than 10 minutes apart. For
+carrier-down, the series must match the highest sample count on the same
+scrape target in the 20 minutes up to and including the observed change. A
+lower count can indicate an interface handoff. Targets are separated by
+cluster, node, `job`, and `instance` labels.
+
 When one deployment receives execution contexts from several clusters, for
 example through [`[eca.kafka]`](#ecakafka) events that carry `data.cluster`, set
 `cluster_from_context = true`. A context with `cluster = "cluster-b"` is then

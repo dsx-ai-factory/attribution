@@ -5,8 +5,9 @@ SPDX-License-Identifier: Apache-2.0
 
 # PromQL replay fixture
 
-`query_range.json` contains Prometheus-compatible matrix responses for all four
-bundled templates and the input series used for a local VictoriaMetrics import.
+`query_range.json` contains synthetic input series and recorded matrix
+responses. The tests replay raw input series for link-state metrics and
+recorded responses for retransmission and availability queries.
 
 The fixture was built from a workload's node-scoped counter and availability
 series. The original window had no threshold-matching results for any bundled
@@ -24,3 +25,6 @@ exercising the configured-cluster fallback. Tests rename these labels in memory
 to replay the same envelopes with `hostname` / `cluster` mapping and no auth.
 
 Unit tests mock HTTP and require neither a network connection nor containers.
+
+`bash .ci/run-tests.sh end-to-end` also checks link-state verdicts against a
+local Attribution Service, using synthetic raw samples and a watchdog log.
