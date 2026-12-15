@@ -11,6 +11,7 @@ from attribution_blueprint import cli
 from attribution_blueprint.operational_metrics import RetainedGauge
 from attribution_blueprint.operations import is_label
 
+from .test_orchestrator import _make_ctx
 from .test_reporting import (
     IDS,
     METRICS_FAILED,
@@ -129,18 +130,36 @@ def test_passes_whose_records_cannot_be_built_set_no_pass_metric(cli_env, reader
 
 
 def test_only_the_first_metrics_failure_of_each_pass_is_warned_by_its_class_and_config(cli_env, tmp_path, mocker):
-    _break_metrics(mocker)  # fails at the start and the end of each pass
+    _break_metrics(mocker)  # fails for a and b, and when the configuration that never runs is counted
     section = '[reporting]\ninstallation_id = "warned"'
-    configs = {"a": WINDOW, "nightly run": WINDOW}  # the last name is not a label
+    then_discovery_raises = {"eca.discover_by_time_range.side_effect": [[_make_ctx("1")], RuntimeError("sacct failed")]}
+    configs = {"a": WINDOW, "b": WINDOW, "never ran": WINDOW}  # the last name is not a label
 
-    cli.main(_StubbedRun(mocker, tmp_path / "configs", configs, section, {}).argv)
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", configs, section, then_discovery_raises).argv)
 
     assert cli_env.warnings == [
         METRICS_FAILED + "RuntimeError (config: a)",
+        METRICS_FAILED + "RuntimeError (config: b)",
         NO_CONFIG_WARNING,
         METRICS_FAILED + "RuntimeError (config: none)",
     ]
     assert not cli_env.mention("metrics bug")
+
+
+def test_a_configuration_that_never_ran_is_counted_skipped_and_moves_no_time(cli_env, metric_points, tmp_path, mocker):
+    section = '[reporting]\ninstallation_id = "never-ran"'
+    discovery_raises = {"eca.discover_by_time_range.side_effect": RuntimeError("sacct failed")}
+    run = _StubbedRun(mocker, tmp_path / "configs", {"a": WINDOW, "b": WINDOW}, section, discovery_raises)
+
+    assert cli.main(run.argv) == 1
+
+    never_ran = {"installation": "never-ran", "config": "b"}
+    [skipped] = metric_points(PASSES, **never_ran)
+    assert (skipped.attributes, skipped.value) == (
+        {"installation": "never-ran", "config": "b", "status": "skipped", "reason": "none", "stage": "none"},
+        1,
+    )
+    assert (metric_points(LAST_STARTED, **never_ran), metric_points(LAST_FINISHED, **never_ran)) == ([], [])
 
 
 def test_a_retained_gauge_has_no_point_before_a_value_is_set():

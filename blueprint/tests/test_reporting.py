@@ -32,6 +32,15 @@ from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.reporting import RecordLog, RecordLogs
 from attribution_blueprint.types import Source
 
+from .connectors.execution_contexts.kafka.test_connector import (
+    EVENT_TYPE,
+    TOPIC,
+    TP,
+    FakeConsumer,
+    FakeMessage,
+    _events,
+    _structured,
+)
 from .test_metrics_push import _run_cli
 from .test_operations_credentials import PASSWORD
 from .test_operations_records import TOKEN
@@ -76,7 +85,11 @@ IDS = '[eca.slurm]\nids = "1,2,3,4"\n'
 REPORTING = '[reporting]\ninstallation_id = "site-a"'
 RECORDS = f'{REPORTING}\nlog_file = "records.jsonl"'  # in the directory the CLI runs in
 UNWRITABLE = f'{REPORTING}\nlog_file = "missing-dir/records.jsonl"'
-END_FIELDS = ("status", "stage", "reason", "counts")
+KAFKA = (
+    f'[eca]\ncomponent = "kafka"\n[eca.kafka]\nbootstrap_servers = "localhost:9092"\ntopic = "{TOPIC}"\n'
+    f'group_id = "attribution"\nevent_types = ["{EVENT_TYPE}"]\npoll_timeout_seconds = 0.01\n'
+)
+END_FIELDS = ("status", "stage", "reason", "counts", "skipped_events")
 # logger.add, but no LOGURU_* variable in the shell changes what a sink keeps once the caller gives level and filter
 _add_sink = partial(
     logger.add, format="{message}", colorize=False, serialize=False, backtrace=True, diagnose=True, enqueue=False
@@ -657,6 +670,14 @@ def test_the_drop_warnings_of_each_log_name_the_configs_of_its_passes_so_far_onc
     assert not cli_env.mention(TOKEN)
 
 
+def _configs(directory: Path, configs: Mapping[str, str], section: str = "") -> list[str]:
+    """Write ``directory/<name>.toml``, ``section`` and then the body, for each of ``configs``; return the arguments."""
+    directory.mkdir()
+    for name, body in configs.items():
+        (directory / f"{name}.toml").write_text(f"{section}\n{body}")
+    return ["--configs", str(directory)]
+
+
 class _StubbedRun:
     """One CLI run of ``configs`` on the real orchestrator, with stub connectors.
 
@@ -667,12 +688,10 @@ class _StubbedRun:
     def __init__(
         self, mocker, directory: Path, configs: Mapping[str, str], section: str, settings: Mapping[str, object]
     ) -> None:
-        directory.mkdir()
-        for name, body in configs.items():
-            (directory / f"{name}.toml").write_text(f"{section}\n{body}")
-        self.argv = ["--configs", str(directory)]
+        self.argv = _configs(directory, configs, section)
         self.stubs = MagicMock()
         self.stubs.attach_mock(_make_attribution_mock(), "attribution")
+        del self.stubs.eca.last_discovery_stats  # a stub adapter counts no skipped events unless a test sets them
         self.stubs.configure_mock(
             **{
                 "eca.discovery_incomplete": False,
@@ -744,6 +763,23 @@ def _mixed_outcomes() -> dict[str, object]:
         "attribution.get_attribution.side_effect": [{"verdict": {}}, RuntimeError("no verdict"), {"verdict": {}}],
         "output.write.side_effect": [None, RuntimeError("output down")],
     }
+
+
+def _kafka_boundary(mocker, consumer: FakeConsumer) -> None:
+    """Read Kafka from ``consumer``, and stub the Attribution Service client."""
+    pytest.importorskip("confluent_kafka")
+    mocker.patch("confluent_kafka.Consumer", return_value=consumer)
+    mocker.patch("confluent_kafka.TopicPartition", TP)
+    mocker.patch("attribution_blueprint.mca.AttributionConnector", return_value=_make_attribution_mock())
+
+
+def _every_skip() -> list[FakeMessage]:
+    """12 events: 1 of another type, 2 malformed, one event 4 times and 5 events of one workload attempt."""
+    first, second = _events()
+    other_type = first | {"type": "com.example.job.started.v1"}
+    no_source = {key: value for key, value in first.items() if key != "source"}
+    attempt = [second | {"id": f"event-{n}"} for n in range(5)]
+    return [FakeMessage(b"not json", 0), *_structured([other_type, no_source, *[first] * 4, *attempt], first_offset=1)]
 
 
 def test_the_end_record_of_a_pass_has_the_identity_of_its_start_and_the_next_seq(cli_env, tmp_path):
@@ -997,6 +1033,25 @@ def test_a_pass_that_raises_after_incomplete_discovery_ends_failed_with_its_erro
             [dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0)],
             id="discovery-incomplete",
         ),
+        pytest.param(
+            {"a": WINDOW, "b": WINDOW, "c": "[eca.slurm\n", "d": WINDOW},
+            lambda: {"eca.discover_by_time_range.side_effect": [[_make_ctx("1")], RuntimeError("sacct failed")]},
+            1,
+            [
+                dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0),
+                dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0),
+            ],
+            id="failed-config-skips-the-rest",
+        ),
+        pytest.param(
+            {"p": WINDOW},
+            lambda: {
+                "eca.last_discovery_stats": {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": 4},
+            },
+            0,
+            [dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0)],
+            id="adapter-counts-skipped-events",
+        ),
     ],
 )
 @pytest.mark.usefixtures("reader")  # so the on column records metrics through the SDK in every test order
@@ -1021,6 +1076,219 @@ def test_the_logs_close_before_the_final_metrics_push(cli_env, mocker):
     assert cli.main([]) == 0
 
     push.shutdown.assert_called_once()
+
+
+def test_each_configuration_after_a_failed_pass_is_reported_skipped_as_a_pass_of_its_own(cli_env, tmp_path, mocker):
+    log_file = tmp_path / "records.jsonl"
+    mocker.patch.object(SlurmExecutionContextAdapter, "discover", side_effect=RuntimeError("sacct failed"))
+
+    assert cli.main(_configs(tmp_path / "configs", {"a": "", "b": "", "c": ""}, _reporting_section(log_file))) == 1
+
+    started, failed, b, c = _records(log_file)
+    assert [(r["config"], r["kind"], r["status"], r["seq"]) for r in (started, failed, b, c)] == [
+        ("a", "pass_started", "started", 0),
+        ("a", "pass_finished", "failed", 1),
+        ("b", "pass_finished", "skipped", 0),
+        ("c", "pass_finished", "skipped", 0),
+    ]
+    assert len({started["pass_id"], b["pass_id"], c["pass_id"]}) == 3
+    record_and_pass_fields = {
+        *("schema_version", "record_id", "kind", "installation_id", "component", "source", "status", "observed_at"),
+        *("pass_id", "seq", "config"),
+    }
+    assert set(b) == set(c) == record_and_pass_fields
+
+
+def test_a_skipped_record_that_cannot_be_built_is_dropped_and_counted_and_the_exit_code_is_kept(
+    cli_env, tmp_path, mocker
+):
+    mocker.patch.object(uuid, "uuid4", side_effect=RuntimeError("reporting bug"))  # for the pass of a, and of b
+    mocker.patch.object(SlurmExecutionContextAdapter, "discover", side_effect=RuntimeError("sacct failed"))
+    section = _reporting_section(tmp_path / "records.jsonl")
+
+    assert cli.main(_configs(tmp_path / "configs", {"a": "", "b": ""}, section)) == 1
+
+    assert cli_env.warnings == [
+        FIRST_DROP + "RuntimeError (config: a)",
+        "operational reporting dropped records: 3 (config: a, b)",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "mode", "error"),
+    [
+        pytest.param("[workload]\ngpus_per_node = 0", 0o644, SystemExit, id="invalid-setting"),
+        pytest.param("", 0o000, PermissionError, id="unreadable-file", marks=UNLESS_ROOT),
+    ],
+)
+def test_configurations_after_an_invalid_or_unreadable_one_are_reported_skipped_and_its_error_propagates(
+    cli_env, tmp_path, monkeypatch, first, mode, error
+):
+    log_file = tmp_path / "records.jsonl"
+    # Reporting is set in the environment, so a skipped record takes its settings as a run does, not from TOML only.
+    monkeypatch.setenv("NVAB_REPORTING_INSTALLATION_ID", "site-a")
+    monkeypatch.setenv("NVAB_REPORTING_LOG_FILE", str(log_file))
+    # b's invalid value is not checked, since b never runs.
+    argv = _configs(tmp_path / "configs", {"a": first, "b": "[workload]\ngpus_per_node = 0"})
+    (tmp_path / "configs" / "a.toml").chmod(mode)
+
+    with pytest.raises(error):
+        cli.main(argv)
+
+    assert [(r["config"], r["kind"], r["status"]) for r in _records(log_file)] == [("b", "pass_finished", "skipped")]
+
+
+@pytest.mark.parametrize(
+    ("broken", "mode"),
+    [
+        pytest.param("[reporting\n", 0o644, id="invalid-toml"),
+        pytest.param('[reporting]\npath = "test"\n', 0o644, id="no-installation-id"),
+        pytest.param(f"[eca.slurm]\nbogus = 1\n{RECORDS}", 0o644, id="unknown-key"),
+        pytest.param("x = " + "1" * 5000, 0o644, id="integer-too-long"),
+        pytest.param(REPORTING, 0o000, id="unreadable", marks=UNLESS_ROOT),
+    ],
+)
+def test_a_later_configuration_whose_settings_cannot_be_read_gets_no_record_and_the_rest_still_do(
+    cli_env, tmp_path, mocker, broken, mode
+):
+    log_file = tmp_path / "records.jsonl"
+    section = _reporting_section(log_file)
+    argv = _configs(tmp_path / "configs", {"a": section, "b": broken, "c": section})
+    (tmp_path / "configs" / "b.toml").chmod(mode)
+    mocker.patch.object(SlurmExecutionContextAdapter, "discover", side_effect=RuntimeError("sacct failed"))
+
+    assert cli.main(argv) == 1
+
+    assert [(r["config"], r["status"]) for r in _records(log_file)] == [
+        ("a", "started"),
+        ("a", "failed"),
+        ("c", "skipped"),
+    ]
+    assert cli_env.warnings == []
+
+
+@pytest.mark.parametrize("section", [pytest.param("", id="reporting-off"), pytest.param(RECORDS, id="reporting-on")])
+def test_a_later_configuration_nested_too_deeply_to_parse_gets_no_record_and_the_exit_code_stays_2(
+    cli_env, tmp_path, section
+):
+    nested = "x = " + "[" * 600 + "]" * 600  # tomllib raises RecursionError for it, not TOMLDecodeError
+    argv = _configs(tmp_path / "configs", {"a": "[workload]\ngpus_per_node = 0", "b": nested}, section)
+
+    with pytest.raises(SystemExit) as raised:
+        cli.main(argv)
+
+    assert raised.value.code == 2
+    assert not (tmp_path / "records.jsonl").exists()
+    assert cli_env.warnings == []
+
+
+def test_a_later_configuration_whose_settings_raise_any_other_error_gets_no_record_and_a_warning(
+    cli_env, tmp_path, mocker
+):
+    mocker.patch.object(cli, "ReportingSettings").from_section.side_effect = TypeError("reporting bug")
+    mocker.patch.object(SlurmExecutionContextAdapter, "discover", side_effect=RuntimeError("sacct failed"))
+    log_file = tmp_path / "records.jsonl"
+
+    assert cli.main(_configs(tmp_path / "configs", {"a": "", "b": "", "c": ""}, _reporting_section(log_file))) == 1
+
+    assert [(r["config"], r["status"]) for r in _records(log_file)] == [("a", "started"), ("a", "failed")]
+    warning = "operational reporting failed, a configuration that did not run has no record: TypeError"
+    assert cli_env.warnings == [warning, warning]
+
+
+@pytest.mark.parametrize("section", [pytest.param("", id="reporting-off"), pytest.param(RECORDS, id="reporting-on")])
+def test_no_setting_of_a_configuration_that_did_not_run_is_logged(cli_env, tmp_path, monkeypatch, mocker, section):
+    mocker.patch.object(SlurmExecutionContextAdapter, "discover_by_ids", side_effect=RuntimeError("sacct failed"))
+    monkeypatch.setenv("NVAB_ECA_SLURM_IDS", "2")  # replaces the ids of b, which a merge of all its settings logs
+    argv = _configs(tmp_path / "configs", {"a": "", "b": '[eca.slurm]\nids = "never-run"'}, section)
+
+    assert cli.main(argv) == 1
+
+    assert not cli_env.mention("never-run")
+
+
+def test_configurations_after_an_interrupted_pass_get_no_record(cli_env, tmp_path, mocker):
+    log_file = tmp_path / "records.jsonl"
+    mocker.patch.object(SlurmExecutionContextAdapter, "discover", side_effect=KeyboardInterrupt())
+
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(_configs(tmp_path / "configs", {"a": "", "b": ""}, _reporting_section(log_file)))
+
+    assert [(r["config"], r["status"]) for r in _records(log_file)] == [("a", "started"), ("a", "interrupted")]
+
+
+def test_a_kafka_pass_reports_the_events_its_discovery_skipped_by_reason_apart_from_its_counts(
+    cli_env, tmp_path, mocker
+):
+    _kafka_boundary(mocker, FakeConsumer(_every_skip()))
+    log_file = tmp_path / "records.jsonl"
+
+    assert cli.main(_configs(tmp_path / "configs", {"k": KAFKA}, _reporting_section(log_file))) == 0
+
+    [finished] = _of_kind(log_file, "pass_finished")
+    assert (finished["skipped_events"], finished["counts"]["discovered"]) == (
+        {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": 4},
+        2,
+    )
+
+
+NO_SKIPS = {"filtered": 0, "malformed": 0, "redeliveries": 0, "superseded": 0}
+
+
+@pytest.mark.parametrize(
+    ("stats", "skipped"),
+    [
+        pytest.param(
+            {"filtered": 1, "malformed": 2, "redeliveries": 3},
+            {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": None},
+            id="count-left-out",
+        ),
+        pytest.param(
+            {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": "4"},
+            {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": None},
+            id="count-not-an-integer",
+        ),
+        pytest.param({**NO_SKIPS, "filtered": True}, {**NO_SKIPS, "filtered": None}, id="count-true"),
+        pytest.param({**NO_SKIPS, "filtered": False}, {**NO_SKIPS, "filtered": None}, id="count-false"),
+        pytest.param({**NO_SKIPS, "filtered": -1}, {**NO_SKIPS, "filtered": None}, id="count-negative"),
+        pytest.param({**NO_SKIPS, "filtered": 2**53}, {**NO_SKIPS, "filtered": None}, id="count-above-max"),
+        pytest.param(None, dict.fromkeys(NO_SKIPS), id="stats-not-a-mapping"),
+        pytest.param(NO_SKIPS, NO_SKIPS, id="nothing-skipped"),
+    ],
+)
+def test_each_skipped_event_count_is_kept_and_one_that_the_adapter_leaves_out_or_records_do_not_accept_is_null(
+    cli_env, tmp_path, mocker, stats, skipped
+):
+    settings = {"eca.last_discovery_stats": stats}
+
+    assert _stubbed_pass(mocker, tmp_path, settings) == 0
+
+    assert (_pass_end(tmp_path / "records.jsonl"), cli_env.warnings) == (
+        {
+            "status": "succeeded",
+            "counts": {"discovered": 1, "started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0},
+            "skipped_events": skipped,
+        },
+        [],
+    )
+
+
+@pytest.mark.parametrize(
+    ("partitions", "commit_errors"),
+    [pytest.param((0,), (0,), id="nothing-committed"), pytest.param((0, 1), (1,), id="committed-subset")],
+)
+def test_a_kafka_pass_whose_discovery_fails_or_does_not_complete_gives_discovered_and_each_skip_reason_as_null(
+    cli_env, tmp_path, mocker, partitions, commit_errors
+):
+    first, second = _events()
+    messages = [*_structured([first]), *_structured([second], partition=partitions[-1], first_offset=1)]
+    _kafka_boundary(mocker, FakeConsumer(messages, partitions=partitions, commit_errors=commit_errors))
+    log_file = tmp_path / "records.jsonl"
+
+    assert cli.main(_configs(tmp_path / "configs", {"k": KAFKA}, _reporting_section(log_file))) == 1
+
+    [finished] = _of_kind(log_file, "pass_finished")
+    assert (finished["counts"]["discovered"], finished["skipped_events"]) == (None, dict.fromkeys(NO_SKIPS))
 
 
 @pytest.mark.parametrize(

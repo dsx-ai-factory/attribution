@@ -4,6 +4,7 @@
 import argparse
 import os
 import sys
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from attribution_blueprint.mca import (
     settings_from_cli,
 )
 from attribution_blueprint.orchestrator import AttributionOrchestrator
-from attribution_blueprint.reporting import RecordLogs, pass_observer
+from attribution_blueprint.reporting import RecordLogs, ReportingSettings, pass_observer, report_skipped
 
 # The four keys that mark an ECA component as one of the "runtime-selectable"
 # kind (Slurm, Kueue, ...): a component is runtime-selectable if its schema
@@ -211,6 +212,37 @@ def _parse_dt(value) -> datetime:
     return dt
 
 
+def _config_name(toml_path: Path | None) -> str | None:
+    """Return the name of a configuration in operational records: its file name without .toml, or None without one."""
+    return None if toml_path is None else toml_path.name.removesuffix(".toml")
+
+
+def _reporting_section(toml_path: Path | None, env_dict: dict, cli_dict: dict) -> dict:
+    """Return the ``[reporting]`` settings of a configuration: CLI over environment over TOML, as a run takes them.
+
+    Only this section is merged, since a merge of the others logs their values at debug level. Raises MCAError or
+    OSError, or the RecursionError or ValueError that tomllib raises for arrays nested too deeply or an integer with
+    too many digits.
+    """
+    toml_dict = {} if toml_path is None else load_toml(toml_path)
+    return {**toml_dict.get("reporting", {}), **env_dict.get("reporting", {}), **cli_dict.get("reporting", {})}
+
+
+def _report_not_run(toml_paths: Iterable[Path | None], env_dict: dict, cli_dict: dict, logs: RecordLogs) -> None:
+    """Report each configuration that does not run because an earlier one failed, if its settings turn reporting on."""
+    for toml_path in toml_paths:
+        try:
+            settings = ReportingSettings.from_section(_reporting_section(toml_path, env_dict, cli_dict))
+        except (MCAError, OSError, RecursionError, ValueError):  # its settings are unknown, so it gets no record
+            continue
+        except Exception as error:  # the boundary between reporting and the run, which keeps the run's exit code
+            logger.warning(  # the error's class only, since its text can quote a setting
+                "operational reporting failed, a configuration that did not run has no record: {}", type(error).__name__
+            )
+            continue
+        report_skipped(settings, logs, _config_name(toml_path))
+
+
 def _run_config(
     *,
     toml_path: Path | None,
@@ -271,7 +303,6 @@ def _run_config(
         until: datetime | None = None
         nodelist: list[str] | None = None
 
-    config_name = None if toml_path is None else toml_path.name.removesuffix(".toml")
     pipeline = AttributionOrchestrator(
         config.execution_context_adapters,
         config.log_connectors,
@@ -280,7 +311,7 @@ def _run_config(
         config.outputs,
         dump_observations_dir=Path(dump_observations) if dump_observations else None,
         gpus_per_node=config.gpus_per_node,
-        observer=pass_observer(config.reporting, logs, config_name, config.execution_context_adapters),
+        observer=pass_observer(config.reporting, logs, _config_name(toml_path), config.execution_context_adapters),
     )
 
     try:
@@ -416,17 +447,22 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser, logs: Record
         parser.error(str(e))
 
     run_results: list[tuple[dict[str, int], list[dict[str, str]]]] = []
-    for toml_path in config_paths:
-        rc = _run_config(
-            toml_path=toml_path,
-            env_dict=env_dict,
-            cli_dict=cli_dict,
-            dump_observations=args.dump_observations,
-            parser=parser,
-            logs=logs,
-            aggregate_runs=run_results,
-        )
+    for index, toml_path in enumerate(config_paths):
+        try:
+            rc = _run_config(
+                toml_path=toml_path,
+                env_dict=env_dict,
+                cli_dict=cli_dict,
+                dump_observations=args.dump_observations,
+                parser=parser,
+                logs=logs,
+                aggregate_runs=run_results,
+            )
+        except (Exception, SystemExit):  # the configuration is invalid or raised, so the ones after it never run
+            _report_not_run(config_paths[index + 1 :], env_dict, cli_dict, logs)
+            raise
         if rc != 0:
+            _report_not_run(config_paths[index + 1 :], env_dict, cli_dict, logs)
             return rc
     if len(config_paths) > 1:
         _write_aggregate_run_summary(run_results)
