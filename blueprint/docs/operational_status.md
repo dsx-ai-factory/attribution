@@ -307,7 +307,8 @@ row of [How a pass ends](#how-a-pass-ends):
 - `SystemExit`, or another exception that is neither an error nor an
   interrupt: `failed`, with `exception` and the exception's class name.
 - An interrupt that Python raises as `KeyboardInterrupt`, such as Ctrl-C:
-  `interrupted`.
+  `interrupted`. An interrupt while Blueprint closes the outputs gives the
+  last stage reached.
 - SIGTERM or SIGKILL: no `pass_finished` record.
 
 Reporting does not change how the command ends: the exception or interrupt
@@ -316,6 +317,8 @@ still reaches it, and the exit code follows the
 not the status. Without job IDs or a time window, the Slurm, Kueue and KAI
 adapters query nothing, so their pass is `no_work` whatever the jobs of the
 cluster.
+
+The `skipped` status is defined, but Blueprint does not write it yet.
 
 ## Examples
 
