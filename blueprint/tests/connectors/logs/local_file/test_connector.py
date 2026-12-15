@@ -214,10 +214,8 @@ def test_directory_template_expands_to_all_files(tmp_path):
     assert bodies == ["rank0 error", "rank1 error", "rank2 error"]
 
 
-def test_syslog_directory_expands_context_node_directories(tmp_path):
+def test_syslog_directory_expands_context_node_directories(tmp_path, captured_logs):
     """Local SYSLOG reads one directory per context node."""
-    from loguru import logger
-
     base = tmp_path / "syslog"
     node_a = base / "node-a"
     node_b = base / "node-b"
@@ -229,12 +227,8 @@ def test_syslog_directory_expands_context_node_directories(tmp_path):
     conn = LocalFileLogConnector(log_path_templates=[str(base)], source=Source.SYSLOG)
     ctx = _ctx(tmp_path, std_out_template="", nodes=["node-a", "node-b", "node-c"])
 
-    warnings: list[str] = []
-    sink_id = logger.add(lambda msg: warnings.append(str(msg)), level="WARNING")
-    try:
+    with captured_logs("WARNING") as warnings:
         obs = conn.collect(ctx)
-    finally:
-        logger.remove(sink_id)
 
     assert len(obs) == 3
     assert all(observation["context"]["source"] == Source.SYSLOG for observation in obs)
@@ -260,21 +254,15 @@ def test_syslog_directory_expands_context_node_directories(tmp_path):
     assert missing_warnings == []
 
 
-def test_syslog_warns_when_no_context_node_directories_exist(tmp_path):
+def test_syslog_warns_when_no_context_node_directories_exist(tmp_path, captured_logs):
     """Local SYSLOG warns when a context has no matching node directories."""
-    from loguru import logger
-
     base = tmp_path / "syslog"
     base.mkdir()
     conn = LocalFileLogConnector(log_path_templates=[str(base)], source=Source.SYSLOG)
     ctx = _ctx(tmp_path, std_out_template="", nodes=["node-a", "node-b"])
 
-    warnings: list[str] = []
-    sink_id = logger.add(lambda msg: warnings.append(str(msg)), level="WARNING")
-    try:
+    with captured_logs("WARNING") as warnings:
         obs = conn.collect(ctx)
-    finally:
-        logger.remove(sink_id)
 
     assert obs == []
     matching_warnings = [warning for warning in warnings if "no syslog directories found" in warning]
@@ -298,9 +286,7 @@ def test_jsonl_applog_entries_are_forwarded_unchanged(tmp_path):
     assert json.loads(obs[0]["body"]) == entries
 
 
-def test_syslog_jsonl_path_is_read_without_node_directories(tmp_path):
-    from loguru import logger
-
+def test_syslog_jsonl_path_is_read_without_node_directories(tmp_path, captured_logs):
     entries = [
         {
             "ts": 1781135403000000000,
@@ -314,21 +300,15 @@ def test_syslog_jsonl_path_is_read_without_node_directories(tmp_path):
     log.write_text("\n".join(json.dumps(entry) for entry in entries))
     conn = LocalFileLogConnector(log_path_templates=[str(tmp_path / "{job_id}" / "syslog.jsonl")], source=Source.SYSLOG)
 
-    warnings: list[str] = []
-    sink_id = logger.add(lambda msg: warnings.append(str(msg)), level="WARNING")
-    try:
+    with captured_logs("WARNING") as warnings:
         obs = conn.collect(_ctx(tmp_path, std_out_template="", nodes=["node-a", "node-b"]))
-    finally:
-        logger.remove(sink_id)
 
     assert len(obs) == 1
     assert json.loads(obs[0]["body"]) == entries
     assert warnings == []
 
 
-def test_jsonl_file_with_non_json_line_is_skipped_with_line_number_warning(tmp_path):
-    from loguru import logger
-
+def test_jsonl_file_with_non_json_line_is_skipped_with_line_number_warning(tmp_path, captured_logs):
     log_dir = tmp_path / "logs"
     log_dir.mkdir()
     broken = log_dir / "broken.jsonl"
@@ -336,12 +316,8 @@ def test_jsonl_file_with_non_json_line_is_skipped_with_line_number_warning(tmp_p
     (log_dir / "rank0.log").write_text("plain one")
     conn = LocalFileLogConnector(log_path_templates=[str(log_dir)])
 
-    warnings: list[str] = []
-    sink_id = logger.add(lambda msg: warnings.append(str(msg)), level="WARNING")
-    try:
+    with captured_logs("WARNING") as warnings:
         obs = conn.collect(_ctx(tmp_path, std_out_template=""))
-    finally:
-        logger.remove(sink_id)
 
     assert [json.loads(o["body"]) for o in obs] == [[{"body": "plain one"}]]
     assert len(warnings) == 1
@@ -374,11 +350,9 @@ def test_empty_templates_list_rejected():
         LocalFileLogConnector(log_path_templates=[])
 
 
-def test_permission_denied_read_logs_warning_and_skips(tmp_path, mocker):
+def test_permission_denied_read_logs_warning_and_skips(tmp_path, mocker, captured_logs):
     """A file that exists but can't be read (EACCES) must NOT propagate and NOT emit an
     Observation - the behavior the eval harness depends on for excluding perm-denied attempts."""
-    from loguru import logger
-
     log = tmp_path / "x.log"
     log.write_text("secret")
     # is_file() succeeds; the read raises PermissionError.
@@ -387,12 +361,8 @@ def test_permission_denied_read_logs_warning_and_skips(tmp_path, mocker):
 
     # Capture loguru warnings into a list via a temporary sink (loguru's stderr
     # sink bypasses pytest capsys because it binds to the import-time sys.stderr).
-    warnings: list[str] = []
-    sink_id = logger.add(lambda msg: warnings.append(str(msg)), level="WARNING")
-    try:
+    with captured_logs("WARNING") as warnings:
         obs = conn.collect(_ctx(tmp_path, std_out_template=""))
-    finally:
-        logger.remove(sink_id)
 
     assert obs == []  # exception did not propagate; the context still attributes
     assert any("permission denied" in w.lower() for w in warnings)

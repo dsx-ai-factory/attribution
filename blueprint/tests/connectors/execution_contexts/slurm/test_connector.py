@@ -235,10 +235,10 @@ def test_discover_by_time_range_converts_to_cluster_tz(mocker):
 
 
 @pytest.mark.parametrize("by_ids", [False, True], ids=["time-range", "job-ids"])
-def test_a_failed_sacct_query_returns_no_contexts_marks_discovery_incomplete_and_logs_the_cause(mocker, by_ids):
+def test_a_failed_sacct_query_returns_no_contexts_marks_discovery_incomplete_and_logs_the_cause(
+    mocker, by_ids, captured_logs
+):
     from datetime import timezone
-
-    from loguru import logger
 
     err = subprocess.CalledProcessError(returncode=1, cmd=[], stderr="sacct: error: Problem talking to the database")
     mocker.patch("subprocess.run", side_effect=err)
@@ -246,15 +246,11 @@ def test_a_failed_sacct_query_returns_no_contexts_marks_discovery_incomplete_and
     start = datetime(2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc)
     end = datetime(2026, 5, 1, 13, 0, 0, tzinfo=timezone.utc)
 
-    logged: list[str] = []
-    sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
-    try:
+    with captured_logs("WARNING") as logged:
         if by_ids:
             contexts = adapter.discover_by_ids(["4242"])
         else:
             contexts = adapter.discover_by_time_range(start, end)
-    finally:
-        logger.remove(sink)
 
     assert contexts == []
     assert adapter.discovery_incomplete is True

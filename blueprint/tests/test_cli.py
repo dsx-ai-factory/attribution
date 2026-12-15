@@ -1,11 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import os
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from loguru import logger
 
 from attribution_blueprint import cli
 from attribution_blueprint.connectors.attribution import AttributionConnector
@@ -26,11 +28,9 @@ def patched_pipeline(mocker, tmp_path, monkeypatch):
 
 @pytest.fixture
 def clean_env(monkeypatch):
-    """Strip any NVAB_* env vars that might leak between tests."""
-    import os
-
+    """Strip NVAB_* env vars and ATTRIBUTION_LOG_LEVEL, which sets the level of the CLI stderr sink."""
     for key in list(os.environ):
-        if key.startswith("NVAB_"):
+        if key.startswith("NVAB_") or key == "ATTRIBUTION_LOG_LEVEL":
             monkeypatch.delenv(key, raising=False)
 
 
@@ -71,10 +71,8 @@ def test_ids_parses_to_list(patched_pipeline, clean_env):
     assert kwargs["nodelist"] is None
 
 
-def test_run_summary_reports_context():
-    messages = []
-    sink_id = logger.add(lambda msg: messages.append(str(msg)), level="INFO", format="{message}")
-    try:
+def test_run_summary_reports_context(captured_logs):
+    with captured_logs("INFO") as messages:
         cli._write_run_summary(
             {"attempted": 1, "succeeded": 1},
             [
@@ -90,8 +88,6 @@ def test_run_summary_reports_context():
                 }
             ],
         )
-    finally:
-        logger.remove(sink_id)
 
     assert any("Attribution complete: 1/1 execution contexts succeeded." in msg for msg in messages)
     assert any(
@@ -2135,9 +2131,8 @@ def test_an_adapter_without_discovery_incomplete_raises_after_its_pass_and_stops
     ids=["no-matching-jobs-exits-0", "failed-query-exits-1"],
 )
 def test_only_a_failed_sacct_query_fails_the_slurm_run(
-    tmp_path, capsys, monkeypatch, clean_env, sacct_script, exit_code, reports_incomplete
+    tmp_path, clean_env, sacct_script, exit_code, reports_incomplete
 ):
-    monkeypatch.delenv("ATTRIBUTION_LOG_LEVEL", raising=False)  # the default level, INFO, shows the error
     sacct = tmp_path / "sacct"
     sacct.write_text("#!/bin/sh\n" + sacct_script)
     sacct.chmod(0o755)
@@ -2145,11 +2140,20 @@ def test_only_a_failed_sacct_query_fails_the_slurm_run(
     cfg.write_text(
         f'[eca]\ncomponent = "slurm"\n[eca.slurm]\nsacct_path = "{sacct}"\ncluster_tz = "UTC"\nids = "4242"\n'
     )
+    # loguru reads its LOGURU_* defaults on import, so the CLI runs in a new process started without them.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("LOGURU_")}
 
-    assert cli.main(["--config", str(cfg)]) == exit_code
-    err = capsys.readouterr().err
-    assert ("execution-context discovery did not complete cleanly" in err) is reports_incomplete
-    assert ("Attribution complete: 0 execution contexts discovered." in err) is not reports_incomplete
+    result = subprocess.run(
+        [sys.executable, "-m", "attribution_blueprint.cli", "--config", str(cfg)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == exit_code, result.stderr
+    assert ("execution-context discovery did not complete cleanly" in result.stderr) is reports_incomplete
+    assert ("Attribution complete: 0 execution contexts discovered." in result.stderr) is not reports_incomplete
 
 
 def test_run_summary_warns_for_incomplete_scheduler_history(mocker):
