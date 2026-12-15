@@ -34,11 +34,13 @@ MISSING_EXTRA = "nvidia-attribution-blueprint[metrics]"
 STOP_AFTER_FIRST_CONFIG = ("--config", "a.toml", "--config", "sacct")
 # The stand-in sacct sends SIGINT, as Ctrl-C does, to the CLI that runs it, while discovery waits for it.
 CTRL_C_IN_DISCOVERY = "kill -INT $PPID; sleep 5"
-# The unit that the configuration guide gives each pass metric.
+# The unit that the configuration guide gives each pass metric and stage metric.
 PASS_UNITS = {
     "attribution.passes": "{pass}",
     "attribution.pass.last_started.timestamp": "s",
     "attribution.pass.last_finished.timestamp": "s",
+    "attribution.pass.running": "{pass}",
+    "attribution.stage.duration": "s",
 }
 # Standard settings: the endpoints must not redirect the push, and the resource must carry the operator's attributes.
 STANDARD_SETTINGS = {

@@ -327,7 +327,7 @@ pass_metrics = PassMetrics(installation="site-a", config="hourly")
 pass_metrics.started()
 nothing = {"discovered": 0, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0}
 skipped_events = {"filtered": 1, "malformed": 0, "redeliveries": 0, "superseded": 0}
-pass_metrics.finished({"status": "no_work", "counts": nothing, "skipped_events": skipped_events})
+pass_metrics.finished({"status": "no_work", "counts": nothing, "skipped_events": skipped_events, "stage_ms": {"discover": 5}})
 # a running pass, with work left
 PassMetrics(installation="site-a", config="nightly").progressed({**nothing, "discovered": 1})
 with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/metrics", timeout=5) as response:
@@ -363,6 +363,10 @@ with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/metrics", tim
         "attribution_contexts_remaining",
         "attribution_contexts_oldest_remaining_age_seconds",
         "attribution_discovery_skipped_events",
+        "attribution_pass_running",
+        "attribution_stage_duration_seconds_bucket",
+        "attribution_stage_duration_seconds_sum",
+        "attribution_stage_duration_seconds_count",
     ):
         assert re.search(rf"^{name}[{{ ]", result.stdout, flags=re.M), name  # a series of exactly this name
     # the drop counter's HELP text

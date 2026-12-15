@@ -471,6 +471,7 @@ class PassReporter:
             duration_ms=duration_ms,
             **fields,
         )
+        self._metrics.timed(stage_ms)
 
     @_contained
     def closing_outputs(self) -> None:
@@ -479,6 +480,7 @@ class PassReporter:
         The stage that the pass reports if it fails stays the one where it stopped.
         """
         self._clock.enter(Stage.OUTPUT)
+        self._metrics.entered(Stage.OUTPUT)
 
     @_contained
     def pass_finished(self, stats: Mapping[str, int], *, error: BaseException | None = None) -> None:
@@ -505,6 +507,7 @@ class PassReporter:
         self._stage = stage
         self._progressed()
         self._clock.enter(stage)
+        self._metrics.entered(stage)
 
     @_contained
     def _progressed(self) -> None:
