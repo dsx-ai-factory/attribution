@@ -902,34 +902,37 @@ def test_a_pass_counts_each_started_execution_once_by_how_it_ended(cli_env, tmp_
 
 
 @pytest.mark.parametrize(
-    ("stage", "interrupted"),
+    ("stage", "interrupted", "incomplete", "discovered"),
     [
-        pytest.param("collect", "collector.collect.side_effect", id="collect"),
-        pytest.param("attribute", "attribution.create_attributor.side_effect", id="attribute"),
-        pytest.param("output", "output.write.side_effect", id="output"),
+        pytest.param("collect", "collector.collect.side_effect", False, 2, id="collect"),
+        pytest.param("attribute", "attribution.create_attributor.side_effect", False, 2, id="attribute"),
+        pytest.param("output", "output.write.side_effect", False, 2, id="output"),
+        pytest.param("collect", "collector.collect.side_effect", True, None, id="after-incomplete-discovery"),
     ],
 )
 def test_an_interrupted_pass_ends_interrupted_at_the_stage_it_reached_and_the_interrupt_propagates(
-    cli_env, tmp_path, mocker, stage, interrupted
+    cli_env, tmp_path, mocker, stage, interrupted, incomplete, discovered
 ):
     two_contexts = [_make_ctx("1"), _make_ctx("2")]
-    settings = {"eca.discover_by_time_range.return_value": two_contexts, interrupted: KeyboardInterrupt()}
+    settings = {"eca.discover_by_time_range.return_value": two_contexts, "eca.discovery_incomplete": incomplete}
 
     with pytest.raises(KeyboardInterrupt):
-        _stubbed_pass(mocker, tmp_path, settings)
+        _stubbed_pass(mocker, tmp_path, {**settings, interrupted: KeyboardInterrupt()})
 
     assert _pass_end(tmp_path / "records.jsonl") == {
         "status": "interrupted",
         "stage": stage,
-        "counts": {"discovered": 2, "started": 1, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
+        "counts": dict(discovered=discovered, started=1, attributed=0, succeeded=0, failed=0, conflicted=0),
     }
 
 
-def test_a_pass_that_a_connector_ends_with_system_exit_ends_failed_and_the_command_exits_with_its_code(
+def test_a_system_exit_after_incomplete_discovery_ends_the_pass_failed_with_its_class_and_the_command_with_its_code(
     cli_env, tmp_path, mocker
 ):
+    settings = {"eca.discovery_incomplete": True, "collector.collect.side_effect": SystemExit(3)}
+
     with pytest.raises(SystemExit) as exited:
-        _stubbed_pass(mocker, tmp_path, {"collector.collect.side_effect": SystemExit(3)})
+        _stubbed_pass(mocker, tmp_path, settings)
 
     assert (exited.value.code, _pass_end(tmp_path / "records.jsonl")) == (
         3,
@@ -937,24 +940,9 @@ def test_a_pass_that_a_connector_ends_with_system_exit_ends_failed_and_the_comma
             "status": "failed",
             "stage": "collect",
             "reason": {"code": "exception", "details": {"error_type": "SystemExit"}},
-            "counts": {"discovered": 1, "started": 1, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
+            "counts": {"discovered": None, "started": 1, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
         },
     )
-
-
-def test_a_pass_interrupted_after_incomplete_discovery_ends_interrupted_at_collect_with_discovered_null(
-    cli_env, tmp_path, mocker
-):
-    settings = {"eca.discovery_incomplete": True, "collector.collect.side_effect": KeyboardInterrupt()}
-
-    with pytest.raises(KeyboardInterrupt):
-        _stubbed_pass(mocker, tmp_path, settings)
-
-    assert _pass_end(tmp_path / "records.jsonl") == {
-        "status": "interrupted",
-        "stage": "collect",
-        "counts": {"discovered": None, "started": 1, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
-    }
 
 
 def test_sigterm_ends_the_process_during_a_pass_with_its_start_record_whole_and_no_end_record(tmp_path):
@@ -966,21 +954,6 @@ def test_sigterm_ends_the_process_during_a_pass_with_its_start_record_whole_and_
     assert result.returncode == -signal.SIGTERM, result.stderr
     assert (tmp_path / "records.jsonl").read_text().endswith("\n")
     assert [record["kind"] for record in _records(tmp_path / "records.jsonl")] == ["pass_started"]
-
-
-def test_a_pass_that_raises_after_incomplete_discovery_ends_failed_with_its_error_not_with_discovery_incomplete(
-    cli_env, tmp_path, mocker
-):
-    mocker.patch("attribution_blueprint.orchestrator._summarize_result", side_effect=RuntimeError("summary bug"))
-
-    assert _stubbed_pass(mocker, tmp_path, {"eca.discovery_incomplete": True}) == 1
-
-    assert _pass_end(tmp_path / "records.jsonl") == {
-        "status": "failed",
-        "stage": "output",
-        "reason": {"code": "exception", "details": {"error_type": "RuntimeError"}},
-        "counts": {"discovered": None, "started": 1, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
-    }
 
 
 @pytest.mark.parametrize(
