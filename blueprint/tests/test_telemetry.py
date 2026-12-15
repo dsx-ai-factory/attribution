@@ -4,6 +4,7 @@
 """Check connector measurements without contacting a backend."""
 
 import io
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -324,7 +325,11 @@ record_series("scrape_test", "read", 2)
 RecordLog(None).drop(RuntimeError())
 pass_metrics = PassMetrics(installation="site-a", config="hourly")
 pass_metrics.started()
-pass_metrics.finished({"status": "no_work"})
+nothing = {"discovered": 0, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0}
+skipped_events = {"filtered": 1, "malformed": 0, "redeliveries": 0, "superseded": 0}
+pass_metrics.finished({"status": "no_work", "counts": nothing, "skipped_events": skipped_events})
+# a running pass, with work left
+PassMetrics(installation="site-a", config="nightly").progressed({**nothing, "discovered": 1})
 with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/metrics", timeout=5) as response:
     print(response.read().decode())
 """,
@@ -351,8 +356,15 @@ with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/metrics", tim
         "attribution_passes_total",
         "attribution_pass_last_started_timestamp_seconds",
         "attribution_pass_last_finished_timestamp_seconds",
+        "attribution_contexts_discovered",
+        "attribution_contexts_started",
+        "attribution_contexts_finished",
+        "attribution_contexts_succeeded",
+        "attribution_contexts_remaining",
+        "attribution_contexts_oldest_remaining_age_seconds",
+        "attribution_discovery_skipped_events",
     ):
-        assert name in result.stdout
+        assert re.search(rf"^{name}[{{ ]", result.stdout, flags=re.M), name  # a series of exactly this name
     # the drop counter's HELP text
     assert "Operational records that were invalid or could not be built or written." in result.stdout
     assert 'connector="scrape_test"' in result.stdout

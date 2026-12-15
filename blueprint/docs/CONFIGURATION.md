@@ -822,9 +822,9 @@ that Blueprint already has, and do not count the same thing twice:
 
 | Existing signal | What it gives | Pass records and metrics |
 | --- | --- | --- |
-| `AttributionOrchestrator.last_run_stats` | The counts of the executions of each pass, which also decide the exit code | Give these counts as `counts`, with its `attempted` as `discovered` when discovery completed |
+| `AttributionOrchestrator.last_run_stats` | The counts of the executions of each pass, which also decide the exit code | Give these counts as `counts`, with its `attempted` as `discovered` when discovery completed, and as the `attribution.contexts` [progress metrics](#progress-metrics) |
 | The `discovery_incomplete` flag of the execution context adapters | That discovery did not complete, which also makes the exit code `1` | End the pass `failed` with `discovery_incomplete`, and give `discovered` as `null` |
-| `last_discovery_stats` of the Kafka execution context adapter | The events that its last discovery skipped, by reason | Give these counts as `skipped_events` in the `pass_finished` record |
+| `last_discovery_stats` of the Kafka execution context adapter | The events that its last discovery skipped, by reason | Give these counts as `skipped_events` in the `pass_finished` record and as `attribution.discovery.skipped_events` |
 | [`attribution.kafka.consumer.skipped`](#kafka-input-consumer-metrics) | `filtered` and `malformed` events of every pass of the process, by topic and partition | Leave it unchanged; `skipped_events` gives the same reasons for one pass |
 | [Connector metrics](#connector-metrics), such as `attribution.connector.requests` | Requests, successes and errors of each connector | Leave them unchanged, beside the pass metrics |
 | `attribution.reporting.dropped` and `attribution.reporting.last_dropped.timestamp` | Records that reporting dropped | Keep their names and values |
@@ -881,7 +881,10 @@ To read them:
   command pushes every 60 seconds by default. Query it with
   `last_over_time(...[<period>])`, with a period longer than the push interval
   during a run and longer than the time between runs after it, or set
-  `OTEL_METRIC_EXPORT_INTERVAL` below `30000`.
+  `OTEL_METRIC_EXPORT_INTERVAL` below `30000`. A receiver can keep showing a
+  gauge of an earlier run for its staleness period, such as 5 minutes in
+  Prometheus; a sample older than the `last_started` of its configuration
+  belongs to an earlier run.
 - Like every counter, `attribution_passes_total` has no sample before the first
   pass of a series ends, so `increase()` does not see that pass. Use the
   `last_finished` gauges for the latest outcome.
@@ -889,6 +892,81 @@ To read them:
 A metrics failure is logged once per pass as a warning that names the error
 class and the `config` label of the pass, or `none` without one. The pass, its
 records and the exit code do not change.
+
+#### Progress metrics
+
+With reporting and [metrics](#connector-metrics) on, Blueprint also records
+the work and progress of each pass. Each gauge shows the running pass of its
+configuration, or the last one once it ends. They are not totals across runs:
+`attribution.passes` counts the passes, and the records keep the counts of
+every pass.
+
+| Metric | Type | Unit | Labels | Meaning |
+| --- | --- | --- | --- | --- |
+| `attribution.contexts.discovered` | Gauge | `{context}` | `installation`, `config` | Executions that the discovery of the pass returned |
+| `attribution.contexts.started` | Gauge | `{context}` | `installation`, `config` | Executions whose processing began |
+| `attribution.contexts.finished` | Gauge | `{context}` | `installation`, `config`, `outcome` | Executions whose processing ended, by outcome: `attributed`, `failed` or `conflicted` |
+| `attribution.contexts.succeeded` | Gauge | `{context}` | `installation`, `config` | Attributed executions whose result at least one output accepted |
+| `attribution.contexts.remaining` | Gauge | `{context}` | `installation`, `config` | `discovered` minus the executions that finished: those waiting and any in processing |
+| `attribution.contexts.oldest_remaining_age` | Gauge | `s` | `installation`, `config` | Seconds since discovery returned the executions that remain, measured at each collection |
+| `attribution.discovery.skipped_events` | Gauge | `{event}` | `installation`, `config`, `reason` | Events that the discovery of the pass read and did not return on purpose, by reason, as its `pass_finished` record gives them |
+
+On the built-in scrape endpoint they are `attribution_contexts_discovered`,
+`attribution_contexts_started`, `attribution_contexts_finished`,
+`attribution_contexts_succeeded`, `attribution_contexts_remaining`,
+`attribution_contexts_oldest_remaining_age_seconds` and
+`attribution_discovery_skipped_events`.
+
+`installation` and `config` are as for the [pass metrics](#pass-metrics).
+[Counts](./operational_status.md#counts) defines `discovered`, `started`,
+`succeeded` and each `outcome`. The `reason` values of
+`attribution.discovery.skipped_events` are `filtered`, `malformed`,
+`redeliveries` and `superseded`, as [Skipped events](./operational_status.md#skipped-events)
+defines them. They are not the values of the `reason` label of
+`attribution.passes`.
+
+Blueprint takes the values from the counts of the records. Right after its
+`pass_started` record, a pass shows `started`, `finished` and `succeeded` at 0
+and none of an earlier pass's values. When the pass progresses, the gauges
+show its counts then. Right after its `pass_finished` record, they show the
+`counts` and `skipped_events` of that record. The pass progresses when discovery
+returns, when an execution enters a stage (`collect`, `attribute` or
+`output`), and when an execution finishes.
+
+A value that Blueprint cannot measure has no series on the scrape endpoint
+and no point in a push; it is not shown as 0:
+
+- `discovered`, `remaining` and `oldest_remaining_age` until discovery
+  returns, and for the whole pass when discovery raised or did not complete.
+  `started`, `finished` and `succeeded` are measured from the start of the
+  pass, also when discovery did not complete, since the executions that it
+  returned are still processed.
+- `oldest_remaining_age` also has no value when nothing remains, and after the
+  `pass_finished` record of the pass.
+- `attribution.discovery.skipped_events` has no value until the pass ends, nor
+  for a reason that its `pass_finished` record does not count: the record has
+  no `skipped_events` for an execution context adapter that counts no skipped
+  events, and gives a reason as `null` when it is not measured, as
+  [Unmeasured counts](./operational_status.md#unmeasured-counts) says.
+
+For example, discovery returns ten executions. Four are attributed, one of
+them a training job that failed, one gets no valid result, and the sixth is
+being collected: `discovered` is 10, `started` 6,
+`finished{outcome="attributed"}` 4, `finished{outcome="failed"}` 1 and
+`remaining` 5.
+
+To read them with the pass metrics:
+
+| What you see | The pass |
+| --- | --- |
+| `passes{status="no_work"}` counted and `discovered` 0 | Found nothing to process |
+| `last_started` later than every `last_finished`, and no `discovered` | Running, and discovery has not returned |
+| `remaining` falling | Processing and advancing |
+| `last_started` later than every `last_finished`, gauges still arriving, `started` and `finished` unchanged | Running, and no execution started or finished between the samples |
+| `passes{status="failed", stage="discover"}` counted and no `discovered` | Discovery failed or did not complete: the amount of work is unknown |
+| `finished{outcome="failed"}` above 0 after the pass ended | Ended with executions that got no valid result |
+| `remaining` above 0 after the pass ended | Ended before it processed every execution, such as after an interrupt |
+| No new samples, and `last_started` later than every `last_finished` | Stopped without reporting how the pass ended |
 
 ### `[output.<name>]`
 

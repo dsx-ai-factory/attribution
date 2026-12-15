@@ -4,11 +4,12 @@
 """Check pass metrics. The session reader keeps the points of every test, so each test has its own installation."""
 
 import time
+from unittest.mock import DEFAULT, MagicMock
 
 import pytest
 
-from attribution_blueprint import cli
-from attribution_blueprint.operational_metrics import RetainedGauge
+from attribution_blueprint import cli, operational_metrics
+from attribution_blueprint.operational_metrics import PassMetrics, RetainedGauge
 from attribution_blueprint.operations import is_label
 
 from .test_orchestrator import _make_ctx
@@ -19,7 +20,9 @@ from .test_reporting import (
     WINDOW,
     _break_metrics,
     _break_reporting,
+    _configs,
     _mixed_outcomes,
+    _reporter,
     _slurm_pass,
     _StubbedRun,
     cli_env as cli_env,  # the fixture, imported under its own name so pytest finds it here
@@ -28,7 +31,30 @@ from .test_reporting import (
 PASSES = "attribution.passes"
 LAST_STARTED = "attribution.pass.last_started.timestamp"
 LAST_FINISHED = "attribution.pass.last_finished.timestamp"
+DISCOVERED = "attribution.contexts.discovered"
+STARTED = "attribution.contexts.started"
+FINISHED = "attribution.contexts.finished"
+SUCCEEDED = "attribution.contexts.succeeded"
+REMAINING = "attribution.contexts.remaining"
+OLDEST = "attribution.contexts.oldest_remaining_age"
+SKIPPED_EVENTS = "attribution.discovery.skipped_events"
+COUNT_METRICS = {"discovered": DISCOVERED, "started": STARTED, "succeeded": SUCCEEDED, "remaining": REMAINING}
 SACCT_SECONDS = 0.1  # how long the stand-in sacct of a pass runs
+VERDICT = {"verdict": {"attribution_outcome": "Fail User"}}
+NONE_STARTED = {"started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0}
+SKIPS = {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": 4}
+
+
+def _counts_shown(metric_points, installation: str) -> dict[str, float]:
+    """Return the value of each count metric of ``installation`` by its count name, and of finished by outcome."""
+    shown = {
+        count: point.value
+        for count, name in COUNT_METRICS.items()
+        for point in metric_points(name, installation=installation)
+    }
+    return shown | {
+        point.attributes["outcome"]: point.value for point in metric_points(FINISHED, installation=installation)
+    }
 
 
 def _labelled(reader, installation: str) -> list[tuple[str, dict]]:
@@ -112,9 +138,9 @@ def test_pass_metrics_carry_only_bounded_labels_and_no_identifier_or_unlabelled_
     cli.main(_StubbedRun(mocker, tmp_path / "configs", {"nightly run": WINDOW}, section, {}).argv)
 
     labelled = _labelled(reader, "labels")
-    assert {name for name, _ in labelled} == {PASSES, LAST_STARTED, LAST_FINISHED}
-    keys = {key for _, attributes in labelled for key in attributes}
-    assert keys == {"installation", "config", "status", "reason", "stage"}
+    names, keys = {name for name, _ in labelled}, {key for _, attributes in labelled for key in attributes}
+    assert names == {PASSES, LAST_STARTED, LAST_FINISHED, DISCOVERED, STARTED, FINISHED, SUCCEEDED, REMAINING}
+    assert keys == {"installation", "config", "status", "reason", "outcome", "stage"}
     assert {attributes["config"] for _, attributes in labelled} == {""}
     assert all(is_label(value) for _, attributes in labelled for key, value in attributes.items() if key != "config")
 
@@ -178,3 +204,178 @@ def test_two_passes_with_different_statuses_keep_the_end_time_of_each_status_and
     [succeeded] = metric_points(LAST_FINISHED, installation="two-passes", status="succeeded")
     [failed] = metric_points(LAST_FINISHED, installation="two-passes", status="failed")
     assert succeeded.value <= between <= started.value <= failed.value
+
+
+def test_mid_pass_the_metrics_show_ten_discovered_four_attributed_one_failed_and_five_remaining(
+    cli_env, metric_points, tmp_path, mocker
+):
+    section = '[reporting]\ninstallation_id = "ten"'
+    contexts = [_make_ctx(str(number)) for number in range(1, 11)]
+    contexts[1]["state"] = "FAILED"  # a training job that failed, which can still be attributed
+    shown = []
+
+    def collect(_ctx: dict) -> object:
+        shown.append(_counts_shown(metric_points, "ten"))
+        return DEFAULT
+
+    settings = {
+        "eca.discover_by_time_range.return_value": contexts,
+        "collector.collect.side_effect": collect,
+        "attribution.get_attribution.side_effect": [VERDICT, VERDICT, None, *[VERDICT] * 7],  # the third has none
+        "output.write.side_effect": [None, None, OSError("disk full"), *[None] * 6],  # the fourth reaches no output
+    }
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, settings).argv)
+
+    assert shown[5] == {  # while the sixth is collected
+        "discovered": 10,
+        "started": 6,
+        "attributed": 4,
+        "failed": 1,
+        "conflicted": 0,
+        "succeeded": 3,
+        "remaining": 5,
+    }
+
+
+def test_executions_of_an_incomplete_discovery_are_counted_while_discovered_and_remaining_have_no_series(
+    cli_env, metric_points, tmp_path, mocker
+):
+    section = '[reporting]\ninstallation_id = "incomplete-work"'
+    settings = {
+        "eca.discovery_incomplete": True,
+        "eca.discover_by_time_range.return_value": [_make_ctx("1"), _make_ctx("2")],
+    }
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, settings).argv)
+
+    shown = _counts_shown(metric_points, "incomplete-work")
+    assert shown == {**NONE_STARTED, "started": 2, "attributed": 2, "succeeded": 2}
+
+
+def test_a_pass_whose_discovery_returns_nothing_shows_0_discovered_and_0_remaining(
+    cli_env, metric_points, tmp_path, mocker
+):
+    section = '[reporting]\ninstallation_id = "nothing-found"'
+    settings = {"eca.discover_by_time_range.return_value": []}
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, settings).argv)
+
+    assert _counts_shown(metric_points, "nothing-found") == {**NONE_STARTED, "discovered": 0, "remaining": 0}
+
+
+def test_the_oldest_remaining_age_is_the_time_since_discovery_returned_while_work_remains_under_the_pass_labels(
+    metric_points, mocker
+):
+    clock = mocker.patch.object(operational_metrics, "monotonic", return_value=90.0)
+    pass_metrics = PassMetrics(installation="oldest-age", config="p")
+    pass_metrics.started()
+    clock.return_value = 100.0
+    pass_metrics.progressed({**NONE_STARTED, "discovered": 3})
+    clock.return_value = 130.0
+    [discovery_returned] = metric_points(OLDEST, installation="oldest-age")
+    clock.return_value = 150.0
+    pass_metrics.progressed({**NONE_STARTED, "discovered": 3, "started": 1, "attributed": 1, "succeeded": 1})
+    clock.return_value = 160.0
+    [one_finished] = metric_points(OLDEST, installation="oldest-age")
+
+    assert (discovery_returned.value, one_finished.value, one_finished.attributes) == (
+        30.0,
+        60.0,
+        {"installation": "oldest-age", "config": "p"},
+    )
+
+
+def test_the_oldest_remaining_age_has_no_value_once_nothing_remains(metric_points):
+    pass_metrics = PassMetrics(installation="all-finished", config="p")
+    pass_metrics.started()
+    pass_metrics.progressed({**NONE_STARTED, "discovered": 2})
+    all_finished = {**NONE_STARTED, "discovered": 2, "started": 2, "attributed": 1, "succeeded": 1, "conflicted": 1}
+    pass_metrics.progressed(all_finished)
+
+    [remaining] = metric_points(REMAINING, installation="all-finished")
+    assert (remaining.value, metric_points(OLDEST, installation="all-finished")) == (0, [])
+
+
+def test_a_pass_that_ends_with_work_left_shows_it_as_remaining_with_no_oldest_remaining_age(metric_points, tmp_path):
+    stats = {"attempted": 3, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0}
+    reporter = _reporter(tmp_path / "records.jsonl", "work-left")
+    reporter.discovered(stats)
+    stats.update(started=2, attributed=1, succeeded=1)  # two started and one finished, with no progress reported
+
+    reporter.pass_finished(stats, error=KeyboardInterrupt())
+
+    [remaining] = metric_points(REMAINING, installation="work-left")
+    assert (remaining.value, metric_points(OLDEST, installation="work-left")) == (2, [])
+
+
+def test_while_an_execution_is_collected_the_age_counts_from_when_discovery_returned(
+    cli_env, metric_points, tmp_path, mocker
+):
+    clock = mocker.patch.object(operational_metrics, "monotonic", return_value=100.0)  # when discovery returns
+    shown = []
+
+    def collect(_ctx: dict) -> object:
+        clock.return_value = 130.0
+        shown.extend(metric_points(OLDEST, installation="collecting"))
+        return DEFAULT
+
+    section = '[reporting]\ninstallation_id = "collecting"'
+    settings = {"collector.collect.side_effect": collect}
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, settings).argv)
+
+    [age] = shown
+    assert age.value == 30.0
+
+
+def test_a_pass_shows_counts_of_0_and_none_of_an_earlier_passes_values_under_the_same_labels_while_it_discovers(
+    cli_env, reader, metric_points, tmp_path, mocker
+):
+    section = '[reporting]\ninstallation_id = "same-labels"'
+    discoveries = MagicMock(side_effect=[[_make_ctx("1"), _make_ctx("2")], RuntimeError("sacct failed")])
+    shown = []
+
+    def discover(*args: object) -> object:
+        shown.append(
+            (_counts_shown(metric_points, "same-labels"), {name for name, _ in _labelled(reader, "same-labels")})
+        )
+        return discoveries(*args)
+
+    settings = {
+        "eca.discover_by_time_range.side_effect": discover,
+        "eca.last_discovery_stats": SKIPS,
+    }
+    run = _StubbedRun(mocker, tmp_path / "first", {"p": WINDOW}, section, settings)
+    cli.main([*run.argv, *_configs(tmp_path / "second", {"p": WINDOW}, section)])
+
+    assert shown[1] == (  # while the second pass of p discovers
+        NONE_STARTED,
+        {PASSES, LAST_STARTED, LAST_FINISHED, STARTED, FINISHED, SUCCEEDED},
+    )
+
+
+def test_a_pass_shows_no_oldest_remaining_age_of_an_earlier_pass_whose_end_was_not_reported(metric_points):
+    earlier = PassMetrics(installation="unreported-end", config="p")
+    earlier.started()
+    earlier.progressed({**NONE_STARTED, "discovered": 1})  # its pass_finished record is never built
+    PassMetrics(installation="unreported-end", config="p").started()
+
+    assert metric_points(OLDEST, installation="unreported-end") == []
+
+
+def test_a_pass_shows_each_reason_of_the_events_that_its_discovery_skipped_with_its_count_under_only_its_labels(
+    cli_env, metric_points, tmp_path, mocker
+):
+    section = '[reporting]\ninstallation_id = "skips"'
+    settings = {
+        "eca.last_discovery_stats": SKIPS,
+        # The discovery of q raises, so its pass_finished record gives each skip reason as null, and q shows none.
+        "eca.discover_by_time_range.side_effect": [[_make_ctx("1")], RuntimeError("sacct failed")],
+    }
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW, "q": WINDOW}, section, settings).argv)
+
+    shown = {
+        point.attributes["reason"]: point.value
+        for point in metric_points(SKIPPED_EVENTS, installation="skips", config="p")
+    }
+    assert shown == {"filtered": 1, "malformed": 2, "redeliveries": 3, "superseded": 4}
+    assert metric_points(SKIPPED_EVENTS, installation="skips", config="q") == []
+    labels = {frozenset(point.attributes) for point in metric_points(SKIPPED_EVENTS, installation="skips")}
+    assert labels == {frozenset({"installation", "config", "reason"})}
