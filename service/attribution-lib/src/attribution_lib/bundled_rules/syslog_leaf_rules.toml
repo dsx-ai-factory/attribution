@@ -262,23 +262,6 @@ expect  = "bad"
 line    = "WARNING: kernel stack frame pointer at 00000000f4bfd280 in pt_main_thread:2697472 has bad value"
 symptom = "bad kernel stack frame pointer in pt_main_thread"
 
-# NV_ERR_<CODE> [@ <file:line>]. file_line is an OPTIONAL capture, so the template
-# guards it; main does NOT strip, so the trailing space is preserved when absent.
-[[extractor]]
-name         = "SyslogNvErr"
-match_re     = '\[(?P<error_code>NV_ERR_[A-Z_]+)\](?:.*?@ (?P<file_line>[\w\.]+))?'
-emit         = { type = "bad_node", symptom = "{error_code} {file_line if file_line else ''}", derived_rule = "NV_ERR_" }
-[[extractor.cases]]
-expect  = "bad"
-line    = "NVRM: nvCheckOkFailedNoLog: Check failed: Ran out of a critical resource, other than memory [NV_ERR_INSUFFICIENT_RESOURCES] (0x0000001A) returned from status @ mem_multicast_fabric.c:2917"
-symptom = "NV_ERR_INSUFFICIENT_RESOURCES mem_multicast_fabric.c"
-# Absent-file_line branch: main does NOT strip, so the trailing space survives
-# (SyslogNvErr fidelity: symptom = f"{error_code} {file_line or ''}").
-[[extractor.cases]]
-expect  = "bad"
-line    = "NVRM: nvCheckOkFailedNoLog: Check failed [NV_ERR_INVALID_STATE] (0x0000001A) returned from status"
-symptom = "NV_ERR_INVALID_STATE "
-
 [[extractor]]
 name         = "SyslogNvWarn"
 match_re     = '\[(?P<warning_code>NV_WARN_[A-Z_]+)\](?:.*?@ (?P<file_line>[\w\.]+))?'

@@ -231,39 +231,6 @@ def _demote_bad_by_symptom(event_stream: EventStream, symptoms: frozenset[str], 
         )
 
 
-def _demote_bad_by_symptom_prefix(event_stream: EventStream, prefixes: list[str], rule_name: str):
-    """Demote bad events whose symptom starts with any prefix to interesting.
-
-    Args:
-        event_stream: Event stream containing candidate bad events.
-        prefixes: Literal symptom prefixes to demote.
-        rule_name: Derived rule name attached to interesting events.
-    """
-    bad_type_ids = event_stream.mgr.types.get_ids(_BAD_TYPES)
-    if not bad_type_ids:
-        return
-
-    prefix_clauses = " OR ".join(["starts_with(json_extract_string(payload, '$.symptom'), ?)"] * len(prefixes))
-    additional_where = f"AND ({prefix_clauses})"
-
-    event_adder = event_stream.event_adder()
-    event_ids = []
-
-    for eid, _evt_type, payload, source in query_events_with_source(
-        event_stream, bad_type_ids, additional_where, prefixes
-    ):
-        event_ids.append(eid)
-        new_payload = {k: v for k, v in payload.items() if k not in _DEMOTION_KEYS}
-        event_adder("Attribution.node.interesting", new_payload, source.derived(rule=rule_name))
-
-    if event_ids:
-        id_ph = sql_placeholders(len(event_ids))
-        event_stream.execute(
-            f"UPDATE events SET status=0 WHERE context_id=? AND id IN ({id_ph})",
-            [event_stream.ctx_id] + event_ids,
-        )
-
-
 # Filter rules (registered as plugins via @filter_def)
 
 
@@ -657,60 +624,6 @@ def demote_nonfatal_row_remap(context: FilterContext):
         context.event_stream,
         frozenset((RegisteredSymptoms.ROW_REMAP.value,)),
         "DemoteNonFatalRowRemap",
-    )
-
-
-@filter_def(name="DemoteInsufficientPermissions", author="NVIDIA Attribution team", priority=FilterPriority.LATE)
-def demote_insufficient_permissions(context: FilterContext):
-    """Demote insufficient-permissions telemetry from bad to interesting.
-
-    Args:
-        context: Filter context containing the event stream.
-    """
-    symptom = "NV_ERR_INSUFFICIENT_PERMISSIONS"
-    _demote_bad_by_symptom(context.event_stream, frozenset((symptom,)), "DemoteInsufficientPermissions")
-    _demote_bad_by_symptom_prefix(
-        context.event_stream,
-        [f"{symptom} "],
-        "DemoteInsufficientPermissions",
-    )
-
-
-@filter_def(name="DemoteBufferTooSmallJournal", author="NVIDIA Attribution team", priority=FilterPriority.LATE)
-def demote_buffer_too_small_journal(context: FilterContext):
-    """Demote RM journal-dump BUFFER_TOO_SMALL from bad to interesting.
-
-    ``NV_ERR_BUFFER_TOO_SMALL`` at ``journal.c`` is ``rcdbDumpSystemInfo`` /
-    ``prbEncNestedStart`` failing to encode a debug dump during CUDA process
-    teardown. It is not a live GPU or driver fault. It appears on every node
-    after SIGUSR1, scancel, or a rank crash and would otherwise outrank
-    Cancelled by user (FALLBACK) because BUFFER_TOO_SMALL is MEDIUM_SW.
-
-    Other ``NV_ERR_BUFFER_TOO_SMALL`` files are left as bad.
-
-    Args:
-        context: Filter context containing the event stream.
-    """
-    # Extractor emits "{error_code} {file}" without the line number, e.g.
-    # "NV_ERR_BUFFER_TOO_SMALL journal.c". starts_with keeps any accidental suffix.
-    _demote_bad_by_symptom_prefix(
-        context.event_stream,
-        ["NV_ERR_BUFFER_TOO_SMALL journal.c"],
-        "DemoteBufferTooSmallJournal",
-    )
-
-
-@filter_def(name="DemoteNonFatalInvalidState", author="NVIDIA Attribution team", priority=FilterPriority.LATE)
-def demote_nonfatal_invalid_state(context: FilterContext):
-    """Demote the non-fatal osapi invalid-state symptom to interesting.
-
-    Args:
-        context: Filter context containing the event stream.
-    """
-    _demote_bad_by_symptom(
-        context.event_stream,
-        frozenset(("NV_ERR_INVALID_STATE osapi.c",)),
-        "DemoteNonFatalInvalidState",
     )
 
 

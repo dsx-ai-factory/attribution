@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for regex literal extraction"""
 
+import re
+
 import pytest
 
 from attribution_lib.regex_accelerator import (
@@ -9,7 +11,7 @@ from attribution_lib.regex_accelerator import (
     extract_best_literals_from_corpus,
     extract_literals_from_regex,
 )
-from attribution_lib.regex_accelerator.regex_literal_extractor import pattern_ignores_case
+from attribution_lib.regex_accelerator.regex_literal_extractor import pattern_ignores_case, required_literal_covers
 
 
 class TestLiteralExtraction:
@@ -251,3 +253,33 @@ class TestPatternIgnoresCase:
     )
     def test_detects_global_and_scoped_ignorecase(self, pattern, expected):
         assert pattern_ignores_case(pattern) is expected
+
+
+class TestRequiredLiteralCovers:
+    """required_literal_covers keeps alternatives apart from required literals"""
+
+    def test_literal_runs_are_single_sets(self):
+        assert required_literal_covers(r"error:\s+\d+ failed") == [frozenset({" failed"}), frozenset({"error:"})]
+
+    def test_branch_yields_one_literal_per_alternative(self):
+        assert required_literal_covers(r"(?:timeout|connection reset)") == [frozenset({"timeout", "connection reset"})]
+
+    def test_branch_without_literal_in_an_alternative_yields_nothing(self):
+        assert required_literal_covers(r"(?:timeout|\d+)") == []
+
+    @pytest.mark.parametrize("pattern", [r"", r"(?:timeout|)", r"(?:timeout){0}"])
+    def test_pattern_that_matches_empty_input_yields_nothing(self, pattern):
+        assert required_literal_covers(pattern) == []
+
+    def test_optional_and_lookaround_parts_yield_nothing(self):
+        assert required_literal_covers(r"(?:prefix)?(?=ahead)\d+") == []
+
+    def test_required_repeat_and_group_are_kept(self):
+        assert required_literal_covers(r"(?:abcd)+(?P<x>efgh)") == [frozenset({"abcd"}), frozenset({"efgh"})]
+
+    def test_case_insensitive_literals_are_returned_as_written(self):
+        assert required_literal_covers(r"(?i)NCCL error") == [frozenset({"NCCL error"})]
+
+    def test_invalid_pattern_raises(self):
+        with pytest.raises(re.error):
+            required_literal_covers(r"[invalid")

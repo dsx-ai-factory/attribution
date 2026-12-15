@@ -375,11 +375,14 @@ Filters are exclusively written as Python plugins.
 A filter rule, simplified from `bundled_rules/filter_rules.py`:
 
 ```python
-@filter_def(name="DemoteInsufficientPermissions", author="NVIDIA Attribution team", priority=FilterPriority.LATE)
-def demote_insufficient_permissions(context: FilterContext):
-    """Demote insufficient-permissions telemetry from bad to interesting."""
-    symptom = "NV_ERR_INSUFFICIENT_PERMISSIONS"
-    _demote_bad_by_symptom(context.event_stream, frozenset((symptom,)), "DemoteInsufficientPermissions")
+@filter_def(name="DemoteNonFatalRowRemap", author="NVIDIA Attribution team", priority=FilterPriority.LATE)
+def demote_nonfatal_row_remap(context: FilterContext):
+    """Demote non-fatal row-remap telemetry to interesting."""
+    _demote_bad_by_symptom(
+        context.event_stream,
+        frozenset((RegisteredSymptoms.ROW_REMAP.value,)),
+        "DemoteNonFatalRowRemap",
+    )
 ```
 
 The rule reads and writes the event stream directly via `context.event_stream`, demoting any bad-node event carrying this symptom to an interesting-node event.

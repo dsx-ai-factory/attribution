@@ -6,6 +6,8 @@ name: PR Title
 # Squash merges use the PR title as the commit subject on main, so the title is
 # the only thing linted; individual branch commits are not.
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request_target:
     types:
       - opened
@@ -21,7 +23,9 @@ jobs:
     name: conventional-commits
     runs-on: ubuntu-latest
     steps:
+      # Queue runs have no PR title. Keep the required job successful there.
       # Third-party action, pinned by SHA; checks only the title, not branch commits.
       - uses: amannn/action-semantic-pull-request@48f256284bd46cdaab1048c3721360e808335d50 # v6.1.1
+        if: github.event_name == 'pull_request_target'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

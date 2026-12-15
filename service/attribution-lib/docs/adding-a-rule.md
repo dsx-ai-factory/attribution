@@ -154,6 +154,8 @@ Do not add it to an ordinary new extractor whose credited rule should be its `na
 Use named regular-expression captures when the symptom or a condition needs a matched value.
 Reference a capture in a symptom template with braces, as in `symptom = "error code {code}"`.
 Use a bare expression in `when`, as in `when = "int(code) > 0"`.
+When the line names the node it is about by IP address, and that node may not be the node that logged it, set `node_from_ip` on a `bad_node` or `interesting_node` leaf to the capture that holds the address, as in `node_from_ip = "ip"`.
+The event goes on the job node that the hostname mapping gives the address, or on the job node named by the address itself, and is job-level when the address names no job node.
 The loader rejects unknown names, invalid regular expressions, unsafe optional-capture access, and unsupported keys.
 
 ## Test a Declarative Extractor with Co-located Cases

@@ -550,9 +550,7 @@ def test_a_status_error_survives_pickling():
     )
 
 
-def test_a_status_error_keeps_its_type_in_the_reason_and_its_text_in_the_log(mocker):
-    from loguru import logger
-
+def test_a_status_error_keeps_its_type_in_the_reason_and_its_text_in_the_log(mocker, captured_logs):
     good = mocker.Mock(raise_for_status=mocker.Mock())
     good.json.return_value = {
         "status": "success",
@@ -572,12 +570,8 @@ def test_a_status_error_keeps_its_type_in_the_reason_and_its_text_in_the_log(moc
         source=Source.NODE_METRICS,
         templates={Source.NODE_METRICS: {"a": "{name}", "b": "{name}"}},
     )
-    logged: list[str] = []
-    sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
-    try:
+    with captured_logs("WARNING") as logged:
         with pytest.raises(PartialCollectionError) as error:
             conn.collect(_ctx(nodes=("n1",)))
-    finally:
-        logger.remove(sink)
     assert str(error.value) == "query 'b': returned status='error' (errorType='execution')"
     assert sum("would load too many samples" in line for line in logged) == 1

@@ -483,6 +483,100 @@ def test_discover_by_ids_carries_zero_gpu_count_for_cpu_only_kueue_workload(mock
     assert contexts[0]["gpu_count"] == 0
 
 
+@pytest.mark.parametrize(
+    ("pod_count", "resources", "expected_gpu_count"),
+    [
+        pytest.param(
+            1,
+            {"requests": {"cpu": "4", "nvidia.com/mig-1g.10gb": "1"}},
+            1,
+            id="one_instance_per_pod",
+        ),
+        pytest.param(
+            2,
+            {"requests": {"cpu": "4", "nvidia.com/mig-1g.10gb": "3"}},
+            6,
+            id="every_pod_of_the_pod_set_requests_its_own_instances",
+        ),
+        pytest.param(
+            1,
+            {"requests": {"nvidia.com/mig-1g.10gb": "2", "nvidia.com/mig-3g.40gb": "1"}},
+            3,
+            id="mixed_profiles_each_count_their_instances",
+        ),
+        pytest.param(
+            1,
+            {"requests": {"nvidia.com/gpu": "1", "nvidia.com/mig-2g.20gb": "1"}},
+            2,
+            id="whole_gpu_and_mig_instance_are_different_devices",
+        ),
+        pytest.param(
+            1,
+            {"limits": {"nvidia.com/mig-1g.10gb": "2"}},
+            2,
+            id="limits_are_used_when_requests_are_absent",
+        ),
+        pytest.param(
+            1,
+            {
+                "requests": {"nvidia.com/mig-1g.10gb": "2"},
+                "limits": {"nvidia.com/mig-1g.10gb": "2", "nvidia.com/gpu": "1"},
+            },
+            3,
+            id="whole_gpu_declared_only_in_limits_still_counts_next_to_requested_instances",
+        ),
+        pytest.param(
+            1,
+            {
+                "requests": {"nvidia.com/gpu": "1", "nvidia.com/mig-1g.10gb": "2"},
+                "limits": {"nvidia.com/gpu": "1", "nvidia.com/mig-1g.10gb": "2"},
+            },
+            3,
+            id="a_resource_in_both_requests_and_limits_counts_once",
+        ),
+        pytest.param(
+            1,
+            {
+                "requests": {"nvidia.com/mig-1g.10gb": "1"},
+                "limits": {"nvidia.com/mig-1g.10gb": "2"},
+            },
+            1,
+            id="a_request_overrides_the_limit_for_the_same_resource",
+        ),
+        pytest.param(
+            1,
+            {"requests": {"nvidia.com/mig-1g.10gb": "0"}},
+            0,
+            id="zero_instances",
+        ),
+        pytest.param(
+            1,
+            {"requests": {"nvidia.com/mig-1g.10gb": "two"}},
+            0,
+            id="non_integer_quantity_is_ignored",
+        ),
+        pytest.param(
+            1,
+            {"requests": {"cpu": "4", "example.com/mig-1g.10gb": "1", "nvidia.com/migration": "1"}},
+            0,
+            id="names_that_only_resemble_mig_profiles_are_not_gpus",
+        ),
+    ],
+)
+def test_discover_by_ids_counts_mig_instance_requests_in_kueue_gpu_count(
+    mocker, pod_count, resources, expected_gpu_count
+):
+    workloads = deepcopy(WORKLOADS)
+    pod_set = workloads["items"][0]["spec"]["podSets"][0]
+    pod_set["count"] = pod_count
+    pod_set["template"]["spec"]["containers"][0]["resources"] = resources
+    _wire_kubectl(mocker, workloads_payload=workloads)
+
+    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+
+    assert contexts[0]["gpu_count"] == expected_gpu_count
+
+
 def test_active_deadline_seconds_rounds_up_to_service_minutes(mocker):
     jobs = deepcopy(JOBS)
     jobs["items"][0]["spec"]["activeDeadlineSeconds"] = 61
@@ -2450,10 +2544,8 @@ class TestPlacementReader:
             eca._fetch_placement_records({"namespace": "ns", "workload_uid": "wl-uid"})
 
 
-@pytest.mark.parametrize("by_ids", [False, True])
-def test_falling_back_to_retained_history_marks_discovery_incomplete_and_logs_the_cause(mocker, by_ids):
-    from loguru import logger
-
+@pytest.mark.parametrize("by_ids", [False, True], ids=["by-time-range", "by-ids"])
+def test_falling_back_to_retained_history_marks_discovery_incomplete_and_logs_the_cause(mocker, by_ids, captured_logs):
     _wire_failing_kind(mocker, failing_kinds={"workload", "workloads"}, error=KubernetesClientError("timed out"))
     reader = mocker.Mock()
     reader.find_histories.return_value = [{"snapshots": [], "coverage": {}}]
@@ -2463,26 +2555,28 @@ def test_falling_back_to_retained_history_marks_discovery_incomplete_and_logs_th
     start = datetime(2026, 5, 1, tzinfo=timezone.utc)
     end = datetime(2026, 5, 2, tzinfo=timezone.utc)
 
-    logged: list[str] = []
-    sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
-    try:
+    with captured_logs("WARNING") as logged:
         if by_ids:
             adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
         else:
             adapter.discover_by_time_range(start, end)
-    finally:
-        logger.remove(sink)
 
     assert adapter.discovery_incomplete is True
     assert any("timed out; using retained history" in line for line in logged)
 
 
-def test_a_complete_kueue_discovery_clears_the_incomplete_flag(mocker):
+@pytest.mark.parametrize("by_ids", [False, True], ids=["by-time-range", "by-ids"])
+def test_a_complete_kueue_discovery_clears_the_incomplete_flag(mocker, by_ids):
     _wire_kubectl(mocker)
     adapter = KueueExecutionContextAdapter()
     adapter.discovery_incomplete = True
 
-    adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+    if by_ids:
+        adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+    else:
+        adapter.discover_by_time_range(
+            datetime(2026, 5, 1, tzinfo=timezone.utc), datetime(2026, 5, 2, tzinfo=timezone.utc)
+        )
 
     assert adapter.discovery_incomplete is False
 
