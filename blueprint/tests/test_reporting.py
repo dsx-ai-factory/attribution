@@ -13,7 +13,7 @@ import signal
 import subprocess
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import partial
 from io import FileIO
 from pathlib import Path
@@ -49,21 +49,21 @@ from .test_orchestrator import _make_attribution_mock, _make_ctx, _make_obs
 RECORD: OperationalRecord = {
     "schema_version": "1",
     "record_id": "r1",
-    "kind": "context_started",
+    "kind": "evidence",
     "installation_id": "site-a",
     "component": "blueprint",
     "source": "report",
-    "status": "started",
+    "status": "ok",
     "observed_at": "2026-11-10T08:00:00.000Z",
 }
 SECOND: OperationalRecord = {**RECORD, "record_id": "r2"}
 LINE = (
-    '{"schema_version":"1","record_id":"r1","kind":"context_started","installation_id":"site-a",'
-    '"component":"blueprint","source":"report","status":"started","observed_at":"2026-11-10T08:00:00.000Z"}\n'
+    '{"schema_version":"1","record_id":"r1","kind":"evidence","installation_id":"site-a",'
+    '"component":"blueprint","source":"report","status":"ok","observed_at":"2026-11-10T08:00:00.000Z"}\n'
 )
 SECOND_LINE = (
-    '{"schema_version":"1","record_id":"r2","kind":"context_started","installation_id":"site-a",'
-    '"component":"blueprint","source":"report","status":"started","observed_at":"2026-11-10T08:00:00.000Z"}\n'
+    '{"schema_version":"1","record_id":"r2","kind":"evidence","installation_id":"site-a",'
+    '"component":"blueprint","source":"report","status":"ok","observed_at":"2026-11-10T08:00:00.000Z"}\n'
 )
 FIRST_DROP = "operational reporting failed, records are dropped: "
 METRICS_FAILED = "operational metrics failed, the metrics of this pass may be incomplete: "
@@ -725,6 +725,23 @@ class _StubbedRun:
         return self.stubs.mock_calls, [(p.last_run_stats, p.last_run_summaries) for p in self.passes]
 
 
+class _Clock:
+    """The reporter's monotonic clock, which stands still until a stub moves it."""
+
+    def __init__(self, mocker) -> None:
+        self._ns = 0
+        mocker.patch.object(reporting, "monotonic_ns", lambda: self._ns)
+
+    def advance(self, us: int) -> Callable[..., object]:
+        """Return a stub's side effect that moves the clock ``us`` microseconds on and keeps the stub's return value."""
+
+        def advance(*_args: object) -> object:
+            self._ns += us * 10**3
+            return DEFAULT
+
+        return advance
+
+
 def _break_reporting(mocker) -> None:
     mocker.patch.object(reporting, "new_record", side_effect=RuntimeError("reporting bug"))
 
@@ -806,7 +823,8 @@ def test_a_dropped_start_record_still_takes_seq_0_so_the_end_record_shows_the_ga
 
 
 def test_duration_ms_is_the_monotonic_time_from_the_start_of_the_pass_to_its_end(cli_env, tmp_path, mocker):
-    mocker.patch.object(reporting, "monotonic_ns", side_effect=[10**9, 10**9 + 1_500 * 10**6])
+    # The start of the pass, the start of closing its outputs, and its end.
+    mocker.patch.object(reporting, "monotonic_ns", side_effect=[10**9, 10**9 + 1_000 * 10**6, 10**9 + 1_500 * 10**6])
     (tmp_path / "hourly.toml").write_text(_reporting_section(tmp_path / "records.jsonl"))
 
     assert cli.main(["--config", "hourly.toml"]) == 0
@@ -1312,9 +1330,203 @@ def test_only_the_first_failure_of_the_drop_metrics_of_each_log_is_warned_by_its
         "operational metrics failed, the drop metrics may be incomplete: RuntimeError",
         FIRST_DROP + "FileNotFoundError (No such file or directory) (config: b)",
         "operational metrics failed, the drop metrics may be incomplete: RuntimeError",
-        "operational reporting dropped records: 2 (config: a)",
-        "operational reporting dropped records: 2 (config: b)",
+        "operational reporting dropped records: 4 (config: a)",
+        "operational reporting dropped records: 4 (config: b)",
     ]
     assert kept.call_count == getattr(failing, update).call_count  # each drop still updates the other metric
     assert not cli_env.mention("drop metrics bug")
     assert not cli_env.mention("missing-dir")
+
+
+# Execution records
+
+
+def test_execution_records_carry_exactly_the_identity_values_of_their_context(cli_env, tmp_path, mocker):
+    contexts = [
+        {**_make_ctx("1"), "scheduler": "slurm", "attempt_id": "a-1"},
+        {**_make_ctx("2"), "job_id": "team-a/train-2", "cluster": "west"},
+        {**_make_ctx("3"), "job_id": "job 3", "cluster": TOKEN},  # values that records cannot hold
+    ]
+
+    assert _stubbed_pass(mocker, tmp_path, {"eca.discover_by_time_range.return_value": contexts}) == 0
+
+    identities = [
+        {"context_id": "1", "scheduler": "slurm", "job_id": "1", "attempt_id": "a-1"},
+        {"context_id": "2", "job_id": "team-a/train-2", "cluster": "west"},
+        {"context_id": "3"},
+    ]
+    started = [record["execution"] for record in _of_kind(tmp_path / "records.jsonl", "context_started")]
+    finished = [record["execution"] for record in _of_kind(tmp_path / "records.jsonl", "context_finished")]
+    assert (started, finished) == (identities, identities)
+
+
+def test_a_context_id_that_records_cannot_hold_drops_both_execution_records_and_counts_them(cli_env, tmp_path, mocker):
+    bad_id = {"eca.discover_by_time_range.return_value": [{**_make_ctx("1"), "id": "job 1"}]}
+
+    assert _stubbed_pass(mocker, tmp_path, bad_id) == 0
+
+    kinds = [record["kind"] for record in _records(tmp_path / "records.jsonl")]
+    assert (kinds, _pass_end(tmp_path / "records.jsonl")["status"]) == (["pass_started", "pass_finished"], "succeeded")
+    assert cli_env.warnings == [
+        FIRST_DROP + "InvalidRecordError (config: p)",
+        "operational reporting dropped records: 2 (config: p)",
+    ]
+
+
+def test_an_execution_whose_start_is_dropped_gets_no_end_record_with_the_identity_of_the_one_before(
+    cli_env, tmp_path, mocker
+):
+    mocker.patch.object(
+        reporting, "_Execution", wraps=reporting._Execution, side_effect=[DEFAULT, RuntimeError("reporting bug")]
+    )
+    two_contexts = {"eca.discover_by_time_range.return_value": [_make_ctx("1"), _make_ctx("2")]}
+
+    assert _stubbed_pass(mocker, tmp_path, two_contexts) == 0
+
+    finished = _of_kind(tmp_path / "records.jsonl", "context_finished")
+    assert ([record["execution"] for record in finished], cli_env.warnings) == (
+        [{"context_id": "1", "job_id": "1"}],
+        [FIRST_DROP + "RuntimeError (config: p)", "operational reporting dropped records: 2 (config: p)"],
+    )
+
+
+def test_the_end_of_an_execution_with_no_start_is_dropped_as_an_invalid_record(cli_env, tmp_path, mocker):
+    mocker.patch.object(reporting.PassReporter, "context_started")
+
+    assert _stubbed_pass(mocker, tmp_path, {}) == 0
+
+    assert (_of_kind(tmp_path / "records.jsonl", "context_finished"), cli_env.warnings) == (
+        [],
+        [FIRST_DROP + "InvalidRecordError (config: p)", "operational reporting dropped records: 1 (config: p)"],
+    )
+
+
+@pytest.mark.parametrize(
+    ("settings", "ended"),
+    [
+        pytest.param(
+            {"eca.discover_by_time_range.return_value": [{**_make_ctx("1"), "state": "FAILED"}]},
+            ("attributed", "output", None, ["collect", "attribute", "output"]),
+            id="failed-training-job",
+        ),
+        pytest.param(
+            {"output.write.side_effect": RuntimeError("output down")},
+            ("attributed", "output", None, ["collect", "attribute", "output"]),
+            id="no-output-accepted",
+        ),
+        pytest.param(
+            {"attribution.get_attribution.side_effect": RuntimeError("no verdict")},
+            ("failed", "attribute", {"code": "verdict_failed"}, ["collect", "attribute"]),
+            id="no-verdict",
+        ),
+        pytest.param(
+            {"attribution.create_attributor.side_effect": AttributorConflictError("attr-1")},
+            ("conflicted", "attribute", None, ["collect", "attribute"]),
+            id="session-exists",
+        ),
+        pytest.param(
+            {"attribution.create_attributor.side_effect": TimeoutError("service timed out")},
+            (
+                "failed",
+                "attribute",
+                {"code": "timeout", "details": {"error_type": "TimeoutError"}},
+                ["collect", "attribute"],
+            ),
+            id="timeout-error",
+        ),
+    ],
+)
+def test_each_execution_reports_its_outcome_and_the_stage_it_reached(cli_env, tmp_path, mocker, settings, ended):
+    _stubbed_pass(mocker, tmp_path, settings)
+
+    _, started, finished, _ = _records(tmp_path / "records.jsonl")
+    assert (started["kind"], finished["kind"]) == ("context_started", "context_finished")
+    assert (finished["status"], finished["stage"], finished.get("reason"), list(finished["stage_ms"])) == ended
+
+
+def test_an_interrupted_execution_keeps_its_start_record_without_an_end_record(cli_env, tmp_path, mocker):
+    with pytest.raises(KeyboardInterrupt):
+        _stubbed_pass(mocker, tmp_path, {"collector.collect.side_effect": KeyboardInterrupt()})
+
+    assert [record["kind"] for record in _records(tmp_path / "records.jsonl")] == [
+        "pass_started",
+        "context_started",
+        "pass_finished",
+    ]
+
+
+def test_an_execution_reports_the_milliseconds_it_spent_in_each_stage_and_in_all_rounded_down(
+    cli_env, tmp_path, mocker
+):
+    clock = _Clock(mocker)
+    timed = {
+        "collector.collect.side_effect": clock.advance(30_600),
+        "attribution.get_attribution.side_effect": clock.advance(20_600),
+        "output.write.side_effect": clock.advance(10_600),
+    }
+
+    assert _stubbed_pass(mocker, tmp_path, timed) == 0
+
+    [finished] = _of_kind(tmp_path / "records.jsonl", "context_finished")
+    assert (finished["stage_ms"], finished["duration_ms"]) == ({"collect": 30, "attribute": 20, "output": 10}, 61)
+
+
+def test_a_pass_adds_up_the_stages_of_its_executions_and_counts_closing_its_outputs_in_output(
+    cli_env, tmp_path, mocker
+):
+    clock = _Clock(mocker)
+    timed = {
+        "eca.discover_by_time_range.return_value": [_make_ctx("1"), _make_ctx("2")],
+        "eca.discover_by_time_range.side_effect": clock.advance(5_000),
+        "collector.collect.side_effect": clock.advance(30_000),
+        "attribution.get_attribution.side_effect": clock.advance(20_000),
+        "attribution.get_attribution.return_value": None,  # no verdict, so each execution ends in attribute
+        "output.close.side_effect": clock.advance(40_000),
+    }
+
+    assert _stubbed_pass(mocker, tmp_path, timed) == 1
+
+    [finished] = _of_kind(tmp_path / "records.jsonl", "pass_finished")
+    assert finished["stage_ms"] == {"discover": 5, "collect": 60, "attribute": 40, "output": 40}
+
+
+@pytest.mark.parametrize(
+    ("sacct", "exit_code", "stages"),
+    [
+        pytest.param("exit 0", 0, ["discover", "output"], id="no-executions"),
+        pytest.param(None, 1, ["discover"], id="discovery-raises"),
+    ],
+)
+def test_a_pass_without_executions_counts_closing_its_outputs_only_when_discovery_returned(
+    cli_env, tmp_path, sacct, exit_code, stages
+):
+    assert _slurm_pass(tmp_path, sacct, section=RECORDS) == exit_code
+
+    [finished] = _of_kind(tmp_path / "records.jsonl", "pass_finished")
+    assert list(finished["stage_ms"]) == stages
+
+
+@pytest.mark.parametrize(
+    ("break_reporting", "dropped"),
+    [
+        pytest.param(
+            lambda mocker: mocker.patch.object(reporting._StageClock, "enter", side_effect=RuntimeError("no clock")),
+            5,
+            id="stage-clock-raises",
+        ),
+    ],
+)
+def test_a_reporting_failure_while_the_pass_runs_is_dropped_and_counted_and_changes_no_verdict_output_or_exit_code(
+    cli_env, tmp_path, mocker, break_reporting, dropped
+):
+    off = _StubbedRun(mocker, tmp_path / "off", {"p": WINDOW}, "", {})
+    off_code = cli.main(off.argv)
+    break_reporting(mocker)
+    on = _StubbedRun(mocker, tmp_path / "on", {"p": WINDOW}, _reporting_section(tmp_path / "records.jsonl"), {})
+
+    assert (cli.main(on.argv), on.seen()) == (off_code, off.seen())
+    assert _pass_end(tmp_path / "records.jsonl")["status"] == "succeeded"
+    assert cli_env.warnings == [
+        FIRST_DROP + "RuntimeError (config: p)",
+        f"operational reporting dropped records: {dropped} (config: p)",
+    ]

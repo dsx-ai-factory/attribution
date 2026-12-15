@@ -4,8 +4,9 @@ An operational status record is one timestamped fact about how attribution
 runs: a pass started, an evidence connector failed, an output acknowledged a
 write, or monitoring checked a component. Records are plain JSON objects. A
 record states a fact: it holds no health assessment and no attribution
-verdict. `pass_started` and `pass_finished` records identify their pass, and
-no record says which workload attempt, connector or output the fact is about.
+verdict. The records that Blueprint writes identify their pass, and
+`context_started` and `context_finished` records also the execution that they
+describe. No record says which connector or output the fact is about.
 
 This page defines the record format. Its values and code are in
 `attribution_blueprint.operations`:
@@ -16,7 +17,8 @@ This page defines the record format. Its values and code are in
   and `Reason` is the type of a reason. `SkippedEventReason` names the reasons
   in `skipped_events`.
 - `STATUSES_BY_KIND` gives the statuses of each kind.
-- `OperationalRecord` is the type of a record.
+- `OperationalRecord` is the type of a record, and `ExecutionIdentity` the
+  type of its `execution`.
 - `new_record` builds a record and validates it, and raises
   `InvalidRecordError` with the record's problems when it breaks the format.
   It generates `schema_version` and `record_id`, and takes every other field
@@ -31,21 +33,26 @@ This page defines the record format. Its values and code are in
   kind, gets that one problem only. Problems never quote a value, and quote a
   field name only when it has at most 64 printable ASCII characters and no
   credential-like text.
-- `is_label` returns whether records accept a value as a label, and
-  `LABEL_RULE` states that rule in words, for messages that reject a value.
+- `is_label` and `is_identifier` return whether records accept a value as a
+  label or as an identifier. `LABEL_RULE` states the label rule in words, for
+  messages that reject a value.
 - `utc_timestamp` formats a moment as a record timestamp.
 - `error_reason` builds a reason with a code and an error's class name, never
   its message. It leaves the class name out when records do not accept it.
 
 When `[reporting] installation_id` is set, as
 [`[reporting]`](./CONFIGURATION.md#reporting) describes, Blueprint writes a
-`pass_started` record at the start of each pass and a `pass_finished` record
-when the pass ends. It writes no other kind of record.
+`pass_started` record at the start of each pass, a `context_started` record
+when processing of an execution begins and a `context_finished` record when it
+ends, and a `pass_finished` record when the pass ends. It writes no other kind
+of record.
 [How Blueprint ends a pass](#how-blueprint-ends-a-pass) gives the
-`pass_finished` record of each way that a pass ends. With metrics on,
-Blueprint also counts each `pass_finished` record in `attribution.passes`,
-labelled with its status, reason code and stage, as
-[Pass metrics](./CONFIGURATION.md#pass-metrics) describes.
+`pass_finished` record of each way that a pass ends, and
+[What execution records cover](#what-execution-records-cover) what the
+execution records say. With metrics on, Blueprint also counts each
+`pass_finished` record in `attribution.passes`, labelled with its status,
+reason code and stage, as [Pass metrics](./CONFIGURATION.md#pass-metrics)
+describes.
 
 ## Record fields
 
@@ -66,10 +73,12 @@ The fields that a record requires and allows depend on its kind. Refer to
 | `pass_id` | ID of the pass that the record describes. Refer to [How a record identifies what it describes](#how-a-record-identifies-what-it-describes). |
 | `seq` | Position of the record among the records of its pass, from `0`. |
 | `config` | Name of the configuration that the pass runs: its TOML file name without `.toml`. |
-| `stage` | A stage of a pass. Refer to [Stages](#stages), and to [How a pass ends](#how-a-pass-ends) for the stage of a `pass_finished` record. |
+| `execution` | The identity of the execution that the record describes, as its execution context gives it. Refer to [How a record identifies what it describes](#how-a-record-identifies-what-it-describes). |
+| `stage` | A stage of a pass. Refer to [Stages](#stages), to [How a pass ends](#how-a-pass-ends) for the stage of a `pass_finished` record, and to [What execution records cover](#what-execution-records-cover) for the stage of a `context_finished` record. |
+| `stage_ms` | Milliseconds spent in each stage, by name. Refer to [Stage durations](#stage-durations). |
 | `counts` | Counts of the executions of the pass, by name, each `null` when the producer could not measure it. Refer to [Counts](#counts). |
 | `skipped_events` | Counts of the events that the discovery of the pass read and did not return on purpose, by reason, each `null` when the producer could not measure it. Refer to [Skipped events](#skipped-events). |
-| `duration_ms` | Milliseconds from the start of the pass, which its `pass_started` record marks, to the fact that the record states. Measured with a monotonic clock, so a change of the wall clock does not change it. |
+| `duration_ms` | In a `pass_finished` record, milliseconds from the start of the pass, which its `pass_started` record marks, to its end. In a `context_finished` record, milliseconds from the start of processing of the execution, which its `context_started` record marks, to its end. Measured with a monotonic clock, so a change of the wall clock does not change it. |
 | `reason` | Why the record has its status: `code`, a [reason code](#reason-codes), and, for an error, `details`, whose `error_type` is the error's class name. A reason has no field for the error's message. |
 
 Value formats:
@@ -77,8 +86,8 @@ Value formats:
 - Labels (`installation_id`, `path`, `config`) use ASCII letters, digits,
   `.`, `_` and `-`, start with a letter or digit, and have at most 64
   characters.
-- Identifiers (`record_id`, `pass_id`) are printable ASCII without spaces, at
-  most 512 characters.
+- Identifiers (`record_id`, `pass_id` and the values of `execution`) are
+  printable ASCII without spaces, at most 512 characters.
 - `error_type` is an ASCII Python class name: letters, digits and `_`, not
   starting with a digit, at most 128 characters.
 - Labels, identifiers and `error_type` must not contain credential-like text,
@@ -106,15 +115,17 @@ Value formats:
   a digit, or is `sk-` or `sk-or-v1-` followed by exactly 32 or 64 lowercase
   hexadecimal digits, so a lowercase name such as `sk-research-east` is not
   taken for one.
-- `seq`, `duration_ms` and each measured count in `counts` and
-  `skipped_events` are integers from 0 to 9007199254740991 (2^53 - 1), the top
-  of the integer range that RFC 8259 calls interoperable: a reader that reads
-  numbers as doubles holds every integer up to it exactly. `true` and `false`
-  are not integers.
+- `seq`, `duration_ms`, each measured count in `counts` and `skipped_events`,
+  and each value in `stage_ms` are integers from 0 to 9007199254740991
+  (2^53 - 1), the top of the integer range that RFC 8259 calls interoperable:
+  a reader that reads numbers as doubles holds every integer up to it exactly.
+  `true` and `false` are not integers.
 - `counts` is an object that gives every [count](#counts), and
   `skipped_events` one that gives every [skip reason](#skipped-events), each
-  as an integer or `null`. `reason` has `code` and, optionally, `details`, and
-  `details` has `error_type` only.
+  as an integer or `null`. `stage_ms` is an object whose names are
+  [stages](#stages). `reason` has `code` and, optionally, `details`, and
+  `details` has `error_type` only. `execution` has `context_id` and,
+  optionally, `scheduler`, `job_id`, `attempt_id` and `cluster`.
 - Timestamps (`observed_at`) are UTC with exactly millisecond precision, in
   the form `YYYY-MM-DDTHH:MM:SS.mmmZ`, such as `2026-11-10T08:00:00.000Z`, so
   they sort correctly as text.
@@ -133,11 +144,11 @@ each required field that is missing.
 | Every kind | `schema_version`, `record_id`, `kind`, `installation_id`, `component`, `source`, `status`, `observed_at` | `path` |
 | `pass_started` | `pass_id`, `seq` | `config` |
 | `heartbeat` | None | None |
-| `context_started` | None | None |
-| `context_finished` | None | None |
+| `context_started` | `pass_id`, `seq`, `execution` | `config` |
+| `context_finished` | `pass_id`, `seq`, `execution`, `stage`, `stage_ms`, `duration_ms` | `config`, `reason` |
 | `evidence` | None | None |
 | `delivery` | None | None |
-| `pass_finished` | `pass_id`, `seq` | `config`, `stage`, `counts`, `skipped_events`, `duration_ms`, `reason` |
+| `pass_finished` | `pass_id`, `seq` | `config`, `stage`, `stage_ms`, `counts`, `skipped_events`, `duration_ms`, `reason` |
 | `probe` | None | None |
 
 ## How a record identifies what it describes
@@ -148,8 +159,9 @@ each required field that is missing.
   and the component that the record describes. `path` is optional metadata on
   the scope of the processing, such as `production` or `test`, and is not part
   of that identity.
-- `pass_started` and `pass_finished` records also identify their pass. A pass
-  is one configuration processed once by one invocation of Blueprint, so an
+- `pass_started`, `context_started`, `context_finished` and `pass_finished`
+  records also identify their pass. A pass is one configuration processed once
+  by one invocation of Blueprint, so an
   invocation with several configurations runs several passes. A run of
   attribution, in the sense of one processing cycle with a start, an end and
   an outcome, is a pass, and [How a pass ends](#how-a-pass-ends) gives how it
@@ -160,15 +172,30 @@ each required field that is missing.
     `0`. It orders the records of one pass only, never the records of
     different passes. A gap in `seq` means that a record of the pass is
     missing. Blueprint writes the `pass_started` record of a pass with `seq`
-    `0` and its `pass_finished` record with `seq` `1`. A pass whose
-    configuration never ran has only its `pass_finished` record, with `seq`
-    `0`.
+    `0`, and each later record of the pass, its execution records and then its
+    `pass_finished` record, with the next `seq`. A pass whose configuration
+    never ran has only its `pass_finished` record, with `seq` `0`.
   - `config` is the configuration's TOML file name without `.toml`, such as
     `hourly` for `hourly.toml`. It is absent when the pass runs without a
     configuration file, or when the name is not a label or contains
     credential-like text.
+- `context_started` and `context_finished` records also identify their
+  execution with `execution`, whose values are copied unchanged from the
+  execution context:
+  - `context_id` is the context's `id`, which every context has.
+  - `scheduler`, `job_id`, `attempt_id` and `cluster` are the context's
+    values of the same names, such as `slurm`, a Slurm job ID and its SLUID.
+    Slurm, Kueue and KAI contexts have no `cluster`.
+
+  Outputs build the identity of a stored result from the same context
+  values, so the records of an execution can be joined to its result. An
+  output can fill in a value that the context lacks, such as a `job_id` from
+  `id`; the records leave that value out. A value that the context lacks, or
+  that is not an identifier, is absent, not `null`. A context whose `id` is
+  not an identifier gets neither record: both are dropped and counted, as any
+  record that cannot be built.
 - Records of the other kinds have only the fields of every kind, so they do
-  not say which pass, workload attempt, connector or output they are about.
+  not say which pass, execution, connector or output they are about.
 
 A record whose `record_id` a consumer already has is a duplicate of it; keep
 one. Records can arrive out of order: order the records of a pass by `seq`,
@@ -180,8 +207,8 @@ not by `observed_at`.
 | --- | --- | --- |
 | `pass_started` | A pass started. | `started` |
 | `heartbeat` | A pass is still running. | `running` |
-| `context_started` | Processing of a workload attempt began. | `started` |
-| `context_finished` | Processing of a workload attempt ended. | `attributed`, `failed`, `conflicted` |
+| `context_started` | Processing of an execution began. | `started` |
+| `context_finished` | Processing of an execution ended. | `attributed`, `failed`, `conflicted` |
 | `evidence` | An evidence connector finished. | `ok`, `partial`, `empty`, `truncated`, `collection_failed`, `not_sent`, `rejected`, `unavailable` |
 | `delivery` | An output finished a write, or monitoring checked a stored result. | `acknowledged`, `verified`, `failed`, `uncertain` |
 | `pass_finished` | A pass ended, including when it failed, or a configuration never ran. | `succeeded`, `partial`, `failed`, `interrupted`, `no_work`, `skipped` |
@@ -194,13 +221,10 @@ The statuses mean:
 - `heartbeat`:
   - `running`: a pass is still running.
 - `context_started`:
-  - `started`: processing of a workload attempt began.
+  - `started`: processing of an execution began.
 - `context_finished`:
-  - `attributed`: a valid result was obtained for the workload attempt,
-    whether or not an output accepted it.
-  - `failed`: processing ended without a valid result, and no other session
-    already existed for the workload attempt.
-  - `conflicted`: another session already existed for the workload attempt.
+  [What execution records cover](#what-execution-records-cover) gives the
+  meaning, stage and reason code of each status.
 - `evidence`: when more than one status fits, the record has the first one in
   this list.
   - `collection_failed`: the connector raised an error that does not make the
@@ -241,6 +265,29 @@ each one in turn.
 | `attribute` | Starts when Blueprint opens the Attribution Service session for an execution, and covers sending its observations, getting the verdict and closing the session. |
 | `output` | Blueprint writes the execution's result to each output. |
 
+## Stage durations
+
+`stage_ms` gives the milliseconds spent in each stage that was entered,
+measured with a monotonic clock and rounded down. A stage that was not entered
+is absent, and one entered for less than a millisecond is `0`. Each value is
+rounded down on its own, so the values add up to `duration_ms`, or fall short
+of it by less than one millisecond for each stage given.
+
+- In a `context_finished` record, `stage_ms` covers that execution, from its
+  `context_started` record to its end: `collect`, then `attribute` and
+  `output` if it reached them.
+- In a `pass_finished` record, `stage_ms` covers the whole pass: `discover`
+  until the first execution starts, then the stage of the execution in
+  processing, and after an execution ends, the stage that it ended in until
+  the next execution starts. While the pass closes its outputs, which can
+  flush them, it is in `output`. The pass closes its outputs after its last
+  execution, even when it had none, but not when it stops during discovery,
+  because discovery raised an exception, such as an error or an interrupt. A
+  `skipped` record has no `stage_ms`.
+
+Closing the outputs does not change the `stage` of a `pass_finished` record:
+it stays the stage where the pass stopped.
+
 ## Counts
 
 Counts count executions only: the execution contexts that discovery returns.
@@ -252,7 +299,7 @@ Counts count executions only: the execution contexts that discovery returns.
 | `attributed` | Executions for which a valid result was obtained, whether or not an output accepted it. A failed training job can be attributed: counts describe attribution processing, not the job. |
 | `succeeded` | Attributed executions whose result at least one output accepted. |
 | `failed` | Executions whose processing ended without a valid result, other than conflicted ones. |
-| `conflicted` | Executions whose processing stopped because another Attribution Service session already existed for the workload attempt. |
+| `conflicted` | Executions whose processing stopped because another Attribution Service session already existed for the execution. |
 
 An execution counts in at most one of `attributed`, `failed` and
 `conflicted`, once its processing ends. An execution still in processing when
@@ -313,11 +360,16 @@ KAI, has no `skipped_events`.
 | `exception` | The pass raised an error that no other code names. |
 | `missing_file` | A file that the pass needed does not exist, such as the `sacct` program. |
 | `permission_denied` | The pass was not allowed to read or run something that it needed. |
-| `timeout` | An operation that the pass waited on timed out. |
+| `timeout` | An operation that the pass waited on timed out, raising Python's `TimeoutError` or `subprocess.TimeoutExpired`. |
 | `discovery_incomplete` | An execution context adapter reported that discovery did not complete. |
 | `contexts_failed` | At least one execution counts in `failed`. |
 | `no_output_accepted` | At least one valid result reached no output. |
 | `session_conflict` | Every execution that the pass started conflicted with an existing session. |
+| `verdict_failed` | The Attribution Service gave no verdict for the execution, such as when the request for it failed. |
+
+In a `context_finished` record, `exception`, `missing_file`,
+`permission_denied` and `timeout` name an error that processing of the
+execution raised.
 
 ## How a pass ends
 
@@ -373,6 +425,41 @@ cluster.
 so a process killed before then leaves none. After an interrupt, the
 configurations after the interrupted one get no record.
 
+## What execution records cover
+
+The status of a `context_finished` record says how processing ended, and
+`stage` gives the stage that the execution had reached:
+
+| Processing of the execution | Status | Stage | Reason code |
+| --- | --- | --- | --- |
+| Obtained a valid result, whether or not an output accepted it, and whatever the state of the job | `attributed` | `output` | None |
+| Got no verdict from the Attribution Service | `failed` | `attribute` | `verdict_failed` |
+| Stopped because another session already existed for the execution | `conflicted` | `attribute` | None |
+| Raised an error | `failed` | The stage reached: `collect`, `attribute` or `output` | `exception`, `missing_file`, `permission_denied` or `timeout`, with the error's class name |
+
+A `context_finished` record does not report these, and they do not change its
+status:
+
+- A collector that fails or collects partial evidence, and observations that
+  the Attribution Service does not accept.
+- An output that fails to write the result. The `succeeded` count of the pass
+  says how many results reached an output.
+- An Attribution Service session that Blueprint cannot delete. Blueprint
+  logs a warning and, with
+  [connector metrics](./CONFIGURATION.md#connector-metrics) on, counts the
+  error in `attribution.connector.errors` with the `operation`
+  `delete_attributor`.
+
+Execution records also do not report an output that fails to close after the
+last execution; Blueprint logs a warning.
+
+An error that the pass does not handle for each execution on its own, such as
+one raised while it builds the summary of a result, an interrupt such as
+Ctrl-C, and SIGTERM or SIGKILL leave the execution in processing with its
+`context_started` record and no `context_finished` record;
+[How Blueprint ends a pass](#how-blueprint-ends-a-pass) gives the
+`pass_finished` record of each.
+
 ## Examples
 
 A pass of the configuration `hourly.toml` starts:
@@ -410,9 +497,46 @@ An evidence connector cannot reach its backend:
 }
 ```
 
-An interrupt, such as Ctrl-C, stops the same pass while it attributes its
+The third execution of the `hourly` pass ends without a verdict, after 8.12
+seconds in `collect` and 4.18 seconds in `attribute`:
+
+```json
+{
+  "schema_version": "1",
+  "record_id": "a62d0f9e4b1c4e7d8f3a5c2b9e0d1f76",
+  "kind": "context_finished",
+  "installation_id": "example-slurm",
+  "component": "blueprint",
+  "path": "production",
+  "source": "report",
+  "status": "failed",
+  "observed_at": "2026-11-10T08:00:52.300Z",
+  "pass_id": "9c41e7b2d05f4a8e8b3f6a2c1d7e0f93",
+  "seq": 6,
+  "config": "hourly",
+  "execution": {
+    "context_id": "sluid-7f3a9c2e",
+    "scheduler": "slurm",
+    "job_id": "4242",
+    "attempt_id": "sluid-7f3a9c2e"
+  },
+  "stage": "attribute",
+  "stage_ms": {
+    "collect": 8120,
+    "attribute": 4180
+  },
+  "duration_ms": 12300,
+  "reason": {
+    "code": "verdict_failed"
+  }
+}
+```
+
+An interrupt, such as Ctrl-C, then stops the pass while it attributes its
 sixth execution. Discovery returned 10 executions: 4 results reached an
-output, 1 execution failed, 1 was in processing and 4 were waiting:
+output, 1 execution failed, 1 was in processing and 4 were waiting. The pass
+closes its outputs, and the execution in processing gets no
+`context_finished` record:
 
 ```json
 {
@@ -426,9 +550,15 @@ output, 1 execution failed, 1 was in processing and 4 were waiting:
   "status": "interrupted",
   "observed_at": "2026-11-10T08:03:20.500Z",
   "pass_id": "9c41e7b2d05f4a8e8b3f6a2c1d7e0f93",
-  "seq": 1,
+  "seq": 12,
   "config": "hourly",
   "stage": "attribute",
+  "stage_ms": {
+    "discover": 1250,
+    "collect": 98000,
+    "attribute": 81000,
+    "output": 20250
+  },
   "counts": {
     "discovered": 10,
     "started": 6,
@@ -472,6 +602,10 @@ discovery returns no executions:
     "malformed": 1,
     "redeliveries": 0,
     "superseded": 0
+  },
+  "stage_ms": {
+    "discover": 1238,
+    "output": 12
   },
   "duration_ms": 1250
 }

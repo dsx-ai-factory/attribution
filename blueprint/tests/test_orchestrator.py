@@ -957,6 +957,34 @@ def test_conflict_stats_and_summaries_reset_between_runs():
     assert pipeline.last_run_summaries == []
 
 
+def test_the_observer_is_told_how_each_context_ended_after_the_run_statistics_count_it():
+    error = RuntimeError("create failed")
+    eca = MagicMock()
+    eca.discover.return_value = [_make_ctx("1"), _make_ctx("2"), _make_ctx("3"), _make_ctx("4")]
+    attr = _make_attribution_mock()
+    attr.create_attributor.side_effect = ["attr-1", "attr-2", error, AttributorConflictError("attr-4")]
+    attr.get_attribution.side_effect = [{"verdict": {}}, RuntimeError("no verdict")]
+    observer = MagicMock()
+    pipeline = AttributionOrchestrator([eca], [], [], attr, [_ListOutput()], observer=observer)
+    counted = []
+    observer.context_finished.side_effect = lambda *_: counted.append(dict(pipeline.last_run_stats))
+
+    pipeline.analyze()
+
+    assert observer.context_finished.call_args_list == [
+        call("attributed"),
+        call("failed"),
+        call("failed", error),
+        call("conflicted"),
+    ]
+    assert counted == [
+        dict(attempted=4, started=1, attributed=1, succeeded=1, failed=0, conflicted=0),
+        dict(attempted=4, started=2, attributed=1, succeeded=1, failed=1, conflicted=0),
+        dict(attempted=4, started=3, attributed=1, succeeded=1, failed=2, conflicted=0),
+        dict(attempted=4, started=4, attributed=1, succeeded=1, failed=2, conflicted=1),
+    ]
+
+
 def test_dump_observations_tolerates_non_json_body(tmp_path):
     """RAW_LOG bodies are plain text, not JSON; _dump_observations must round-trip them
     under a `body_raw` key rather than crashing with JSONDecodeError."""
