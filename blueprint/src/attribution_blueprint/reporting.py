@@ -7,14 +7,13 @@ Each record is one JSON line, for a log collector to read.
 """
 
 import errno
-import functools
 import json
 import os
 import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from io import FileIO
@@ -300,19 +299,6 @@ def _config_label(config_name: str | None) -> str | None:
     return None
 
 
-def _contained(method: Callable[..., None]) -> Callable[..., None]:
-    """Keep a reporting failure inside the reporter: the record is counted as dropped, never raised."""
-
-    @functools.wraps(method)
-    def contained(self: "PassReporter", *args: object, **kwargs: object) -> None:
-        try:
-            method(self, *args, **kwargs)
-        except Exception as error:  # the boundary between reporting and the pass: reporting never stops attribution
-            self._log.drop(error)  # logs the error class only, since a traceback can show a rejected value
-
-    return contained
-
-
 class PassReporter:
     """Report one pass in operational status records, as the orchestrator tells it: its start and how it ends."""
 
@@ -334,17 +320,21 @@ class PassReporter:
         self._stage = Stage.DISCOVER
         self._discovered: int | None = None
 
-    @_contained
     def pass_started(self) -> None:
         """Report that the pass started, as its first record."""
-        self._pass_id = uuid.uuid4().hex  # inside the boundary, so a failure drops the record and is counted
-        self._emit(Kind.PASS_STARTED, "started")
+        try:
+            self._pass_id = uuid.uuid4().hex  # inside the boundary, so a failure drops the record and is counted
+            self._emit(Kind.PASS_STARTED, "started")
+        except Exception as error:  # the boundary between reporting and the pass: reporting never stops attribution
+            self._log.drop(error)  # logs the error class only, since a traceback can show a rejected value
 
-    @_contained
     def discovered(self, stats: Mapping[str, int]) -> None:
         """Note how many executions discovery returned, or that it did not complete."""
-        incomplete = any(adapter.discovery_incomplete for adapter in self._adapters)
-        self._discovered = None if incomplete else stats["attempted"]
+        try:
+            incomplete = any(adapter.discovery_incomplete for adapter in self._adapters)
+            self._discovered = None if incomplete else stats["attempted"]
+        except Exception as error:  # the boundary between reporting and the pass, as in pass_started
+            self._log.drop(error)
 
     def context_started(self, ctx: ExecutionContext) -> None:
         """Note that the pass collects evidence for a new execution."""
@@ -354,23 +344,25 @@ class PassReporter:
         """Note the stage of the execution in processing."""
         self._stage = stage
 
-    @_contained
     def pass_finished(self, stats: Mapping[str, int], *, error: BaseException | None = None) -> None:
         """Report how the pass ended: interrupted, stopped by ``error``, discovery incomplete, or as ``stats`` say."""
-        fields: dict[str, object] = {"counts": self._pass_counts(stats)}
-        if isinstance(error, KeyboardInterrupt):
-            self._finish("interrupted", stage=self._stage, **fields)
-            return
-        if error is not None:
-            self._finish("failed", stage=self._stage, reason=error_reason(error_code(error), error), **fields)
-            return
-        if self._discovered is None:  # discovery returned, but did not complete
-            self._finish("failed", stage=Stage.DISCOVER, reason={"code": ReasonCode.DISCOVERY_INCOMPLETE}, **fields)
-            return
-        status, code = pass_outcome(stats)
-        if code is not None:
-            fields["reason"] = {"code": code}
-        self._finish(status, **fields)
+        try:
+            fields: dict[str, object] = {"counts": self._pass_counts(stats)}
+            if isinstance(error, KeyboardInterrupt):
+                self._finish("interrupted", stage=self._stage, **fields)
+                return
+            if error is not None:
+                self._finish("failed", stage=self._stage, reason=error_reason(error_code(error), error), **fields)
+                return
+            if self._discovered is None:  # discovery returned, but did not complete
+                self._finish("failed", stage=Stage.DISCOVER, reason={"code": ReasonCode.DISCOVERY_INCOMPLETE}, **fields)
+                return
+            status, code = pass_outcome(stats)
+            if code is not None:
+                fields["reason"] = {"code": code}
+            self._finish(status, **fields)
+        except Exception as reporting_error:  # the boundary between reporting and the pass, as in pass_started
+            self._log.drop(reporting_error)
 
     def _pass_counts(self, stats: Mapping[str, int]) -> dict[str, int | None]:
         """Return the pass's ``counts`` from its run statistics, with ``discovered`` None when it was not measured."""
