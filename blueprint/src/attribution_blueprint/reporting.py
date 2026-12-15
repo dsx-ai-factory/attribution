@@ -40,7 +40,6 @@ from attribution_blueprint.operations import (
     new_record,
     validate_record,
 )
-from attribution_blueprint.types import ExecutionContext
 
 if TYPE_CHECKING:  # a run-time import would register the eca framework early and reorder the MCA help
     from attribution_blueprint.connectors.execution_contexts import ExecutionContextAdapter
@@ -335,10 +334,6 @@ class PassReporter:
             self._discovered = None if incomplete else stats["attempted"]
         except Exception as error:  # the boundary between reporting and the pass, as in pass_started
             self._log.drop(error)
-
-    def context_started(self, ctx: ExecutionContext) -> None:
-        """Note that the pass collects evidence for a new execution."""
-        self._stage = Stage.COLLECT
 
     def entered(self, stage: Stage) -> None:
         """Note the stage of the execution in processing."""

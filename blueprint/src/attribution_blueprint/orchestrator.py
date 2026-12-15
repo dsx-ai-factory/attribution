@@ -176,7 +176,7 @@ class AttributionOrchestrator:
         try:
             for ctx in contexts:
                 self.last_run_stats["started"] += 1
-                self.observer.context_started(ctx)
+                self.observer.entered(Stage.COLLECT)
                 try:
                     processed = self._process_one(ctx, collectors)
                 except AttributorConflictError as e:

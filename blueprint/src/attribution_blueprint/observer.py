@@ -10,7 +10,6 @@ from collections.abc import Mapping
 from typing import Protocol
 
 from attribution_blueprint.operations import Stage
-from attribution_blueprint.types import ExecutionContext
 
 
 class PassObserver(Protocol):
@@ -22,10 +21,6 @@ class PassObserver(Protocol):
 
     def discovered(self, stats: Mapping[str, int]) -> None:
         """Discovery returned ``stats["attempted"]`` contexts; ``stats`` is the orchestrator's ``last_run_stats``."""
-        ...
-
-    def context_started(self, ctx: ExecutionContext) -> None:
-        """Processing of ``ctx`` began; it begins by collecting evidence."""
         ...
 
     def entered(self, stage: Stage) -> None:
@@ -44,9 +39,6 @@ class _NoReporting:
         """Do nothing."""
 
     def discovered(self, stats: Mapping[str, int]) -> None:
-        """Do nothing."""
-
-    def context_started(self, ctx: ExecutionContext) -> None:
         """Do nothing."""
 
     def entered(self, stage: Stage) -> None:
