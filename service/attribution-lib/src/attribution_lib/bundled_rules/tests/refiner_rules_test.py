@@ -3037,6 +3037,33 @@ class TestSimpleSymptomCascades:
         assert "pyxis: cannot find container file" in symptoms
         assert "error: pyxis" not in symptoms
 
+    @pytest.mark.parametrize(
+        "primary",
+        ["ext4 filesystem corruption", "Node failure reported by slurm", "pyxis: couldn't start container"],
+    )
+    def test_primary_failure_discards_pyxis_and_preserves_evidence_and_nodes(self, stream, obs_ctx, job_info, primary):
+        """Preserve the primary failure and its attribution when Pyxis also fails."""
+        symptoms = _make_symptoms(obs_ctx, primary, "error: pyxis")
+        bad_nodes = _make_bad_nodes(obs_ctx, {"node01": [primary]})
+        primary_sources = set(symptoms[primary])
+        node_sources = set(bad_nodes["node01"].attributions[primary])
+
+        _run(stream, job_info, symptoms, bad_nodes)
+
+        assert primary in symptoms
+        assert "error: pyxis" not in symptoms
+        assert set(symptoms[primary]) == primary_sources
+        assert symptoms["error: pyxis"].has_interesting()
+        assert set(bad_nodes) == {"node01"}
+        assert set(bad_nodes["node01"].symptoms()) == {primary}
+        assert set(bad_nodes["node01"].attributions[primary]) == node_sources
+
+    def test_pyxis_preserved_without_primary_failure(self, stream, obs_ctx, job_info):
+        """Keep the generic Pyxis failure when no primary failure explains it."""
+        symptoms = _make_symptoms(obs_ctx, "error: pyxis")
+        _run(stream, job_info, symptoms)
+        assert "error: pyxis" in symptoms
+
     def test_pyxis_mount_path_not_found_discards_generic(self, stream, obs_ctx, job_info):
         symptoms = _make_symptoms(
             obs_ctx,

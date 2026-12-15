@@ -1876,6 +1876,13 @@ def simple_symptom_cascades(context: RefinerContext):
     if "S3 Exception" in symptoms and "DataLoader Exception" in symptoms:
         symptoms.discard("DataLoader Exception")
 
+    if (
+        "ext4 filesystem corruption" in symptoms
+        or "Node failure reported by slurm" in symptoms
+        or "pyxis: couldn't start container" in symptoms
+    ):
+        symptoms.discard("error: pyxis")
+
     # Specific pyxis/enroot symptoms supersede generic wrappers. Symptom sets
     # are defined at module level — see _PYXIS_*_SYMPTOMS above.
     if any(_sym in symptoms for _sym in _PYXIS_SPECIFIC_SYMPTOMS):
