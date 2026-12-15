@@ -22,6 +22,7 @@ from attribution_blueprint.connectors.metrics import MetricsConnector
 from attribution_blueprint.connectors.outputs import OutputConnector
 from attribution_blueprint.exceptions import PartialCollectionError
 from attribution_blueprint.observer import NO_REPORTING, PassObserver
+from attribution_blueprint.operations import Stage
 from attribution_blueprint.result import ConnectorReport, IngestionReport, enrich_attribution_result, service_outcome
 from attribution_blueprint.taxonomy import taxonomy_for_service_value
 
@@ -31,6 +32,8 @@ _SUPPORTED_WORKLOAD_SCHEDULERS = frozenset(s.value for s in Scheduler if s is no
 
 # Bounds persisted ingestion reasons; transport errors, which keep their own text, can be long.
 _MAX_REASON_CHARS = 500
+
+_RUN_STATS = ("attempted", "started", "attributed", "succeeded", "failed", "conflicted")
 
 
 def _service_timezone_name(start: datetime, end: datetime, configured: str | None = None) -> str:
@@ -116,7 +119,9 @@ class AttributionOrchestrator:
         # whether to exit non-zero. `succeeded` counts contexts whose verdict
         # reached at least one output sink. `conflicted` counts contexts rejected
         # because another session already exists, without producing a verdict.
-        self.last_run_stats: dict[str, int] = {"attempted": 0, "succeeded": 0, "conflicted": 0}
+        # `started` counts contexts whose processing began, `attributed` those with
+        # a verdict, and `failed` those that ended without one, other than conflicts.
+        self.last_run_stats: dict[str, int] = dict.fromkeys(_RUN_STATS, 0)
         self.last_run_summaries: list[dict[str, str]] = []
 
     def analyze(
@@ -127,7 +132,30 @@ class AttributionOrchestrator:
         until: datetime | None = None,
         nodelist: list[str] | None = None,
     ) -> list[dict]:
-        self.observer.pass_started()
+        """Run one pass, and tell the observer when it starts and when it ends.
+
+        ``last_run_stats`` and ``last_run_summaries`` start empty for each pass. The observer learns of any exception
+        that ends the pass, such as an error, a KeyboardInterrupt or a SystemExit, before the caller does.
+        """
+        self.last_run_stats = dict.fromkeys(_RUN_STATS, 0)
+        self.last_run_summaries = []
+        try:
+            self.observer.pass_started()
+            results = self._run_pass(ids=ids, since=since, until=until, nodelist=nodelist)
+        except BaseException as error:  # whatever ends the pass, the observer reports it, and the caller then gets it
+            self.observer.pass_finished(self.last_run_stats, error=error)
+            raise
+        self.observer.pass_finished(self.last_run_stats)
+        return results
+
+    def _run_pass(
+        self,
+        *,
+        ids: list[str] | None,
+        since: datetime | None,
+        until: datetime | None,
+        nodelist: list[str] | None,
+    ) -> list[dict]:
         contexts = []
         for eca in self.execution_context_adapters:
             if ids is not None:
@@ -143,10 +171,12 @@ class AttributionOrchestrator:
         # Each context is processed in a single try/except so any failure —
         # including in attributor creation or info building — keeps the batch
         # moving.
-        self.last_run_stats = {"attempted": len(contexts), "succeeded": 0, "conflicted": 0}
-        self.last_run_summaries = []
+        self.last_run_stats["attempted"] = len(contexts)
+        self.observer.discovered(self.last_run_stats)
         try:
             for ctx in contexts:
+                self.last_run_stats["started"] += 1
+                self.observer.context_started(ctx)
                 try:
                     processed = self._process_one(ctx, collectors)
                 except AttributorConflictError as e:
@@ -161,12 +191,15 @@ class AttributionOrchestrator:
                     continue
                 except Exception as e:
                     logger.warning(f"processing failed for ctx {ctx.get('id', '?')}: {_without_response_body(e)}")
+                    self.last_run_stats["failed"] += 1
                     continue
                 if processed is None:
+                    self.last_run_stats["failed"] += 1
                     continue
                 result, output_succeeded = processed
                 results.append(result)
                 self.last_run_summaries.append(_summarize_result(ctx, result))
+                self.last_run_stats["attributed"] += 1
                 if output_succeeded:
                     self.last_run_stats["succeeded"] += 1
         finally:
@@ -201,6 +234,7 @@ class AttributionOrchestrator:
             self._dump_observations(ctx, observations)
 
         info = self._build_attributor_info(ctx)
+        self.observer.entered(Stage.ATTRIBUTE)
         # Only a successful create gives this run a session to ingest into and
         # clean up. A duplicate belongs to another caller and must be preserved.
         attributor_id = self.attribution.create_attributor(info)
@@ -226,6 +260,7 @@ class AttributionOrchestrator:
             return None
 
         result = enrich_attribution_result(result, connector_reports, ingestion_reports)
+        self.observer.entered(Stage.OUTPUT)
 
         # Per-sink try/except: a broken sqlite write must not skip the
         # other sinks for the same ctx.
