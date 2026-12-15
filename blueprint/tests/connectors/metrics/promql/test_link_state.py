@@ -117,6 +117,23 @@ def test_bundled_carrier_emits_only_supported_changes_at_scrape_time(mocker, ser
     assert [(entry["ts"] - _EPOCH * 10**9, entry["body"].split("component: ")[1]) for entry in entries] == expected
 
 
+@pytest.mark.parametrize("metric", [CARRIER_DOWN_METRIC, INFINIBAND_LINK_DOWN_METRIC])
+@pytest.mark.parametrize("labels", [{}, {"interface": "port0"}], ids=["missing", "renamed"])
+def test_link_down_keeps_node_evidence_without_device_label(mocker, metric, labels):
+    series = [
+        {
+            "metric": {"net_host_name": "node-01", **labels},
+            "values": [[_EPOCH + 31, "1"], [_EPOCH + 135, "2"]],
+        }
+    ]
+    (observation,) = _connector(mocker, series, metric=metric).collect(_context(start=17, end=210))
+    (entry,) = json.loads(observation["body"])
+    assert entry["ts"] == (_EPOCH + 135) * 10**9
+    assert entry["resources"] == [{"kind": "node", "hostname": "node-01"}]
+    assert f"metric_name: {metric}, metric_value: 1.0," in entry["body"]
+    assert entry["body"].endswith("component: None")
+
+
 def test_bundled_ib_counter_keeps_ports_separate(mocker):
     series = [
         _series("ib0", [(31, 1), (135, 2)], port="1"),

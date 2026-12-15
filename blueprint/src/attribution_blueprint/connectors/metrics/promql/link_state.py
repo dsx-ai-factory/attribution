@@ -105,8 +105,7 @@ def link_state_changes(
     for item in series:
         labels = item.get("metric", {}) or {}
         node = labels.get(node_label)
-        device = labels.get("device")
-        if not node or not device or not (points := _points(item, end_s)):
+        if not node or not (points := _points(item, end_s)):
             continue
         target = _Target(labels.get(cluster_label, ""), node, labels.get("job", ""), labels.get("instance", ""))
         targets[target].append(_Counter(labels, points))
