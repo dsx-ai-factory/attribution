@@ -32,6 +32,14 @@ INTERVAL_ERROR = f"{INTERVAL} must be a positive, finite number"
 MISSING_EXTRA = "nvidia-attribution-blueprint[metrics]"
 # The stand-in sacct is not TOML, so the CLI exits 2 after the first config has run.
 STOP_AFTER_FIRST_CONFIG = ("--config", "a.toml", "--config", "sacct")
+# The stand-in sacct sends SIGINT, as Ctrl-C does, to the CLI that runs it, while discovery waits for it.
+CTRL_C_IN_DISCOVERY = "kill -INT $PPID; sleep 5"
+# The unit that the configuration guide gives each pass metric.
+PASS_UNITS = {
+    "attribution.passes": "{pass}",
+    "attribution.pass.last_started.timestamp": "s",
+    "attribution.pass.last_finished.timestamp": "s",
+}
 # Standard settings: the endpoints must not redirect the push, and the resource must carry the operator's attributes.
 STANDARD_SETTINGS = {
     "OTEL_EXPORTER_OTLP_ENDPOINT": "http://other.invalid:4318",
@@ -67,7 +75,7 @@ PRINT_SDK_STARTS = (
 
 
 class _Push(NamedTuple):
-    """One pushed request: its path, resource, each metric kind with its temporality, and the request counts."""
+    """One pushed request: its path, resource, each sum or histogram kind with its temporality, and request counts."""
 
     path: str
     resource: dict[str, str]
@@ -79,8 +87,9 @@ class _Receiver(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         """Reject an OTLP metrics request while the server has ``rejections`` left; otherwise keep it and accept it.
 
-        An accepted request goes on the server as a ``_Push``, and its failed-push counts are added to ``failures``.
-        The start times of the failed-push counts are added to ``starts``, or to ``rejected_starts`` when rejected.
+        An accepted request goes on the server as a ``_Push``, its metrics are added to ``metrics``, and its
+        failed-push counts to ``failures``. The start times of the failed-push counts are added to ``starts``, or to
+        ``rejected_starts`` when rejected.
         """
         body = self.rfile.read(int(self.headers["Content-Length"]))
         (resource_metrics,) = ExportMetricsServiceRequest.FromString(body).resource_metrics
@@ -93,9 +102,11 @@ class _Receiver(BaseHTTPRequestHandler):
             self.end_headers()
             return
         resource = {attribute.key: attribute.value.string_value for attribute in resource_metrics.resource.attributes}
-        kinds = {(m.WhichOneof("data"), getattr(m, m.WhichOneof("data")).aggregation_temporality) for m in pushed}
+        temporal = [m for m in pushed if m.WhichOneof("data") != "gauge"]  # a gauge has no temporality
+        kinds = {(m.WhichOneof("data"), getattr(m, m.WhichOneof("data")).aggregation_temporality) for m in temporal}
         requests = [point.as_int for m in pushed if m.name == REQUESTS for point in m.sum.data_points]
         self.server.pushes.append(_Push(self.path, resource, kinds, requests))
+        self.server.metrics.extend(pushed)
         self.server.failures += [point.as_int for m in pushed if m.name == FAILURES for point in m.sum.data_points]
         self.server.starts += starts
         self.send_response(200)
@@ -104,18 +115,31 @@ class _Receiver(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def receiver():
-    """Start a local OTLP/HTTP receiver; push to its ``url``, and its ``pushes`` holds each request it accepted.
+    """Start a local OTLP/HTTP receiver; push to its ``url``; its ``pushes`` and ``metrics`` hold what it accepted.
 
     Set its ``rejections`` to reject that many requests first; ``failures`` holds the failed-push counts it accepted,
     ``starts`` their start times, and ``rejected_starts`` the start times of those it rejected.
     """
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Receiver)
-    server.url, server.pushes = f"http://127.0.0.1:{server.server_address[1]}", []
+    server.url, server.pushes, server.metrics = f"http://127.0.0.1:{server.server_address[1]}", [], []
     server.rejections, server.failures, server.starts, server.rejected_starts = 0, [], [], []
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
     yield server
     server.shutdown()
     server.server_close()
+
+
+def _pushed(metrics: list, name: str) -> list[tuple[dict[str, str], int | float]]:
+    """Return the attributes and value of each pushed point of metric ``name``."""
+    return [
+        (
+            {attribute.key: attribute.value.string_value for attribute in point.attributes},
+            getattr(point, point.WhichOneof("value")),
+        )
+        for metric in metrics
+        if metric.name == name
+        for point in getattr(metric, metric.WhichOneof("data")).data_points
+    ]
 
 
 def _closed_port() -> int:
@@ -152,7 +176,7 @@ def _run_cli(
         pytest.param("sleep 1", {INTERVAL: "100"}, (), 0, DELTA, [], id="periodic"),
         pytest.param("exit 0", {}, STOP_AFTER_FIRST_CONFIG, 2, DELTA, [1], id="error-exit"),
         pytest.param("exit 0", {PREFERENCE: "cumulative"}, (), 0, CUMULATIVE, [1], id="cumulative-preference"),
-        pytest.param("kill -INT $PPID; sleep 5", {}, (), -2, DELTA, [1], id="ctrl-c"),
+        pytest.param(CTRL_C_IN_DISCOVERY, {}, (), -2, DELTA, [1], id="ctrl-c"),
         pytest.param("exit 0", {PREFERENCE: " "}, (), 0, DELTA, [1], id="blank-preference"),
     ],
 )
@@ -321,3 +345,22 @@ def test_an_interval_that_is_not_a_number_is_left_to_the_sdk_default(tmp_path, r
     warned = "Found invalid value for export interval, using default" in result.stderr
     assert (result.returncode, warned, "hidden" in result.stderr) == (0, True, False), result.stderr
     assert [push.requests for push in receiver.pushes] == [[1]]
+
+
+@pytest.mark.parametrize(
+    ("sacct", "returncode", "ended"),
+    [
+        pytest.param("exit 0", 0, {"status": "no_work", "reason": "none", "stage": "none"}, id="no-matching-jobs"),
+        pytest.param(
+            CTRL_C_IN_DISCOVERY, -2, {"status": "interrupted", "reason": "none", "stage": "discover"}, id="ctrl-c"
+        ),
+    ],
+)
+def test_a_short_run_pushes_how_its_pass_ended_in_its_final_push(tmp_path, receiver, sacct, returncode, ended):
+    reporting = ("--config", "a.toml", "--connector", "reporting", "installation_id", "site-a")
+    result = _run_cli(tmp_path, sacct, {ENDPOINT: receiver.url}, *reporting)
+    assert result.returncode == returncode, result.stderr
+    assert _pushed(receiver.metrics, "attribution.passes") == [({"installation": "site-a", "config": "a", **ended}, 1)]
+    [(last_finished, _)] = _pushed(receiver.metrics, "attribution.pass.last_finished.timestamp")
+    assert last_finished == {"installation": "site-a", "config": "a", "status": ended["status"]}
+    assert {metric.name: metric.unit for metric in receiver.metrics if metric.name in PASS_UNITS} == PASS_UNITS

@@ -40,7 +40,10 @@ When `[reporting] installation_id` is set, as
 `pass_started` record at the start of each pass and a `pass_finished` record
 when the pass ends. It writes no other kind of record.
 [How Blueprint ends a pass](#how-blueprint-ends-a-pass) gives the
-`pass_finished` record of each way that a pass ends.
+`pass_finished` record of each way that a pass ends. With metrics on,
+Blueprint also counts each `pass_finished` record in `attribution.passes`,
+labelled with its status, reason code and stage, as
+[Pass metrics](./CONFIGURATION.md#pass-metrics) describes.
 
 ## Record fields
 

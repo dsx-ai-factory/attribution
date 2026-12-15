@@ -23,10 +23,10 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 from opentelemetry import metrics
-from opentelemetry.metrics import CallbackOptions, Observation
 
 from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.observer import NO_REPORTING, PassObserver
+from attribution_blueprint.operational_metrics import PassMetrics, RetainedGauge
 from attribution_blueprint.operations import (
     LABEL_RULE,
     Component,
@@ -55,27 +55,10 @@ _dropped = _meter.create_counter(
     description="Operational records that were invalid or could not be built or written.",
 )
 
-
-class _LastDrop:
-    """When any RecordLog in this process last dropped a record.
-
-    A counter shows a drop to ``increase()`` only between two samples, which a
-    run that ends soon after a drop may never give. A gauge of this time shows
-    the drop in one sample.
-    """
-
-    def __init__(self) -> None:
-        self.at: float | None = None
-
-    def observe(self, _options: CallbackOptions) -> list[Observation]:
-        """Return the time of the last drop, or nothing before the first one."""
-        return [] if self.at is None else [Observation(self.at)]
-
-
-_last_drop = _LastDrop()
-_meter.create_observable_gauge(
+# A counter shows a drop to increase() only between two samples, which a run that ends soon after a drop may never
+# give. A gauge of this time shows the drop in one sample.
+_last_drop = RetainedGauge(
     "attribution.reporting.last_dropped.timestamp",
-    callbacks=[_last_drop.observe],
     unit="s",
     description="Unix time an operational record was last dropped.",
 )
@@ -145,6 +128,7 @@ class RecordLog:
         self._opened: os.stat_result | None = None
         self._configs: dict[str, None] = {}  # an ordered set of the names that add_config added
         self.dropped = 0
+        self._metrics_failed = False
 
     def add_config(self, config_name: str | None) -> None:
         """Name a pass that reports to this log in its warnings: by ``config_name`` if it is a label, else ``none``.
@@ -222,16 +206,28 @@ class RecordLog:
             file.close()
 
     def drop(self, error: Exception) -> None:
-        """Count a record that was invalid or could not be built or written as dropped, and warn on the first one."""
+        """Count a record that was invalid or could not be built or written as dropped, and warn on the first one.
+
+        The first failure to update the drop metrics is logged as a warning that names the error class, without a
+        traceback, which would show the error being dropped; no failure is raised.
+        """
         self.dropped += 1
-        _dropped.add(1)
-        _last_drop.at = time.time()
         if self.dropped == 1:
             logger.warning(
                 "operational reporting failed, records are dropped: {} (config: {})",
                 _describe(error),
                 self._config_names(),
             )
+        # Each update is contained on its own, so a failing counter still leaves the gauge set, and the other way round.
+        for update in (lambda: _dropped.add(1), lambda: _last_drop.set(time.time(), {})):
+            try:
+                update()
+            except Exception as metrics_error:  # the metrics boundary: metrics never stop attribution
+                if not self._metrics_failed:
+                    self._metrics_failed = True
+                    logger.warning(
+                        "operational metrics failed, the drop metrics may be incomplete: {}", _describe(metrics_error)
+                    )
 
     def _config_names(self) -> str:
         return ", ".join(self._configs) or _NO_CONFIG
@@ -314,7 +310,7 @@ def _contained(method: Callable[..., None]) -> Callable[..., None]:
 
 
 class PassReporter:
-    """Report one pass in operational status records, as the orchestrator tells it: its start and how it ends."""
+    """Report one pass in operational status records and metrics, as the orchestrator tells it: its start and end."""
 
     def __init__(
         self,
@@ -328,6 +324,7 @@ class PassReporter:
         log.add_config(config_name)
         self._config = _config_label(config_name)
         self._pass_id: str | None = None
+        self._metrics = PassMetrics(installation=settings.installation_id, config=self._config)
         self._adapters = adapters
         self._seq = 0
         self._started_ns = monotonic_ns()
@@ -339,6 +336,7 @@ class PassReporter:
         """Report that the pass started, as its first record."""
         self._pass_id = uuid.uuid4().hex  # inside the boundary, so a failure drops the record and is counted
         self._emit(Kind.PASS_STARTED, "started")
+        self._metrics.started()
 
     @_contained
     def discovered(self, stats: Mapping[str, int]) -> None:
@@ -377,9 +375,11 @@ class PassReporter:
         return {name: self._discovered if name is Count.DISCOVERED else stats[name] for name in Count}
 
     def _finish(self, status: str, **fields: object) -> None:
-        self._emit(Kind.PASS_FINISHED, status, duration_ms=(monotonic_ns() - self._started_ns) // _NS_PER_MS, **fields)
+        duration_ms = (monotonic_ns() - self._started_ns) // _NS_PER_MS
+        record = self._emit(Kind.PASS_FINISHED, status, duration_ms=duration_ms, **fields)
+        self._metrics.finished(record)
 
-    def _emit(self, kind: Kind, status: str, **fields: object) -> None:
+    def _emit(self, kind: Kind, status: str, **fields: object) -> OperationalRecord:
         seq, self._seq = self._seq, self._seq + 1  # taken before the record is built, so a dropped record leaves a gap
         record = new_record(
             kind,
@@ -393,6 +393,7 @@ class PassReporter:
             **fields,
         )
         self._log.write(record)
+        return record
 
 
 def pass_observer(

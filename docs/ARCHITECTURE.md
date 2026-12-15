@@ -143,7 +143,7 @@ The Blueprint's configuration model is patterned on Open MPI's Modular Component
 | output | stdout, sqlite, kafka | per-instance component-selector | (none) |
 | attribution | (implicit HTTP client) | flat: service_url, timeout_seconds | (none) |
 | workload | (no components) | flat: gpus_per_node, used to build service v2 node-to-ranks payload | (none) |
-| reporting | (no components) | flat: installation_id, path, log_file; turns on operational status records | (none) |
+| reporting | (no components) | flat: installation_id, path, log_file; turns on operational status records and pass metrics | (none) |
 
 Three configuration surfaces feed one canonical settings tree: CLI flags (`--connector eca slurm ids "1,5,7"`), env vars (`NVAB_ECA_SLURM_IDS=...`), and TOML (`[eca.slurm]` with `ids = "1,5,7"`). Precedence: CLI > env > TOML > defaults.
 
