@@ -779,11 +779,20 @@ def test_a_dropped_start_record_still_takes_seq_0_so_the_end_record_shows_the_ga
     assert cli_env.warnings[-1] == "operational reporting dropped records: 1 (config: hourly)"
 
 
-def test_duration_ms_is_the_monotonic_time_from_the_start_of_the_pass_to_its_end(cli_env, tmp_path, mocker):
-    mocker.patch.object(reporting, "monotonic_ns", side_effect=[10**9, 10**9 + 1_500 * 10**6])
-    (tmp_path / "hourly.toml").write_text(_reporting_section(tmp_path / "records.jsonl"))
+def test_duration_ms_is_the_monotonic_time_from_the_pass_started_record_to_the_end_not_from_making_the_reporter(
+    tmp_path, mocker
+):
+    clock = mocker.patch.object(reporting, "monotonic_ns", return_value=10**9)
+    log = RecordLog(str(tmp_path / "records.jsonl"))
+    reporter = reporting.PassReporter(reporting.ReportingSettings(installation_id="site-a"), log, "hourly", [])
 
-    assert cli.main(["--config", "hourly.toml"]) == 0
+    stats = dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
+    clock.return_value = 5 * 10**9
+    reporter.pass_started()
+    reporter.discovered(stats)
+    clock.return_value = 5 * 10**9 + 1_500 * 10**6
+    reporter.pass_finished(stats)
+    log.close()
 
     [finished] = _of_kind(tmp_path / "records.jsonl", "pass_finished")
     assert finished["duration_ms"] == 1500

@@ -321,6 +321,7 @@ class PassReporter:
 
     def pass_started(self) -> None:
         """Report that the pass started, as its first record."""
+        self._started_ns = monotonic_ns()
         try:
             self._pass_id = uuid.uuid4().hex  # inside the boundary, so a failure drops the record and is counted
             self._emit(Kind.PASS_STARTED, "started")
