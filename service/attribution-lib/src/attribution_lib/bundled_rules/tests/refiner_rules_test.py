@@ -3044,7 +3044,7 @@ class TestSimpleSymptomCascades:
     def test_primary_failure_discards_pyxis_and_preserves_evidence_and_nodes(self, stream, obs_ctx, job_info, primary):
         """Preserve the primary failure and its attribution when Pyxis also fails."""
         symptoms = _make_symptoms(obs_ctx, primary, "error: pyxis")
-        bad_nodes = _make_bad_nodes(obs_ctx, {"node01": [primary]})
+        bad_nodes = _make_bad_nodes(obs_ctx, {"node01": [primary, "error: pyxis"]})
         primary_sources = set(symptoms[primary])
         node_sources = set(bad_nodes["node01"].attributions[primary])
 
@@ -3057,6 +3057,28 @@ class TestSimpleSymptomCascades:
         assert set(bad_nodes) == {"node01"}
         assert set(bad_nodes["node01"].symptoms()) == {primary}
         assert set(bad_nodes["node01"].attributions[primary]) == node_sources
+        assert bad_nodes["node01"].attributions["error: pyxis"].has_interesting()
+
+    @pytest.mark.parametrize(
+        "primary",
+        ["ext4 filesystem corruption", "Node failure reported by slurm", "pyxis: couldn't start container"],
+    )
+    def test_teardown_primary_preserves_earlier_pyxis_failure(self, stream, obs_ctx, primary):
+        """Keep an earlier Pyxis failure when its apparent cause is only teardown evidence."""
+        ji = _slurm_job_info(state="PREEMPTED", job_end_time=_DEFAULT_END)
+        earlier_time = _DEFAULT_END - timedelta(minutes=5)
+        symptoms = _make_symptoms(obs_ctx, "error: pyxis", source_time=earlier_time)
+        symptoms.update(_make_symptoms(obs_ctx, primary, source_time=_DEFAULT_END))
+        bad_nodes = _make_bad_nodes(obs_ctx, {"node01": ["error: pyxis"]}, source_time=earlier_time)
+        bad_nodes.add(["node01"], symptoms[primary])
+
+        _run(stream, ji, symptoms, bad_nodes)
+
+        assert "error: pyxis" in symptoms
+        assert "error: pyxis" in bad_nodes["node01"].attributions
+        assert primary not in symptoms
+        assert primary not in bad_nodes["node01"].attributions
+        assert calculate_outcome(symptoms).value().outcome == "Fail User"
 
     def test_pyxis_preserved_without_primary_failure(self, stream, obs_ctx, job_info):
         """Keep the generic Pyxis failure when no primary failure explains it."""
