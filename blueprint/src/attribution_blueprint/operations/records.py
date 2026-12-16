@@ -8,7 +8,7 @@ Field reference: ``blueprint/docs/operational_status.md``.
 
 import re
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import NamedTuple, NotRequired, TypedDict, TypeGuard, cast
@@ -48,6 +48,39 @@ class SignalSource(StrEnum):
     SCRAPE = "scrape"
 
 
+class Stage(StrEnum):
+    """A stage of a pass, in the order a pass runs them."""
+
+    DISCOVER = "discover"
+    COLLECT = "collect"
+    ATTRIBUTE = "attribute"
+    OUTPUT = "output"
+
+
+class Count(StrEnum):
+    """A count of the executions of a pass."""
+
+    DISCOVERED = "discovered"
+    STARTED = "started"
+    ATTRIBUTED = "attributed"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CONFLICTED = "conflicted"
+
+
+class ReasonCode(StrEnum):
+    """A documented code for why a record has its status."""
+
+    EXCEPTION = "exception"
+    MISSING_FILE = "missing_file"
+    PERMISSION_DENIED = "permission_denied"
+    TIMEOUT = "timeout"
+    DISCOVERY_INCOMPLETE = "discovery_incomplete"
+    CONTEXTS_FAILED = "contexts_failed"
+    NO_OUTPUT_ACCEPTED = "no_output_accepted"
+    SESSION_CONFLICT = "session_conflict"
+
+
 # Each kind has its own values, so these tables are written out; tests check their kinds against Kind and their
 # sources against SignalSource. They hold plain strings, as a record read from JSON does.
 STATUSES_BY_KIND: dict[str, frozenset[str]] = {
@@ -59,7 +92,7 @@ STATUSES_BY_KIND: dict[str, frozenset[str]] = {
         {"ok", "partial", "empty", "collection_failed", "not_sent", "rejected", "unavailable", "truncated"}
     ),
     Kind.DELIVERY.value: frozenset({"acknowledged", "verified", "failed", "uncertain"}),
-    Kind.PASS_FINISHED.value: frozenset({"succeeded", "partial", "failed", "no_work", "skipped"}),
+    Kind.PASS_FINISHED.value: frozenset({"succeeded", "partial", "failed", "interrupted", "no_work", "skipped"}),
     Kind.PROBE.value: frozenset({"ok", "failed", "unreachable"}),
 }
 SOURCES_BY_KIND: dict[str, frozenset[str]] = {
@@ -69,12 +102,25 @@ SOURCES_BY_KIND: dict[str, frozenset[str]] = {
 }
 
 
+class ReasonDetails(TypedDict):
+    """The details of a reason: the class name of the error behind it, never its message."""
+
+    error_type: str
+
+
+class Reason(TypedDict):
+    """Why a record has its status: a value of ``ReasonCode`` and, for an error, its details."""
+
+    code: str
+    details: NotRequired[ReasonDetails]
+
+
 class OperationalRecord(TypedDict):
     """One timestamped fact about operation: the fields of a record.
 
-    ``kind``, ``component`` and ``source`` hold values of ``Kind``,
-    ``Component`` and ``SignalSource``; a member is a ``str``, so it can
-    stand for its value.
+    ``kind``, ``component``, ``source`` and ``stage`` hold values of ``Kind``,
+    ``Component``, ``SignalSource`` and ``Stage``, and ``counts`` is keyed by
+    values of ``Count``; a member is a ``str``, so it can stand for its value.
     """
 
     schema_version: str
@@ -89,6 +135,10 @@ class OperationalRecord(TypedDict):
     pass_id: NotRequired[str]
     seq: NotRequired[int]
     config: NotRequired[str]
+    stage: NotRequired[str]
+    counts: NotRequired[dict[str, int | None]]
+    duration_ms: NotRequired[int]
+    reason: NotRequired[Reason]
 
 
 class InvalidRecordError(BlueprintComponentError):
@@ -126,16 +176,26 @@ class _KindFields(NamedTuple):
 # In the order that OperationalRecord declares them, which is the order of the problems about missing fields.
 _REQUIRED = tuple(key for key in OperationalRecord.__annotations__ if key in OperationalRecord.__required_keys__)
 _OPTIONAL = ("path",)  # the fields that every record can also have
-# A pass_started record identifies its pass.
+# pass_started and pass_finished records identify their pass.
 _FIELDS_BY_KIND: dict[str, _KindFields] = {
     **{kind.value: _KindFields() for kind in Kind},
     Kind.PASS_STARTED.value: _KindFields(required=("pass_id", "seq"), optional=("config",)),
+    Kind.PASS_FINISHED.value: _KindFields(
+        required=("pass_id", "seq"), optional=("config", "stage", "counts", "duration_ms", "reason")
+    ),
 }
 _REQUIRED_BY_KIND = {kind: _REQUIRED + fields.required for kind, fields in _FIELDS_BY_KIND.items()}
 _ALLOWED_BY_KIND = {
     kind: frozenset(_REQUIRED_BY_KIND[kind] + _OPTIONAL + fields.optional) for kind, fields in _FIELDS_BY_KIND.items()
 }
 _COMPONENTS = frozenset(component.value for component in Component)
+_STAGES = frozenset(stage.value for stage in Stage)
+_REASON_CODES = frozenset(code.value for code in ReasonCode)
+_COUNTS = tuple(count.value for count in Count)
+_REASON_FIELDS = frozenset(Reason.__annotations__)
+_DETAILS_FIELDS = frozenset(ReasonDetails.__annotations__)
+# An ASCII Python class name.
+_ERROR_TYPE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 # Operator-chosen labels, such as installation and path names.
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # What is_label accepts, in words, for messages that reject a value.
@@ -170,14 +230,19 @@ def new_record(
     pass_id: str | None = None,
     seq: int | None = None,
     config: str | None = None,
+    stage: Stage | None = None,
+    counts: dict[str, int | None] | None = None,
+    duration_ms: int | None = None,
+    reason: Reason | None = None,
 ) -> OperationalRecord:
     """Build a record and validate it. Raises InvalidRecordError if it breaks the format.
 
     ``schema_version`` and ``record_id`` are generated, and ``observed_at`` is
     the current time unless it is given. ``path`` has no default, so an
     unlabeled run is never reported as production. An optional field that is
-    None is left out. Giving ``schema_version``, ``record_id`` or a keyword
-    that is not a field raises TypeError.
+    None is left out, and a None count in ``counts`` is kept, as null. Giving
+    ``schema_version``, ``record_id`` or a keyword that is not a field raises
+    TypeError.
     """
     record: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
@@ -189,12 +254,33 @@ def new_record(
         "status": status,
         "observed_at": utc_timestamp(datetime.now(UTC)) if observed_at is None else observed_at,
     }
-    optional = {"path": path, "pass_id": pass_id, "seq": seq, "config": config}
+    optional = {
+        "path": path,
+        "pass_id": pass_id,
+        "seq": seq,
+        "config": config,
+        "stage": stage,
+        "counts": counts,
+        "duration_ms": duration_ms,
+        "reason": reason,
+    }
     record.update({key: value for key, value in optional.items() if value is not None})
     problems = validate_record(record)
     if problems:
         raise InvalidRecordError("; ".join(problems))
     return cast(OperationalRecord, record)
+
+
+def error_reason(code: ReasonCode, error: BaseException) -> Reason:
+    """Return a reason with ``code`` and the class name of ``error``, never its message.
+
+    The class name is left out when records do not accept it, so the reason is always valid.
+    """
+    reason: Reason = {"code": code}
+    details: ReasonDetails = {"error_type": type(error).__name__}
+    if not _details_problems(details):
+        reason["details"] = details
+    return reason
 
 
 def is_label(value: object) -> TypeGuard[str]:
@@ -206,10 +292,10 @@ def validate_record(record: object) -> list[str]:
     """Return the problems of ``record``. An empty list means that it is valid.
 
     A value that is not a dict, or a record of an undocumented kind, gets that
-    one problem only. A label or identifier that contains credential-like
-    text is rejected. Problems never quote a value, and quote a field name only
-    when it has at most 64 printable ASCII characters and no credential-like
-    text.
+    one problem only. A label, identifier or ``error_type`` that contains
+    credential-like text is rejected. Problems never quote a value, and quote a
+    field name only when it has at most 64 printable ASCII characters and no
+    credential-like text.
     """
     if not isinstance(record, dict):
         return ["record must be a JSON object"]
@@ -227,28 +313,90 @@ def validate_record(record: object) -> list[str]:
         ("status", STATUSES_BY_KIND[kind], f" for {kind} records"),
         ("source", SOURCES_BY_KIND[kind], f" for {kind} records"),
         ("component", _COMPONENTS, ""),
+        ("stage", _STAGES, ""),
     ):
         if key in record and _as_choice(record[key], choices) is None:
             problems.append(f"{key} must be one of {sorted(choices)}{suffix}")
-    return problems + _format_problems(record)
+    return problems + _format_problems(record) + _pass_end_problems(record)
 
 
 def _format_problems(record: dict[str, object]) -> list[str]:
-    """Return the problems of the labels, identifiers, ``seq`` and ``observed_at`` of ``record``."""
+    """Return the problems of the labels, identifiers, ``seq``, ``duration_ms`` and ``observed_at`` of ``record``."""
     problems: list[str] = []
     for key, pattern in _FORMATS:
-        if key not in record:
-            continue
-        value = record[key]
-        if not (isinstance(value, str) and pattern.fullmatch(value)):
-            problems.append(f"{key} must match {pattern.pattern}")
-        elif contains_credential(value):  # after the format check, so it reads at most 512 characters
-            problems.append(f"{key} contains credential-like text")
-    if "seq" in record and not _is_count(record["seq"]):
-        problems.append(f"seq must be an integer from 0 to {_MAX_COUNT}")
+        if key in record:
+            problems += _text_problems(key, record[key], pattern)
+    for key in ("seq", "duration_ms"):
+        if key in record and not _is_count(record[key]):
+            problems.append(f"{key} must be an integer from 0 to {_MAX_COUNT}")
     if "observed_at" in record and not _is_timestamp(record["observed_at"]):
         problems.append("observed_at must be a YYYY-MM-DDTHH:MM:SS.mmmZ timestamp")
     return problems
+
+
+def _text_problems(key: str, value: object, pattern: re.Pattern[str]) -> list[str]:
+    """Return the problems of ``value``, the text of ``key``: a mismatch of ``pattern``, or credential-like text."""
+    if not (isinstance(value, str) and pattern.fullmatch(value)):
+        return [f"{key} must match {pattern.pattern}"]
+    if contains_credential(value):  # after the format check, so it reads text of a bounded length only
+        return [f"{key} contains credential-like text"]
+    return []
+
+
+def _pass_end_problems(record: dict[str, object]) -> list[str]:
+    """Return the problems of the ``counts`` and ``reason`` of ``record``."""
+    problems: list[str] = []
+    if "counts" in record:
+        problems += _measured_counts_problems("counts", record["counts"], _COUNTS)
+    if "reason" in record:
+        problems += _reason_problems(record["reason"])
+    return problems
+
+
+def _measured_counts_problems(field: str, value: object, names: Collection[str]) -> list[str]:
+    """Return the problems of ``value``, the object of ``field`` that gives every one of ``names``.
+
+    Each name has a count, or None when the producer could not measure it.
+    """
+    if not isinstance(value, dict):
+        return [f"{field} must be an object"]
+    given = {_as_choice(name, names) for name in value}
+    # Only a documented name can be None, so a None of another name is still reported as undocumented.
+    measured = {name: count for name, count in value.items() if count is not None or _as_choice(name, names) is None}
+    return _named_counts_problems(field, measured, names) + [
+        f"{field}.{name} is required" for name in names if name not in given
+    ]
+
+
+def _named_counts_problems(field: str, value: Mapping[object, object], names: Collection[str]) -> list[str]:
+    """Return the problems of ``value``, the object of ``field`` that holds a count for each of some ``names``."""
+    problems: list[str] = []
+    for name, count in value.items():
+        choice = _as_choice(name, names)
+        if choice is None:
+            problems.append(f"{field} has an undocumented name {_shown(name)}")
+        elif not _is_count(count):
+            problems.append(f"{field}.{choice} must be an integer from 0 to {_MAX_COUNT}")
+    return problems
+
+
+def _reason_problems(reason: object) -> list[str]:
+    """Return the problems of ``reason``: its ``code``, and its ``details`` when it has them."""
+    if not isinstance(reason, dict) or not reason.keys() <= _REASON_FIELDS:
+        return ["reason must be an object with code and, optionally, details"]
+    problems: list[str] = []
+    if _as_choice(reason.get("code"), _REASON_CODES) is None:
+        problems.append(f"reason.code must be one of {sorted(_REASON_CODES)}")
+    if "details" in reason:
+        problems += _details_problems(reason["details"])
+    return problems
+
+
+def _details_problems(details: object) -> list[str]:
+    """Return the problems of the ``details`` of a reason."""
+    if not isinstance(details, dict) or details.keys() != _DETAILS_FIELDS:
+        return ["reason.details must be an object with error_type only"]
+    return _text_problems("reason.details.error_type", details["error_type"], _ERROR_TYPE)
 
 
 def _is_count(value: object) -> bool:
