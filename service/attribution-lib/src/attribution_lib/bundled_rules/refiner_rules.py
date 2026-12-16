@@ -157,6 +157,7 @@ _REFINER_ORDER = [
     "XidGenericCleanup",
     "Xid145RxpipePrivErrCascade",
     "ExternalTerminationCascade",
+    "PyxisErrorCleanup",
     "NodeOfflineXid145Cascade",
     "PmixCleanup",
     "NSConnectionLost",
@@ -174,7 +175,6 @@ _REFINER_ORDER = [
     "_reserved_final_2",
     # After every pre-outcome cleanup, so it sees each cascade symptom's final sources.
     "CudaOomTeardownCascade",
-    "PyxisErrorCleanup",
     # DAG cascade pruning operates on the refined set, not the original
     "DagCascadePruning",
     # Reads the refined symptoms and changes drops bad pairs. It must run before

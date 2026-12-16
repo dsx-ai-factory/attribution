@@ -3966,12 +3966,16 @@ class TestNodeFailureNfsCleanup:
         assert "Stopping nvidia-imex.service" not in symptoms
 
     def test_nfs_with_node_failure_becomes_nfs_server_failure(self, stream, obs_ctx, job_info):
-        bad_nodes = _make_bad_nodes(obs_ctx, {"node01": ["nfs not responding"]})
-        symptoms = _make_symptoms(obs_ctx, "Node failure reported by slurm", "nfs not responding")
+        bad_nodes = _make_bad_nodes(obs_ctx, {"node01": ["nfs not responding", "error: pyxis"]})
+        symptoms = _make_symptoms(obs_ctx, "Node failure reported by slurm", "nfs not responding", "error: pyxis")
         _run(stream, job_info, symptoms, bad_nodes)
         assert "nfs server failure" in symptoms
         assert "nfs not responding" not in symptoms
         assert "Node failure reported by slurm" not in symptoms
+        assert "error: pyxis" not in symptoms
+        assert "error: pyxis" not in bad_nodes["node01"].attributions
+        assert symptoms["error: pyxis"].has_interesting()
+        assert bad_nodes["node01"].attributions["error: pyxis"].has_interesting()
 
     def test_nfs_alone_discarded(self, stream, obs_ctx, job_info):
         symptoms = _make_symptoms(obs_ctx, "nfs not responding")
