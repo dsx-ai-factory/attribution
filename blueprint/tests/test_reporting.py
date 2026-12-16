@@ -789,9 +789,8 @@ def test_duration_ms_is_the_monotonic_time_from_the_pass_started_record_to_the_e
     stats = dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
     clock.return_value = 5 * 10**9
     reporter.pass_started()
-    reporter.discovered(complete=True)
     clock.return_value = 5 * 10**9 + 1_500 * 10**6
-    reporter.pass_finished(stats)
+    reporter.pass_finished(stats, discovery_complete=True)
     log.close()
 
     [finished] = _of_kind(tmp_path / "records.jsonl", "pass_finished")

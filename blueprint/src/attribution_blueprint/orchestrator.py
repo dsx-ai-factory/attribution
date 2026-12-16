@@ -149,9 +149,11 @@ class AttributionOrchestrator:
             self.observer.pass_started()
             results = self._run_pass(ids=ids, since=since, until=until, nodelist=nodelist)
         except BaseException as error:  # whatever ends the pass, the observer reports it, and the caller then gets it
-            self.observer.pass_finished(self.last_run_stats, error=error)
+            self.observer.pass_finished(
+                self.last_run_stats, discovery_complete=self.last_run_discovery_complete, error=error
+            )
             raise
-        self.observer.pass_finished(self.last_run_stats)
+        self.observer.pass_finished(self.last_run_stats, discovery_complete=self.last_run_discovery_complete)
         return results
 
     def _run_pass(
@@ -179,7 +181,6 @@ class AttributionOrchestrator:
         # moving.
         self.last_run_stats["attempted"] = len(contexts)
         self.last_run_discovery_complete = not any(eca.discovery_incomplete for eca in self.execution_context_adapters)
-        self.observer.discovered(complete=self.last_run_discovery_complete)
         try:
             for ctx in contexts:
                 self.last_run_stats["started"] += 1

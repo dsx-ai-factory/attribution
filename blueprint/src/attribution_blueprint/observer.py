@@ -19,16 +19,18 @@ class PassObserver(Protocol):
         """The pass started; it discovers its work next."""
         ...
 
-    def discovered(self, *, complete: bool) -> None:
-        """Discovery returned; ``complete`` says whether it completed."""
-        ...
-
     def entered(self, stage: Stage) -> None:
         """The execution context being processed entered ``stage``."""
         ...
 
-    def pass_finished(self, stats: Mapping[str, int], *, error: BaseException | None = None) -> None:
-        """The pass ended, stopped by ``error`` when one is given; ``stats`` is the orchestrator's ``last_run_stats``."""
+    def pass_finished(
+        self, stats: Mapping[str, int], *, discovery_complete: bool, error: BaseException | None = None
+    ) -> None:
+        """The pass ended, stopped by ``error`` when one is given.
+
+        ``stats`` and ``discovery_complete`` are the orchestrator's ``last_run_stats`` and
+        ``last_run_discovery_complete``.
+        """
         ...
 
 
@@ -38,13 +40,12 @@ class _NoReporting:
     def pass_started(self) -> None:
         """Do nothing."""
 
-    def discovered(self, *, complete: bool) -> None:
-        """Do nothing."""
-
     def entered(self, stage: Stage) -> None:
         """Do nothing."""
 
-    def pass_finished(self, stats: Mapping[str, int], *, error: BaseException | None = None) -> None:
+    def pass_finished(
+        self, stats: Mapping[str, int], *, discovery_complete: bool, error: BaseException | None = None
+    ) -> None:
         """Do nothing."""
 
 

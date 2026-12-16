@@ -943,14 +943,14 @@ def test_conflict_stats_and_summaries_reset_between_runs():
     assert "attributor_id" not in pipeline.last_run_summaries[0]
     attr.delete_attributor.assert_called_once_with("owned-1")
 
-    # A pass whose discovery raises keeps none of the previous run's counts, nor reports them to its observer.
+    # A pass whose discovery raises keeps nothing of the previous run, nor reports it to its observer.
     observer = pipeline.observer = MagicMock()
     eca.discover.side_effect = RuntimeError("discovery failed")
-    with pytest.raises(RuntimeError, match="discovery failed"):
+    with pytest.raises(RuntimeError, match="discovery failed") as raised:
         pipeline.analyze()
     zero = dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
-    assert (observer.pass_finished.call_args.args, pipeline.last_run_summaries) == ((zero,), [])
-    assert pipeline.last_run_discovery_complete is False
+    assert observer.pass_finished.call_args == call(zero, discovery_complete=False, error=raised.value)
+    assert (pipeline.last_run_summaries, pipeline.last_run_discovery_complete) == ([], False)
 
     eca.discover.side_effect = None
     eca.discover.return_value = []

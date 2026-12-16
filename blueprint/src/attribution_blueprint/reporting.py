@@ -306,7 +306,6 @@ class PassReporter:
         self._seq = 0
         self._started_ns = monotonic_ns()
         self._stage = Stage.DISCOVER
-        self._discovery_complete = False
 
     def pass_started(self) -> None:
         """Report that the pass started, as its first record."""
@@ -317,25 +316,23 @@ class PassReporter:
         except Exception as error:  # the boundary between reporting and the pass: reporting never stops attribution
             self._log.drop(error)  # logs the error class only, since a traceback can show a rejected value
 
-    def discovered(self, *, complete: bool) -> None:
-        """Note whether discovery completed."""
-        self._discovery_complete = complete
-
     def entered(self, stage: Stage) -> None:
         """Note the stage of the execution in processing."""
         self._stage = stage
 
-    def pass_finished(self, stats: Mapping[str, int], *, error: BaseException | None = None) -> None:
+    def pass_finished(
+        self, stats: Mapping[str, int], *, discovery_complete: bool, error: BaseException | None = None
+    ) -> None:
         """Report how the pass ended: interrupted, stopped by ``error``, discovery incomplete, or as ``stats`` say."""
         try:
-            fields: dict[str, object] = {"counts": self._pass_counts(stats)}
+            fields: dict[str, object] = {"counts": _pass_counts(stats, discovery_complete)}
             if isinstance(error, KeyboardInterrupt):
                 self._finish("interrupted", stage=self._stage, **fields)
                 return
             if error is not None:
                 self._finish("failed", stage=self._stage, reason=error_reason(error_code(error), error), **fields)
                 return
-            if not self._discovery_complete:  # discovery returned, but did not complete
+            if not discovery_complete:  # discovery returned, but did not complete
                 self._finish("failed", stage=Stage.DISCOVER, reason={"code": ReasonCode.DISCOVERY_INCOMPLETE}, **fields)
                 return
             status, code = pass_outcome(stats)
@@ -344,11 +341,6 @@ class PassReporter:
             self._finish(status, **fields)
         except Exception as reporting_error:  # the boundary between reporting and the pass, as in pass_started
             self._log.drop(reporting_error)
-
-    def _pass_counts(self, stats: Mapping[str, int]) -> dict[str, int | None]:
-        """Return the pass's ``counts`` from its run statistics, with ``discovered`` None unless discovery completed."""
-        discovered = stats["attempted"] if self._discovery_complete else None
-        return {name: discovered if name is Count.DISCOVERED else stats[name] for name in Count}
 
     def _finish(self, status: str, **fields: object) -> None:
         self._emit(Kind.PASS_FINISHED, status, duration_ms=(monotonic_ns() - self._started_ns) // _NS_PER_MS, **fields)
@@ -377,6 +369,12 @@ def pass_observer(settings: ReportingSettings | None, logs: RecordLogs, config_n
     if settings is None:
         return NO_REPORTING
     return PassReporter(settings, logs.get(settings.log_file), config_name)
+
+
+def _pass_counts(stats: Mapping[str, int], discovery_complete: bool) -> dict[str, int | None]:
+    """Return the pass's ``counts`` from its run statistics, with ``discovered`` None unless discovery completed."""
+    discovered = stats["attempted"] if discovery_complete else None
+    return {name: discovered if name is Count.DISCOVERED else stats[name] for name in Count}
 
 
 def pass_outcome(stats: Mapping[str, int]) -> tuple[str, ReasonCode | None]:

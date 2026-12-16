@@ -462,10 +462,9 @@ pass before; now they are `0` and empty.
 
 ## Pass observers
 
-`PassObserver` has three more methods: `discovered(*, complete: bool)`,
-`entered(stage: Stage)` and
-`pass_finished(stats: Mapping[str, int], *, error: BaseException | None = None)`.
+`PassObserver` has two more methods: `entered(stage: Stage)` and
+`pass_finished(stats: Mapping[str, int], *, discovery_complete: bool, error: BaseException | None = None)`.
 An observer passed to `AttributionOrchestrator` must implement them. With one
-that implements only `pass_started`, `analyze` raises `AttributeError` as soon
-as discovery ends, before it processes any execution. It raises it in place of
+that implements only `pass_started`, `analyze` raises `AttributeError` once
+discovery ends, before it processes any execution. It raises it in place of
 any error or interrupt that ended discovery.
