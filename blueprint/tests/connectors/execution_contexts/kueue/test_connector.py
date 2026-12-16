@@ -1644,6 +1644,73 @@ def test_plain_pod_workload_takes_placement_only_from_its_uid_matched_owner_pod(
     assert ctx.get("pod_names", []) == expected_pod_names
 
 
+def test_pod_group_workload_takes_placement_only_from_its_uid_matched_owner_pods(mocker):
+    """Kueue creates one Workload for a pod group, named after the group and
+    owned by every member Pod without a controller owner. A Pod that carries
+    the same group label but is not an owner, such as one left over from an
+    earlier group of the same name, must not contribute placement."""
+
+    def group_pod(name: str, uid: str, node: str) -> dict:
+        return {
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {
+                "name": name,
+                "namespace": "team-alpha",
+                "uid": uid,
+                "creationTimestamp": "2026-05-10T11:59:00Z",
+                "labels": {"kueue.x-k8s.io/managed": "true", "kueue.x-k8s.io/pod-group-name": "sample-group"},
+            },
+            "spec": {"nodeName": node},
+            "status": {"phase": "Succeeded", "startTime": "2026-05-10T12:00:05Z"},
+        }
+
+    workloads = {
+        "items": [
+            {
+                "apiVersion": "kueue.x-k8s.io/v1beta1",
+                "kind": "Workload",
+                "metadata": {
+                    "name": "sample-group",
+                    "namespace": "team-alpha",
+                    "uid": "WORKLOAD-UID-1",
+                    "creationTimestamp": "2026-05-10T11:59:00Z",
+                    "ownerReferences": [
+                        {"apiVersion": "v1", "kind": "Pod", "name": "sample-group-0", "uid": "POD-UID-0"},
+                        {"apiVersion": "v1", "kind": "Pod", "name": "sample-group-1", "uid": "POD-UID-1"},
+                    ],
+                },
+                "spec": {"queueName": "q"},
+                "status": {
+                    "conditions": [
+                        {"type": "Admitted", "status": "True", "lastTransitionTime": "2026-05-10T12:00:00Z"},
+                        {
+                            "type": "Finished",
+                            "status": "True",
+                            "lastTransitionTime": "2026-05-10T12:30:00Z",
+                            "reason": "Succeeded",
+                        },
+                    ]
+                },
+            }
+        ]
+    }
+    pods = {
+        "items": [
+            group_pod("sample-group-0", "POD-UID-0", "node-a"),
+            group_pod("sample-group-1", "POD-UID-1", "node-b"),
+            group_pod("sample-group-stale", "POD-UID-STALE", "node-c"),
+        ]
+    }
+    _wire_kubectl(mocker, workloads_payload=workloads, pods_payload=pods, jobs_payload={"items": []})
+
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/sample-group"])[0]
+
+    assert ctx["state"] == "COMPLETED"
+    assert sorted(ctx["nodes"]) == ["node-a", "node-b"]
+    assert sorted(ctx["pod_names"]) == ["sample-group-0", "sample-group-1"]
+
+
 def test_missing_live_pods_are_recovered_from_uid_matched_events(mocker):
     """A completed Job may retain its Workload after its pod is deleted.
 

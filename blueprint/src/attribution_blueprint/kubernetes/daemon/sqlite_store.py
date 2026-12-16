@@ -384,6 +384,7 @@ class SQLitePlacementStore:
         controller_uid: str,
     ) -> list[ResourceSnapshot]:
         with self._connection() as connection:
+            # A Workload owned by two Pods, neither a controller, is reached from one Pod: also add its other owner.
             rows = connection.execute(
                 """
                 WITH RECURSIVE related(uid) AS (
@@ -397,16 +398,31 @@ class SQLitePlacementStore:
                       ON related.uid = owner.owner_uid
                     WHERE snapshot.cluster_id = ?
                       AND snapshot.namespace = ?
+                ),
+                related_with_owners(uid) AS (
+                    SELECT uid
+                    FROM related
+                    UNION
+                    SELECT owner.owner_uid
+                    FROM resource_snapshot AS snapshot
+                    JOIN snapshot_owner_reference AS owner
+                      ON owner.snapshot_id = snapshot.id
+                    JOIN related USING (uid)
+                    WHERE snapshot.cluster_id = ?
+                      AND snapshot.namespace = ?
+                      AND owner.controller = 0
                 )
                 SELECT snapshot.*
                 FROM resource_snapshot AS snapshot
-                JOIN related USING (uid)
+                JOIN related_with_owners USING (uid)
                 WHERE snapshot.cluster_id = ?
                   AND snapshot.namespace = ?
                 ORDER BY snapshot.id
                 """,
                 (
                     controller_uid,
+                    cluster_id,
+                    namespace,
                     cluster_id,
                     namespace,
                     cluster_id,

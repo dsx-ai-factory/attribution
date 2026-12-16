@@ -164,8 +164,8 @@ the Service.
 
 Use the Kueue adapter for Kubernetes batch workloads managed by Kueue. It uses
 the Kubernetes Python API client, reads Kueue Workload objects, follows owner
-references to Job or JobSet pods or to one plain Pod, and normalizes the result
-into execution contexts.
+references to Job or JobSet pods, to one plain Pod, or to the Pods of a pod
+group, and normalizes the result into execution contexts.
 
 Kueue no longer accepts `kubectl_path`. Remove that key from existing
 `[eca.kueue]` configuration; it remains valid only for `kubectl_logs`.
