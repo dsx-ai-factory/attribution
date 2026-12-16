@@ -176,6 +176,9 @@ class _FakeKubernetesClient:
                 items = [item for item in items if (item.get("metadata") or {}).get("namespace") == namespace]
             return items
         if kind == "pods":
+            if field_selector and field_selector.startswith("metadata.name="):
+                pod = self._by_name(self.pods_payload["items"], field_selector.split("=", 1)[1], namespace)
+                return [pod] if pod is not None else []
             if label_selector and label_selector.startswith("batch.kubernetes.io/controller-uid="):
                 return self._by_controller_uid(label_selector.split("=", 1)[1], namespace)
             return self._by_label(self.pods_payload["items"], label_selector, namespace)
@@ -1573,6 +1576,74 @@ def test_pods_filtered_by_batch_controller_uid_not_workload_uid_or_kueue_label(m
     assert ctxs[0]["nodes"] == ["node-correct"]
 
 
+@pytest.mark.parametrize(
+    ("live_pod_uid", "expected_nodes", "expected_pod_names"),
+    [
+        pytest.param("POD-UID-1", ["node-a"], ["trainer"], id="owner_pod"),
+        pytest.param("POD-UID-REPLACEMENT", [], [], id="same_name_pod_with_another_uid"),
+    ],
+)
+def test_plain_pod_workload_takes_placement_only_from_its_uid_matched_owner_pod(
+    mocker, live_pod_uid, expected_nodes, expected_pod_names
+):
+    """Kueue creates a Workload for one plain Pod with that Pod as its
+    controller owner. The Pod carries no Job label, and its name can be reused
+    by a later Pod, so only the owner reference UID ties it to the Workload."""
+    workloads = {
+        "items": [
+            {
+                "apiVersion": "kueue.x-k8s.io/v1beta1",
+                "kind": "Workload",
+                "metadata": {
+                    "name": "pod-trainer-0a1b2",
+                    "namespace": "team-alpha",
+                    "uid": "WORKLOAD-UID-1",
+                    "creationTimestamp": "2026-05-10T11:59:00Z",
+                    "ownerReferences": [
+                        {"apiVersion": "v1", "kind": "Pod", "name": "trainer", "uid": "POD-UID-1", "controller": True}
+                    ],
+                },
+                "spec": {"queueName": "q"},
+                "status": {
+                    "conditions": [
+                        {"type": "Admitted", "status": "True", "lastTransitionTime": "2026-05-10T12:00:00Z"},
+                        {
+                            "type": "Finished",
+                            "status": "True",
+                            "lastTransitionTime": "2026-05-10T12:30:00Z",
+                            "reason": "Succeeded",
+                        },
+                    ]
+                },
+            }
+        ]
+    }
+    pods = {
+        "items": [
+            {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "metadata": {
+                    "name": "trainer",
+                    "namespace": "team-alpha",
+                    "uid": live_pod_uid,
+                    "creationTimestamp": "2026-05-10T11:59:00Z",
+                    "labels": {"kueue.x-k8s.io/managed": "true"},
+                },
+                "spec": {"nodeName": "node-a"},
+                "status": {"phase": "Succeeded", "startTime": "2026-05-10T12:00:05Z"},
+            }
+        ]
+    }
+    _wire_kubectl(mocker, workloads_payload=workloads, pods_payload=pods, jobs_payload={"items": []})
+
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/pod-trainer-0a1b2"])[0]
+
+    assert ctx["state"] == "COMPLETED"
+    assert ctx["nodes"] == expected_nodes
+    assert ctx.get("pod_names", []) == expected_pod_names
+
+
 def test_missing_live_pods_are_recovered_from_uid_matched_events(mocker):
     """A completed Job may retain its Workload after its pod is deleted.
 
@@ -1766,7 +1837,7 @@ def test_collect_pod_evidence_rejects_unlabelled_and_mismatched_pods():
     evidence, even if they leaked into the input list. Previously the
     filter accepted `None` (unlabelled) as a match, which would associate
     any foreign pod that bypassed the server-side label selector."""
-    from attribution_blueprint.connectors.execution_contexts.kueue.connector import _collect_pod_evidence
+    from attribution_blueprint.connectors.execution_contexts.kueue.connector import _collect_pod_evidence, _PodSelector
 
     ns = "team-a"
     pods = [
@@ -1780,7 +1851,7 @@ def test_collect_pod_evidence_rejects_unlabelled_and_mismatched_pods():
             "spec": {"nodeName": "n-other"},
         },
     ]
-    selector = (ns, "batch.kubernetes.io/controller-uid", "owner-A")
+    selector = _PodSelector(ns, label=("batch.kubernetes.io/controller-uid", "owner-A"))
     nodes, failed_node, _, _, _, _, _ = _collect_pod_evidence(pods, selector)
     assert nodes == ["n-good"]
     assert failed_node is None
@@ -1875,7 +1946,7 @@ def test_failed_node_is_deterministic_across_pod_orderings():
     the API returned pods in a different order between runs. Lock in
     the deterministic choice: lexicographically smallest node name
     among pods that reported a non-zero exit code."""
-    from attribution_blueprint.connectors.execution_contexts.kueue.connector import _collect_pod_evidence
+    from attribution_blueprint.connectors.execution_contexts.kueue.connector import _collect_pod_evidence, _PodSelector
 
     ns = "team-a"
 
@@ -1895,7 +1966,7 @@ def test_failed_node_is_deterministic_across_pod_orderings():
     pods_b = list(reversed(pods_a))
     pods_c = [_pod("n-b", 2), _pod("n-d", 0), _pod("n-a", 1), _pod("n-c", 137)]
 
-    selector = (ns, "batch.kubernetes.io/controller-uid", "owner-A")
+    selector = _PodSelector(ns, label=("batch.kubernetes.io/controller-uid", "owner-A"))
     _, failed_a, _, _, _, _, _ = _collect_pod_evidence(pods_a, selector)
     _, failed_b, _, _, _, _, _ = _collect_pod_evidence(pods_b, selector)
     _, failed_c, _, _, _, _, _ = _collect_pod_evidence(pods_c, selector)
@@ -1907,7 +1978,7 @@ def test_collect_pod_evidence_prefers_node_loss_over_alphabetically_smaller_exit
     """Node-loss evidence must outrank a generic non-zero exit code: a
     collateral exit on an alphabetically-smaller node must not get blamed
     instead of the node that was actually lost."""
-    from attribution_blueprint.connectors.execution_contexts.kueue.connector import _collect_pod_evidence
+    from attribution_blueprint.connectors.execution_contexts.kueue.connector import _collect_pod_evidence, _PodSelector
 
     ns = "team-a"
     node_lost_pod = {
@@ -1920,7 +1991,7 @@ def test_collect_pod_evidence_prefers_node_loss_over_alphabetically_smaller_exit
         "spec": {"nodeName": "node-a"},
         "status": {"containerStatuses": [{"state": {"terminated": {"exitCode": 137}}}]},
     }
-    selector = (ns, "batch.kubernetes.io/controller-uid", "owner-A")
+    selector = _PodSelector(ns, label=("batch.kubernetes.io/controller-uid", "owner-A"))
 
     _, failed_node, _, _, _, _, _ = _collect_pod_evidence([node_lost_pod, collateral_exit_pod], selector)
 
@@ -1934,7 +2005,7 @@ def test_collect_pod_evidence_reports_node_failure_without_a_resolvable_node_nam
     there's no node name to add to `node_loss_nodes` or pick as
     `failed_node` — losing this signal would let a genuinely failed
     attempt get reported as RUNNING."""
-    from attribution_blueprint.connectors.execution_contexts.kueue.connector import _collect_pod_evidence
+    from attribution_blueprint.connectors.execution_contexts.kueue.connector import _collect_pod_evidence, _PodSelector
 
     ns = "team-a"
     node_lost_pod_without_node_name = {
@@ -1942,7 +2013,7 @@ def test_collect_pod_evidence_reports_node_failure_without_a_resolvable_node_nam
         "spec": {},
         "status": {"reason": "NodeLost"},
     }
-    selector = (ns, "batch.kubernetes.io/controller-uid", "owner-A")
+    selector = _PodSelector(ns, label=("batch.kubernetes.io/controller-uid", "owner-A"))
 
     evidence = _collect_pod_evidence([node_lost_pod_without_node_name], selector)
 
@@ -1962,11 +2033,11 @@ def test_collect_pod_evidence_returns_empty_for_workload_with_no_owner_job():
 
 
 def test_pod_nodes_maps_scheduled_pods_and_omits_unscheduled_ones():
-    from attribution_blueprint.connectors.execution_contexts.kueue.connector import _collect_pod_evidence
+    from attribution_blueprint.connectors.execution_contexts.kueue.connector import _collect_pod_evidence, _PodSelector
 
     ns = "team-a"
-    selector = (ns, "batch.kubernetes.io/controller-uid", "owner-A")
-    label_key, label_value = selector[1], selector[2]
+    selector = _PodSelector(ns, label=("batch.kubernetes.io/controller-uid", "owner-A"))
+    label_key, label_value = selector.label
     pods = [
         {"metadata": {"name": "w-0", "namespace": ns, "labels": {label_key: label_value}}, "spec": {"nodeName": "n-1"}},
         {"metadata": {"name": "w-1", "namespace": ns, "labels": {label_key: label_value}}, "spec": {"nodeName": "n-2"}},

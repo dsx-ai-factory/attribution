@@ -1,9 +1,10 @@
 # Attribute Kueue Workloads
 
-Use this workflow to attribute Kubernetes Jobs or JobSets that Kueue admitted.
-Attribution Blueprint reads the Kueue Workload, resolves its Job or JobSet
-owner, and builds Pod placement from live Pods and any configured historical
-sources. The included configuration also collects application logs with
+Use this workflow to attribute Kubernetes Jobs, JobSets, or single plain Pods
+that Kueue admitted. Attribution Blueprint reads the Kueue Workload, resolves
+its Job, JobSet, or Pod owner, and builds Pod placement from live Pods and any
+configured historical sources. The included configuration also collects
+application logs with
 `kubectl logs` and queries Loki for node-system logs.
 
 The files for this use case are:
@@ -91,9 +92,14 @@ kubectl --kubeconfig "${KUBECONFIG_PATH}" \
   --output yaml
 ```
 
-The Workload should have an owner reference to a `Job` or `JobSet`. Attribution
-Blueprint uses the owner to find pods, node placement, exit codes, and GPU
-requests. Unsupported owners can produce a context without pod evidence.
+The Workload should have a controller owner reference to a `Job`, a `JobSet`,
+or one `Pod`. Attribution Blueprint uses the owner to find pods, node
+placement, exit codes, and GPU requests. Unsupported owners, such as a Kueue
+pod group, can produce a context without pod evidence.
+
+Kueue removes the Workload of a single plain Pod when that Pod is deleted. To
+attribute it after the deletion, run `kubernetes-daemon` before the Pod starts
+so that the daemon retains the Workload and Pod history.
 
 ## Configure the Use Case
 
@@ -251,7 +257,8 @@ kubectl --kubeconfig "${KUBECONFIG_PATH}" \
 The second command lists every pod in the namespace. Use the Workload owner and
 pod labels to confirm which pods belong to the workload. For a Job, Kubernetes
 uses `batch.kubernetes.io/controller-uid`. For a JobSet, the adapter uses
-`jobset.sigs.k8s.io/jobset-name`.
+`jobset.sigs.k8s.io/jobset-name`. For a single plain Pod, the adapter uses the
+Pod name and UID in the Workload owner reference.
 
 To verify daemon recovery, query `kubernetes-daemon` with the exact Workload UID
 and name. Run `port-forward` in its own terminal (it stays in the foreground),
@@ -310,7 +317,8 @@ uv run --project blueprint --frozen nvidia-attribution-blueprint \
 The command performs these steps:
 
 1. Reads the Kueue Workload and derives its state and execution interval.
-2. Follows the Job or JobSet owner and discovers pods, nodes, and GPU requests.
+2. Follows the Job, JobSet, or Pod owner and discovers pods, nodes, and GPU
+   requests.
 3. Collects application logs from all containers in each pod.
 4. Queries Loki over the same interval, scoped to the discovered nodes.
 5. Sends the normalized workload and observations to the Attribution Service.
@@ -407,11 +415,14 @@ Workload name requires `eca.kueue.namespace`; an explicit
 ### Pod-log observation count is zero
 
 Confirm that owned pods still exist and that `kubectl logs` is authorized. The
-adapter supports standard Job and JobSet ownership. Pod garbage collection or
+adapter supports standard Job and JobSet ownership, and a Workload that one
+plain Pod owns. Pod garbage collection or
 an unsupported owner can leave no pod names for the log connector. The adapter
 can recover Pod names from `kubernetes-daemon` records, retained Prometheus metrics, or
 Kubernetes Events, but `kubectl logs` still returns `NotFound` after the Pod
-object is deleted. When `kubectl logs` returns `NotFound` or is denied for
+object is deleted. For a plain Pod, only `kubernetes-daemon` records apply,
+because the Prometheus and Events recovery needs a Job owner. When
+`kubectl logs` returns `NotFound` or is denied for
 every pod, the `KubectlLogsConnector` report has `status="error"`, and its
 `reason` counts the pods for each cause, such as `exited 1 (NotFound)` or
 `permission denied (Forbidden)`.
