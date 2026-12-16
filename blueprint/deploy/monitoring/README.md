@@ -19,11 +19,12 @@ require no GPU, scheduler, Kafka or NVIDIA-internal services.
 This slice provides configurations, a smoke check and recovery tests—not a
 production monitoring platform. On Kubernetes, use the
 [attribution-monitoring chart](../attribution-monitoring/README.md) instead.
-Operational dashboards, alerts, Blueprint logs and records, and per-execution
+Operational dashboards, Blueprint logs and records, and per-execution
 processing, evidence and output-delivery signals remain follow-ups.
 Blueprint reports connector requests, errors and durations, which show activity,
 and, with `[reporting]` on, when each pass started and how it ended, with its
-duration and counts.
+duration and counts. The [alerts](#alert-on-blueprint-passes) read when passes
+started and how they ended.
 
 ## Connect your existing monitoring
 
@@ -157,6 +158,71 @@ Limits of the conversion:
   `max_stale`, this does not reset its total. Prometheus keeps the stored
   samples, so a run's totals remain queryable at their own timestamps without
   looking freshly reported.
+
+## Alert on Blueprint passes
+
+[`rules/blueprint-passes.yaml`](rules/blueprint-passes.yaml) holds two
+Prometheus alerts on the [pass metrics](../../docs/CONFIGURATION.md#pass-metrics).
+The reference Prometheus loads it; it has no Alertmanager, so open the **Alerts**
+page of Prometheus, such as <http://127.0.0.1:19090/alerts> for the demo. For
+your own Prometheus, add the file to `rule_files`. With the Prometheus Operator,
+which the [chart](../attribution-monitoring/README.md) needs, put the file's
+`groups` in the `spec` of a PrometheusRule that your Prometheus selects.
+
+Each alert is per `job`, `installation` and `config`; BlueprintPassFailed also
+carries `status`. A run pushes only while it runs, so the rules read the samples
+of the last day (`[1d]`). Keep that window longer than the longest gap between
+runs of a configuration and within your retention (24 hours here), and adapt:
+
+| Setting | Default | Set it to |
+| --- | --- | --- |
+| `[3m]` in BlueprintPassStale | 3 minutes | At least twice the push interval, [`OTEL_METRIC_EXPORT_INTERVAL`](../../docs/CONFIGURATION.md#push-to-an-otlp-receiver) |
+| Prometheus `scrape_interval` for the Collector | 5 seconds | Shorter than the Collector's `metric_expiration` in [`collector.yaml`](collector.yaml), or Prometheus can miss a push, such as the only push of a short run |
+
+Like the [push](../../docs/CONFIGURATION.md#push-to-an-otlp-receiver), the rules
+assume that runs of one configuration do not overlap: once a later run ends,
+the open pass of an earlier run no longer shows, and does not alert.
+
+No alert fires for a pass that hangs while its run still pushes, or for a
+configuration that does not run or whose run is killed before its first push.
+
+### BlueprintPassFailed
+
+The latest pass of the configuration ended `failed` or `partial`. A `failed`
+pass also stops the configurations after it in the same command; a `partial`
+pass does not.
+
+1. Read that run's `pass_finished` record, in the `[reporting]` `log_file` or on
+   standard error: its `reason`, `stage` and `counts` say why
+   ([reason codes](../../docs/operational_status.md#reason-codes)). Without
+   one, such as after a warning starting `operational reporting failed`, look
+   in the run's log for a line starting `attribution run failed`,
+   `attribution run incomplete` or `error: file not found`, or, for an
+   execution, `processing failed for ctx`.
+2. At stage `discover`, run the scheduler query by hand, such as `sacct`. For
+   `contexts_failed`, `no_output_accepted` or `session_conflict`, check the
+   Service and the outputs in that run's log.
+
+It resolves when a later pass of the configuration ends otherwise, or a day
+after the last push of the run in which that pass ended.
+
+### BlueprintPassStale
+
+A pass of the configuration has not ended, and its run has not pushed for
+3 minutes. The alert waits 5 minutes more (`for: 5m`), so it fires about
+8 minutes after the last push.
+
+1. Check in the scheduler whether the job ended, such as at a time limit, by
+   preemption, a deleted pod or a lost node.
+2. If the job still runs, check the export: `up{job="attribution-collector"}`
+   and `present_over_time(attribution_metrics_push_failures_total[1d])`.
+3. If the job exited, a warning starting `the last metrics push` in its log
+   means that its final push failed or did not finish, and one starting
+   `operational reporting failed` that a record was dropped, which can leave
+   the pass without an end ([pass metrics](../../docs/CONFIGURATION.md#pass-metrics)).
+
+It resolves when the configuration pushes again, or a day after its last
+sample.
 
 ## Collect Service logs
 

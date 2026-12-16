@@ -337,6 +337,12 @@ def test_configurations_are_connected_and_keep_exposure_local():
     prometheus = yaml.safe_load((ROOT / "prometheus.yaml").read_text())
     assert prometheus["scrape_configs"][0]["static_configs"][0]["targets"] == ["collector:8889"]
     assert prometheus["scrape_configs"][0]["track_timestamps_staleness"] is True
+    # Prometheus resolves rule_files next to its configuration file.
+    assert prometheus["rule_files"] == ["rules/blueprint-passes.yaml"]
+    assert (
+        "./rules/blueprint-passes.yaml:/etc/prometheus/rules/blueprint-passes.yaml:ro"
+        in services["prometheus"]["volumes"]
+    )
     datasource = yaml.safe_load((ROOT / "grafana/datasources.yaml").read_text())["datasources"][0]
     assert datasource["uid"] == smoke.DATASOURCE
     assert datasource["url"] == "http://prometheus:9090"

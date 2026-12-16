@@ -1,0 +1,138 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# promtool test rules blueprint-passes.test.yaml
+# Each configuration is a scenario. A run pushes one sample per minute while it runs, at the push time, and the
+# Collector stops showing a series 30 s after the last push (stale). Values are Unix times on a clock that starts at 0.
+# - ok: succeeds at 2m; a second pass finds no work at 101m.
+# - no config label: fails at 2m and again at 31m.
+# - recovered: fails at 2m, ends partial at 11m and succeeds at 21m.
+# - killed: succeeds at 2m; a second pass starts at 5m and stops pushing after 7m.
+# - hung: starts at 1m and pushes until it succeeds at 16m.
+# A second group runs one configuration name at two installations, and two runs of one configuration that overlap.
+# A third runs a configuration that stops pushing and then pushes again.
+rule_files: [blueprint-passes.yaml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: attribution_pass_last_started_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="ok"}
+        values: _ 60 60 stale _x96 6000 6000 stale
+      - series: attribution_pass_last_finished_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="ok",status="succeeded"}
+        values: _ _ 120 stale
+      - series: attribution_pass_last_finished_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="ok",status="no_work"}
+        values: _x101 6060 stale
+      - series: attribution_pass_last_started_timestamp_seconds{job="a/attribution-blueprint",installation="a"}
+        values: _ 60 60 stale _x26 1800 1800 stale
+      - series: attribution_pass_last_finished_timestamp_seconds{job="a/attribution-blueprint",installation="a",status="failed"}
+        values: _ _ 120 stale _x27 1860 stale
+      - series: attribution_pass_last_started_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="recovered"}
+        values: _ 60 60 stale _x6 600 600 stale _x7 1200 1200 stale
+      - series: attribution_pass_last_finished_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="recovered",status="failed"}
+        values: _ _ 120 stale
+      - series: attribution_pass_last_finished_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="recovered",status="partial"}
+        values: _x11 660 stale
+      - series: attribution_pass_last_finished_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="recovered",status="succeeded"}
+        values: _x21 1260 stale
+      - series: attribution_pass_last_started_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="killed"}
+        values: _ 60 60 stale _ 300 300 300 stale
+      - series: attribution_pass_last_finished_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="killed",status="succeeded"}
+        values: _ _ 120 stale
+      - series: attribution_pass_last_started_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="hung"}
+        values: _ 60x15 stale
+      - series: attribution_pass_last_finished_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="hung",status="succeeded"}
+        values: _x16 960 stale
+    alert_rule_test:
+      # The latest ending of recovered is failed at 10m and partial at 15m; killed's open pass does not alert.
+      - eval_time: 10m
+        alertname: BlueprintPassFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, job: a/attribution-blueprint, installation: a, status: failed}
+            exp_annotations: &failed
+              summary: The latest pass of the configuration ended failed or partial.
+              runbook_url: https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/deploy/monitoring/README.md#blueprintpassfailed
+          - exp_labels: {severity: warning, job: a/attribution-blueprint, installation: a, config: recovered, status: failed}
+            exp_annotations: *failed
+      - eval_time: 15m
+        alertname: BlueprintPassFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, job: a/attribution-blueprint, installation: a, status: failed}
+            exp_annotations: *failed
+          - exp_labels: {severity: warning, job: a/attribution-blueprint, installation: a, config: recovered, status: partial}
+            exp_annotations: *failed
+      # recovered succeeded at 21m. The failure at 31m is in the last day until 1d31m.
+      - eval_time: 1d
+        alertname: BlueprintPassFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, job: a/attribution-blueprint, installation: a, status: failed}
+            exp_annotations: *failed
+      - eval_time: 1d31m
+        alertname: BlueprintPassFailed
+      # killed has not pushed since 7m: silent from 10m, firing 5m later; hung still pushes.
+      - eval_time: 14m
+        alertname: BlueprintPassStale
+      - eval_time: 15m
+        alertname: BlueprintPassStale
+        exp_alerts:
+          - exp_labels: {severity: warning, job: a/attribution-blueprint, installation: a, config: killed}
+            exp_annotations: &stale
+              summary: A pass of the configuration has not ended, and its run has stopped pushing metrics.
+              runbook_url: https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/deploy/monitoring/README.md#blueprintpassstale
+      # killed's end at 2m has left the last day, and its pushes from 5m to 7m leave it at 1d7m.
+      - eval_time: 1d5m
+        alertname: BlueprintPassStale
+        exp_alerts:
+          - exp_labels: {severity: warning, job: a/attribution-blueprint, installation: a, config: killed}
+            exp_annotations: *stale
+      - eval_time: 1d10m
+        alertname: BlueprintPassStale
+  # x at installation a fails at 2m, starts a pass at 10m and stops pushing after 12m. x at installation b succeeds at
+  # 5m and starts a pass at 6m that pushes until 50m. overlap: run 1 starts at 2m, hangs and pushes until 31m; run 2
+  # starts at 10m and succeeds at 11m.
+  - interval: 1m
+    input_series:
+      - series: attribution_pass_last_started_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="x"}
+        values: _ 60 60 stale _x6 600 600 600 stale
+      - series: attribution_pass_last_finished_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="x",status="failed"}
+        values: _ _ 120 stale
+      - series: attribution_pass_last_started_timestamp_seconds{job="a/attribution-blueprint",installation="b",config="x"}
+        values: _ _ _ _ 240 240 360x44 stale
+      - series: attribution_pass_last_finished_timestamp_seconds{job="a/attribution-blueprint",installation="b",config="x",status="succeeded"}
+        values: _x5 300x45 stale
+      - series: attribution_pass_last_started_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="overlap"}
+        values: _ _ 120x8 600 120x19 stale
+      - series: attribution_pass_last_finished_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="overlap",status="succeeded"}
+        values: _x11 660 stale
+    alert_rule_test:
+      # b's later success leaves a's failure the latest pass of a.
+      - eval_time: 6m
+        alertname: BlueprintPassFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, job: a/attribution-blueprint, installation: a, config: x, status: failed}
+            exp_annotations: *failed
+      # b still pushes, and a has not pushed since 12m. Run 2 of overlap ended after run 1 started, so the open pass
+      # of run 1, killed at 31m, does not alert.
+      - eval_time: 20m
+        alertname: BlueprintPassStale
+        exp_alerts:
+          - exp_labels: {severity: warning, job: a/attribution-blueprint, installation: a, config: x}
+            exp_annotations: *stale
+      - eval_time: 45m
+        alertname: BlueprintPassStale
+        exp_alerts:
+          - exp_labels: {severity: warning, job: a/attribution-blueprint, installation: a, config: x}
+            exp_annotations: *stale
+  # resumed starts a pass at 1m and stops pushing after 2m. Its next run starts a pass at 20m and pushes until 21m.
+  - interval: 1m
+    input_series:
+      - series: attribution_pass_last_started_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="resumed"}
+        values: _ 60 60 stale _x16 1200 1200 stale
+    alert_rule_test:
+      # Silent from 5m, firing 5m later, 8 minutes after the last push; the push at 20m resolves it.
+      - eval_time: 10m
+        alertname: BlueprintPassStale
+        exp_alerts:
+          - exp_labels: {severity: warning, job: a/attribution-blueprint, installation: a, config: resumed}
+            exp_annotations: *stale
+      - eval_time: 20m
+        alertname: BlueprintPassStale
