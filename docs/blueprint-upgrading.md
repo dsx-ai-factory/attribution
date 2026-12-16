@@ -461,3 +461,12 @@ that raised before discovery returned, they used to keep the values of the
 pass before; now they are `0` and empty. The new `last_run_discovery_complete`
 is `True` when the discovery of the last pass returned with no adapter
 reporting `discovery_incomplete`, otherwise `False`.
+
+## Pass observers
+
+`PassObserver` has three more methods: `discovered(*, complete: bool)`,
+`entered(stage: Stage)` and
+`pass_finished(stats: Mapping[str, int], *, error: BaseException | None = None)`.
+An observer passed to `AttributionOrchestrator` must implement them. With one
+that implements only `pass_started`, `analyze` raises `AttributeError` as soon
+as discovery returns, before it processes any execution.
