@@ -3059,6 +3059,27 @@ class TestSimpleSymptomCascades:
         assert set(bad_nodes["node01"].attributions[primary]) == node_sources
         assert bad_nodes["node01"].attributions["error: pyxis"].has_interesting()
 
+    def test_pyxis_discarded_on_multiple_nodes_with_different_primary_failures(self, stream, obs_ctx, job_info):
+        """Demote the wrapper on every node while each node keeps its primary failure."""
+        symptoms = _make_symptoms(
+            obs_ctx, "ext4 filesystem corruption", "pyxis: couldn't start container", "error: pyxis"
+        )
+        bad_nodes = _make_bad_nodes(
+            obs_ctx,
+            {
+                "node01": ["ext4 filesystem corruption", "error: pyxis"],
+                "node02": ["pyxis: couldn't start container", "error: pyxis"],
+            },
+        )
+
+        _run(stream, job_info, symptoms, bad_nodes)
+
+        assert "error: pyxis" not in symptoms
+        assert set(bad_nodes["node01"].symptoms()) == {"ext4 filesystem corruption"}
+        assert set(bad_nodes["node02"].symptoms()) == {"pyxis: couldn't start container"}
+        assert bad_nodes["node01"].attributions["error: pyxis"].has_interesting()
+        assert bad_nodes["node02"].attributions["error: pyxis"].has_interesting()
+
     @pytest.mark.parametrize(
         "primary",
         ["ext4 filesystem corruption", "Node failure reported by slurm", "pyxis: couldn't start container"],
