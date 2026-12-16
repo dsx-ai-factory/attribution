@@ -447,3 +447,18 @@ An execution context adapter registered outside Blueprint must set
 cleanly, otherwise `False`. Without it, the command raises `AttributeError`
 after the pass, once the outputs have its verdicts, and the configurations
 after it do not run. Before, such an adapter counted as complete.
+
+## Stdout output flush at close
+
+The stdout output now flushes stdout when it closes at the end of a run.
+Before this change, when stdout was a pipe or a file, the result lines could
+stay in Python's buffer until the process exited. A failure to write them, for
+example because the reader closed the pipe, was not
+reported by the Blueprint; at most Python printed its own message at exit. Now
+the orchestrator logs it when the output closes, as the warning
+`StdoutOutput.close failed: <error>`.
+Python still flushes stdout again at exit, and the process exits with status
+120 when that flush also fails. When stdout and stderr go to the same pipe or
+file, the buffered result lines now appear before the run summary instead of
+after it. Refer to
+[What a successful write means](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/output_schema.md#what-a-successful-write-means).
