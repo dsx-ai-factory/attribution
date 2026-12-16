@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.2.0rc1] - 2026-12-16
+
+### Features
+- Map IP addresses in log lines to nodes with a workload address map (#430)
+- Add /livez and /readyz with readiness metrics (#427)
+- Return cancelled_by in the v2 verdict (#417)
+
+### Bug Fixes
+- Bound the OTLP log flush at shutdown (#499)
+
 ## [2.1.0] - 2026-12-03
 
 ### Features

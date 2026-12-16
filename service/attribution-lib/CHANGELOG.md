@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.6.1rc1] - 2026-12-16
+
+### Features
+- Attribute Ray memory-monitor OOM kills to the node that ran out of memory (#398)
+- Let declarative leaves name their node from a captured IP (#431)
+- Discard the GPU teardown cascade that follows a CUDA OOM (#360)
+- Map IP addresses in log lines to nodes with a workload address map (#430)
+- Blame Ray-forwarded applog lines on the node that wrote them (#429)
+
+### Bug Fixes
+- Keep TwoStageMatcher candidates for every alternative of a branch (#421)
+- Limit NV_ERR_OBJECT_NOT_FOUND to multicast (#542)
+- Drop bad pairs whose symptom a refiner discards (#510)
+- Preserve selected NCCL outcome evidence (#412)
+- Drop PyTorch's import-time "No CUDA runtime is found" warning (#424)
+- Prefer host-specific graph evidence (#433)
+- Recognize pushrecv during DAG refinement (#411)
+- No gpu `Late Arrival` miss for non-GPU jobs (#418)
+- Report straggler nodes from Megatron-Core straggler reports (#374)
+- Discard the NVRx remapped-rows health check (#404)
+
 ## [0.6.0] - 2026-12-03
 
 ### BREAKING CHANGES
