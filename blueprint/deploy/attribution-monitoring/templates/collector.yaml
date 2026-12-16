@@ -109,4 +109,9 @@ spec:
         # Same job name as the Compose reference; pushed metrics keep their own.
         - targetLabel: job
           replacement: attribution-collector
+        # A replaced Collector pod keeps one series per configuration, as in Compose.
+        - targetLabel: instance
+          replacement: attribution-collector
+        - action: labeldrop
+          regex: pod
 {{- end }}

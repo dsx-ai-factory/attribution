@@ -19,12 +19,13 @@ require no GPU, scheduler, Kafka or NVIDIA-internal services.
 This slice provides configurations, a smoke check and recovery tests—not a
 production monitoring platform. On Kubernetes, use the
 [attribution-monitoring chart](../attribution-monitoring/README.md) instead.
-Operational dashboards, Blueprint logs and records, and per-execution
+Service dashboards, Blueprint logs and records, and per-execution
 processing, evidence and output-delivery signals remain follow-ups.
 Blueprint reports connector requests, errors and durations, which show activity,
 and, with `[reporting]` on, when each pass started and how it ended, with its
-duration and counts. The [alerts](#alert-on-blueprint-passes) read when passes
-started and how they ended.
+duration and counts. The [dashboard](#view-blueprint-passes) shows the pass
+metrics, and the [alerts](#alert-on-blueprint-passes) read when passes started
+and how they ended.
 
 ## Connect your existing monitoring
 
@@ -117,8 +118,15 @@ the `delta_to_cumulative` processor and the `metrics/blueprint` pipeline from
 [`collector.yaml`](collector.yaml), and use your own exporter. The processor is
 only in the `otelcol-contrib` distribution; older versions name it
 `deltatocumulative`. Send each installation to one Collector instance, because
-totals split across load-balanced replicas. If Prometheus scrapes the Collector,
-set `honor_labels: true` so it keeps the `job` label that separates installations.
+totals split across load-balanced replicas. A `prometheus` exporter needs
+`send_timestamps: true`, as in `collector.yaml`: without it, every scrape until
+the exporter's `metric_expiration` stores the last push again as new samples, so
+the [dashboard](#view-blueprint-passes) counts a push more than once and can show
+an earlier pass's discovered count instead of unknown, and BlueprintPassStale
+fires up to that much later. If Prometheus scrapes the Collector,
+set `honor_labels: true` so it keeps the `job` label that separates installations,
+and keep the target's labels, such as `instance`, the same when the Collector is
+replaced, so that each configuration stays one series.
 
 With the demonstration stack running, push one real run of a sample workload
 (for the existing-Service example, use port 14319 and your Service URL). Each
@@ -159,6 +167,20 @@ Limits of the conversion:
   samples, so a run's totals remain queryable at their own timestamps without
   looking freshly reported.
 
+## View Blueprint passes
+
+The reference Grafana provisions the **Blueprint passes** dashboard,
+[`grafana/dashboards/blueprint-passes.json`](grafana/dashboards/blueprint-passes.json).
+Its panels show the passes of each `job`, `installation` and `config`, and each
+panel's description says what it shows. For your own Grafana, import the file
+and choose your Prometheus datasource.
+
+The panels read the [pass metrics](../../docs/CONFIGURATION.md#pass-metrics).
+**Failure kinds** and **Passes by outcome** read the dashboard's time range. The
+other panels use the `[1d]` window of the [alerts](#alert-on-blueprint-passes),
+and **Open passes** also the `[3m]` of BlueprintPassStale. When you change these
+windows in the rules, change them in the dashboard too.
+
 ## Alert on Blueprint passes
 
 [`rules/blueprint-passes.yaml`](rules/blueprint-passes.yaml) holds two
@@ -177,14 +199,15 @@ runs of a configuration and within your retention (24 hours here), and adapt:
 | Setting | Default | Set it to |
 | --- | --- | --- |
 | `[3m]` in BlueprintPassStale | 3 minutes | At least twice the push interval, [`OTEL_METRIC_EXPORT_INTERVAL`](../../docs/CONFIGURATION.md#push-to-an-otlp-receiver) |
-| Prometheus `scrape_interval` for the Collector | 5 seconds | Shorter than the Collector's `metric_expiration` in [`collector.yaml`](collector.yaml), or Prometheus can miss a push, such as the only push of a short run |
+| Prometheus `scrape_interval` for the Collector | 5 seconds | Shorter than the Collector's `metric_expiration` in [`collector.yaml`](collector.yaml), or Prometheus can miss a push, such as the only push of a short run; and at least 5 seconds, the step of the subqueries of the [dashboard](#view-blueprint-passes), or the dashboard can miss one |
 
 Like the [push](../../docs/CONFIGURATION.md#push-to-an-otlp-receiver), the rules
 assume that runs of one configuration do not overlap: once a later run ends,
 the open pass of an earlier run no longer shows, and does not alert.
 
 No alert fires for a pass that hangs while its run still pushes, or for a
-configuration that does not run or whose run is killed before its first push.
+configuration that does not run or whose run is killed before its first push;
+the dashboard's **Open passes** shows a hung pass with `pushing` set to `yes`.
 
 ### BlueprintPassFailed
 
@@ -194,11 +217,11 @@ pass does not.
 
 1. Read that run's `pass_finished` record, in the `[reporting]` `log_file` or on
    standard error: its `reason`, `stage` and `counts` say why
-   ([reason codes](../../docs/operational_status.md#reason-codes)). Without
-   one, such as after a warning starting `operational reporting failed`, look
-   in the run's log for a line starting `attribution run failed`,
-   `attribution run incomplete` or `error: file not found`, or, for an
-   execution, `processing failed for ctx`.
+   ([reason codes](../../docs/operational_status.md#reason-codes)), as does
+   the dashboard's **Failure kinds**. Without one, such as after a warning
+   starting `operational reporting failed`, look in the run's log for a line
+   starting `attribution run failed`, `attribution run incomplete` or
+   `error: file not found`, or, for an execution, `processing failed for ctx`.
 2. At stage `discover`, run the scheduler query by hand, such as `sacct`. For
    `contexts_failed`, `no_output_accepted` or `session_conflict`, check the
    Service and the outputs in that run's log.
@@ -256,7 +279,7 @@ records it could not send are lost.
 
 Open <http://127.0.0.1:13000> for the demo or <http://127.0.0.1:13001> for the
 existing-Service example. In Explore, select **Attribution Prometheus** and use
-the version query above. No operational dashboard is provisioned yet.
+the version query above.
 
 The read-only smoke check verifies both scrape hops, one version for the configured
 Service instance, and actual stored-sample freshness through Grafana. It also
