@@ -14,6 +14,9 @@ from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.types import Source
 from nvidia_attribution_client import ApiException, AttributorInfoV2, IngestSummaryV2, ObservationResponseV2
 
+# Run statistics with every count at zero.
+ZERO_STATS = dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
+
 
 def _wire(info: AttributorInfoV2) -> dict:
     """Return the JSON body the client puts on the wire for `info`.
@@ -920,8 +923,7 @@ def test_conflict_stats_and_summaries_reset_between_runs():
     attr.create_attributor.side_effect = [AttributorConflictError("active-1"), AttributorConflictError("active-2")]
     output = MagicMock()
     pipeline = _make_pipeline(eca, [], attribution=attr, output=output)
-    zero = dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
-    assert pipeline.last_run_stats == zero
+    assert pipeline.last_run_stats == ZERO_STATS
 
     assert pipeline.analyze() == []
 
@@ -949,13 +951,13 @@ def test_conflict_stats_and_summaries_reset_between_runs():
     eca.discover.side_effect = RuntimeError("discovery failed")
     with pytest.raises(RuntimeError, match="discovery failed") as raised:
         pipeline.analyze()
-    assert observer.pass_finished.call_args == call(zero, discovery_complete=False, error=raised.value)
+    assert observer.pass_finished.call_args == call(ZERO_STATS, discovery_complete=False, error=raised.value)
     assert (pipeline.last_run_summaries, pipeline.last_run_discovery_complete) == ([], False)
 
     eca.discover.side_effect = None
     eca.discover.return_value = []
     assert pipeline.analyze() == []
-    assert pipeline.last_run_stats == zero
+    assert pipeline.last_run_stats == ZERO_STATS
     assert pipeline.last_run_summaries == []
 
 

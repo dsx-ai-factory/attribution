@@ -362,11 +362,20 @@ def test_an_interval_that_is_not_a_number_is_left_to_the_sdk_default(tmp_path, r
     assert [push.requests for push in receiver.pushes] == [[1]]
 
 
-def test_a_run_stopped_by_ctrl_c_pushes_how_its_pass_ended_in_its_final_push(tmp_path, receiver):
-    result = _run_cli(tmp_path, CTRL_C_IN_DISCOVERY, {ENDPOINT: receiver.url}, *REPORTING_ARGS)
-    assert result.returncode == -2, result.stderr
-    ended = {"installation": "site-a", "config": "a", "status": "interrupted"}
-    assert _pushed(receiver.metrics, PASSES) == [({**ended, "reason": "", "stage": "discover"}, 1)]
+@pytest.mark.parametrize(
+    ("sacct", "returncode", "status", "reason"),
+    [
+        pytest.param(CTRL_C_IN_DISCOVERY, -2, "interrupted", "", id="ctrl-c"),
+        pytest.param("exit 1", 1, "failed", "discovery_incomplete", id="sacct-exits-1"),
+    ],
+)
+def test_a_run_whose_discovery_does_not_complete_pushes_how_its_pass_ended_in_its_final_push(
+    tmp_path, receiver, sacct, returncode, status, reason
+):
+    result = _run_cli(tmp_path, sacct, {ENDPOINT: receiver.url}, *REPORTING_ARGS)
+    assert result.returncode == returncode, result.stderr
+    ended = {"installation": "site-a", "config": "a", "status": status}
+    assert _pushed(receiver.metrics, PASSES) == [({**ended, "reason": reason, "stage": "discover"}, 1)]
     [(last_finished, _)] = _pushed(receiver.metrics, LAST_FINISHED)
     assert last_finished == ended
     assert _pushed(receiver.metrics, DISCOVERED) == []  # discovery did not complete, so the pass has no such count
