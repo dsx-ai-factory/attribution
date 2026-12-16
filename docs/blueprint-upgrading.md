@@ -447,3 +447,17 @@ An execution context adapter registered outside Blueprint must set
 cleanly, otherwise `False`. Without it, the command raises `AttributeError`
 after the pass, once the outputs have its verdicts, and the configurations
 after it do not run. Before, such an adapter counted as complete.
+
+## kubectl pod logs that are not valid UTF-8
+
+This change affects callers upgrading from versions where
+`KubectlLogsConnector.collect()` raised `UnicodeDecodeError` when Python's
+default text encoding could not decode a pod's `kubectl logs` output or error
+text. The Blueprint orchestrator then recorded the collection as `error` with
+no observations from any pod of the context.
+
+`collect()` now decodes that text as UTF-8, as
+[Kubectl Pod Logs](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/CONFIGURATION.md#kubectl-pod-logs)
+describes, and no longer raises `UnicodeDecodeError`. Where Python's default
+text encoding is not UTF-8, text that it decoded without an error before can
+now differ.
