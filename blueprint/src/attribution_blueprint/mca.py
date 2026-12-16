@@ -139,10 +139,13 @@ def _cli_path(path: list[str]) -> str:
 
 def _unknown_key_error(tok: str, path: list[str]) -> MCAError:
     """Return the error for `tok`, which is not a key at `path`, without the value of a `key=value` token."""
-    location = _cli_path(path) or "<root>"
-    if "=" in tok:
-        return MCAError(f"unknown --connector key {_masked(tok)!r} at {location}; give the value as the next token")
-    return MCAError(f"unknown --connector key {tok!r} at {location}")
+    hint = "; give the value as the next token" if "=" in tok else ""
+    return MCAError(f"unknown --connector key {_masked(tok)!r} at {_cli_path(path) or '<root>'}{hint}")
+
+
+def _reserved_instance_error(tok: str, path: list[str]) -> MCAError:
+    """Return the error for `tok`, a reserved instance name at `path`, without the value of a `key=value` token."""
+    return MCAError(f"--connector {_cli_path(path)} instance name {_masked(tok)!r} is reserved")
 
 
 def format_mca_help(tokens: list[str]) -> str:
@@ -159,7 +162,7 @@ def format_mca_help(tokens: list[str]) -> str:
         canonical = _resolve_alias(node, tok)
         if canonical is None and "_instances" in node:
             if not tok or tok == "component" or tok.startswith("_"):
-                raise MCAError(f"--connector {_cli_path(path)} instance name {_masked(tok)!r} is reserved")
+                raise _reserved_instance_error(tok, path)
             path.append(tok)
             node = {"_selector": node["_instances"]}
             continue
@@ -259,7 +262,7 @@ def resolve_cli_tokens(tokens: list[str]) -> tuple[tuple[str, ...], str]:
             # descend into a synthesized selector node so further tokens
             # reuse the existing selector resolution path.
             if not tok or tok == "component" or tok.startswith("_"):
-                raise MCAError(f"--connector {_cli_path(path) or '<root>'} instance name {_masked(tok)!r} is reserved")
+                raise _reserved_instance_error(tok, path)
             if i == len(tokens) - 1:
                 raise MCAError(f"--connector {_cli_path(path + [tok])} requires a component selection")
             path.append(tok)
