@@ -91,6 +91,65 @@ docker run --detach --rm \
 wait_for_url "http://127.0.0.1:${service_port}/v2/healthz"
 wait_for_url "http://127.0.0.1:${web_port}/"
 
+END_TO_END_SERVICE_PORT="${service_port}" \
+uv run --project blueprint --frozen python - <<'PY'
+import json
+import os
+import urllib.error
+import urllib.request
+from http.client import HTTPMessage
+from typing import IO
+
+REQUEST_TIMEOUT_SECONDS = 10
+service_url = f"http://127.0.0.1:{os.environ['END_TO_END_SERVICE_PORT']}"
+
+
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect, so a 3xx raises HTTPError with its own status instead of checking another URL."""
+
+    def redirect_request(
+        self, req: urllib.request.Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage, newurl: str
+    ) -> None:
+        """Return no new request, which makes urllib raise HTTPError for the 3xx answer."""
+        return None
+
+
+opener = urllib.request.build_opener(NoRedirectHandler())
+
+
+def read(path: str) -> str:
+    """Return the body of a Service GET that answers 200; exit with the status and body on any other status.
+
+    One request, no retry: uvicorn accepts connections only after the application's startup finishes, and
+    /v2/healthz has already answered. Other failures, such as a refused connection, raise. The timeout applies
+    to each socket operation.
+    """
+    try:
+        with opener.open(f"{service_url}{path}", timeout=REQUEST_TIMEOUT_SECONDS) as response:
+            status, body = response.status, response.read().decode()
+    except urllib.error.HTTPError as error:
+        status, body = error.code, error.read().decode()
+    if status != 200:
+        raise SystemExit(f"Service {path} returned HTTP {status}: {body}")
+    return body
+
+
+read("/livez")
+version = json.loads(read("/readyz"))["version"]
+if not isinstance(version, str) or version == "":
+    raise SystemExit(f"Service /readyz reported no version: {version!r}")
+metrics = read("/metrics").splitlines()
+expected_series = {
+    "nvidia_attribution_service_ready": ["nvidia_attribution_service_ready 1.0"],
+    "nvidia_attribution_service_version_info": [f'nvidia_attribution_service_version_info{{version="{version}"}} 1.0'],
+}
+for name, expected in expected_series.items():
+    actual = [line for line in metrics if line.startswith((f"{name} ", f"{name}{{"))]
+    if actual != expected:
+        raise SystemExit(f"expected Service metrics {expected}, found {actual}")
+print(f"service_live=1 service_ready=1 service_version={version}")
+PY
+
 ATTRIBUTION_TEST_SERVICE_URL="http://127.0.0.1:${service_port}" \
 uv run --project blueprint --frozen --extra dev pytest \
     blueprint/tests/connectors/attribution/test_session_lifecycle.py \
