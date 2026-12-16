@@ -135,7 +135,7 @@ def test_bundled_query_range_replay(mocker, replay, node_label, cluster_label):
     selector = f'{{{cluster_label}="example-cluster", {node_label}=~`node-01|node-02`}}'
     queries = [
         ("query", {"query": f"{INFINIBAND_LINK_DOWN_METRIC}{selector}[1381s]", "time": replay["end"]}),
-        ("query", {"query": f"{CARRIER_DOWN_METRIC}{selector}[1981s]", "time": replay["end"]}),
+        ("query", {"query": f"{CARRIER_DOWN_METRIC}{selector}[1381s]", "time": replay["end"]}),
         ("query_range", {"query": f"increase(ib_roce_adp_retrans{selector}[10m]) > 50"}),
         ("query_range", {"query": f"max by ({node_label}) (up{selector}) == 0"}),
     ]

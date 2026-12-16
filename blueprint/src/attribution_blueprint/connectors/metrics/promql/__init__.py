@@ -50,6 +50,7 @@ def _build(spec: dict, ctx: dict) -> PromQLMetricsConnector:
         cluster_from_context=cluster_from_context,
         node_label=spec.get("node_label", DEFAULT_NODE_LABEL),
         cluster_label=spec.get("cluster_label", DEFAULT_CLUSTER_LABEL),
+        exclude_devices=spec.get("exclude_devices"),
         source=source,
         templates=templates,
         timeout_seconds=timeout,
@@ -67,6 +68,7 @@ _registry.register_component(
         "cluster_from_context": _PARAM,
         "node_label": _PARAM,
         "cluster_label": _PARAM,
+        "exclude_devices": _PARAM,
         "timeout_seconds": _PARAM,
         "step_seconds": _PARAM,
         "auth": {

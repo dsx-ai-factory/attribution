@@ -109,6 +109,60 @@ def test_raw_sample_template_uses_its_processor_for_an_arbitrary_metric(mocker):
     assert "metric_name: example_counter, metric_value: 2," in entry["body"]
 
 
+def test_raw_sample_template_error_raises_or_reports_partial(mocker):
+    bad = mocker.Mock(raise_for_status=mocker.Mock())
+    bad.json.return_value = {"status": "error", "error": "query timeout"}
+    mocker.patch("requests.Session.post", return_value=bad)
+    processor = mocker.Mock(return_value=[])
+    raw_tmpl = RawSampleTemplate("{name}[4m]", processor)
+
+    alone = PromQLMetricsConnector(
+        endpoint="https://prom.example",
+        cluster="example-cluster",
+        templates={Source.NODE_METRICS: {"raw_metric": raw_tmpl}},
+    )
+    with pytest.raises(PromQLStatusError, match="returned status='error'"):
+        alone.collect(_ctx(nodes=("node001",)))
+
+    good = mocker.Mock(raise_for_status=mocker.Mock())
+    good.json.return_value = {
+        "status": "success",
+        "data": {"resultType": "matrix", "result": [{"metric": {"net_host_name": "node001"}, "values": [[1, "2"]]}]},
+    }
+    mocker.patch("requests.Session.post", side_effect=[good, bad])
+    mixed = PromQLMetricsConnector(
+        endpoint="https://prom.example",
+        cluster="example-cluster",
+        templates={Source.NODE_METRICS: {"range_metric": "{name}", "raw_metric": raw_tmpl}},
+    )
+    with pytest.raises(PartialCollectionError, match="query 'raw_metric': returned status='error'") as err:
+        mixed.collect(_ctx(nodes=("node001",)))
+    assert len(err.value.observations) == 1
+
+
+def test_raw_sample_template_skips_empty_and_nodeless_points(mocker):
+    ctx = _ctx(nodes=("node001",))
+    start = ctx["start_time"].timestamp()
+    _mock_response(mocker, [])
+    processor = mocker.Mock(return_value=[ProcessedSample({"device": "eth0"}, start + 30, 1)])
+    conn = PromQLMetricsConnector(
+        endpoint="https://prom.example",
+        cluster="example-cluster",
+        templates={Source.NODE_METRICS: {"raw_metric": RawSampleTemplate("{name}[4m]", processor)}},
+    )
+    assert conn.collect(ctx) == []
+
+
+@pytest.mark.parametrize("bad_regex", ["[unclosed", 123])
+def test_invalid_exclude_devices_raises_mca_error(bad_regex):
+    with pytest.raises(MCAError, match="promql.exclude_devices="):
+        PromQLMetricsConnector(
+            endpoint="https://prom.example",
+            cluster="example-cluster",
+            exclude_devices=bad_regex,
+        )
+
+
 def test_node_regex_does_not_backslash_escape_hyphens(mocker):
     post = _mock_response(mocker, [])
     conn = PromQLMetricsConnector(

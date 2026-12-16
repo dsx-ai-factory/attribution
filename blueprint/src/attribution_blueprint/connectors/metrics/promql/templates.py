@@ -28,11 +28,11 @@ _NODE_SELECTOR = '{name}{{{cluster_label}="{cluster}", {node_label}=~`{nodes}`}}
 
 TEMPLATES: dict[Source, dict[str, str | RawSampleTemplate]] = {
     Source.NODE_METRICS: {
-        INFINIBAND_LINK_DOWN_METRIC: link_state_template(_NODE_SELECTOR, metric=INFINIBAND_LINK_DOWN_METRIC),
+        INFINIBAND_LINK_DOWN_METRIC: link_state_template(_NODE_SELECTOR),
         # attribution_lib node_metrics_rules treats this as the second
         # LINK_DOWN_EAST_WEST signal alongside node_infiniband_link_downed_total;
         # without this template the carrier-down symptom path never fires.
-        CARRIER_DOWN_METRIC: link_state_template(_NODE_SELECTOR, metric=CARRIER_DOWN_METRIC),
+        CARRIER_DOWN_METRIC: link_state_template(_NODE_SELECTOR),
         # increase() is correct for counters; delta() returns wrong values when
         # scrape intervals are uneven (Prometheus docs warn against delta on
         # counters).

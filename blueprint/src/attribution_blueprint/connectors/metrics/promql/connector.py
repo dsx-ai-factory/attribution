@@ -114,12 +114,21 @@ class PromQLMetricsConnector:
         step_seconds: int = DEFAULT_STEP_SECONDS,
         node_label: str = DEFAULT_NODE_LABEL,
         cluster_label: str = DEFAULT_CLUSTER_LABEL,
+        exclude_devices: str | None = None,
     ):
         if source not in templates:
             raise ValueError(f"no templates registered for source {source}")
         for setting, label in (("node_label", node_label), ("cluster_label", cluster_label)):
             if not isinstance(label, str) or not _LABEL_IDENTIFIER.fullmatch(label):
                 raise MCAError(f"promql.{setting}={label!r} must match [a-zA-Z_][a-zA-Z0-9_]*")
+        self._exclude_devices: re.Pattern[str] | None = None
+        if exclude_devices is not None and exclude_devices != "":
+            if not isinstance(exclude_devices, str):
+                raise MCAError(f"promql.exclude_devices={exclude_devices!r} must be a regex string")
+            try:
+                self._exclude_devices = re.compile(exclude_devices)
+            except re.error as e:
+                raise MCAError(f"promql.exclude_devices={exclude_devices!r} is not a valid regex: {e}") from e
         self._source = source
         self._templates = templates[source]
         self._endpoint = endpoint.rstrip("/")
@@ -225,6 +234,12 @@ class PromQLMetricsConnector:
             }
         ]
 
+    def _is_excluded_device(self, labels: Mapping[str, str]) -> bool:
+        if self._exclude_devices is None:
+            return False
+        device = labels.get(DEFAULT_COMPONENT_LABEL)
+        return isinstance(device, str) and self._exclude_devices.fullmatch(device) is not None
+
     def _query_raw_samples(
         self, name: str, query: str, *, processor: RawSampleProcessor, start: datetime, end: datetime, cluster: str
     ) -> list[PrometheusMetricEntry]:
@@ -248,7 +263,7 @@ class PromQLMetricsConnector:
                 node_label=self._node_label,
                 cluster_label=self._cluster_label,
             )
-            if (node := labels.get(self._node_label))
+            if (node := labels.get(self._node_label)) and not self._is_excluded_device(labels)
         ]
 
     def _query_range(
@@ -277,6 +292,8 @@ class PromQLMetricsConnector:
                 # parses one out of a metric body. Aggregations that drop
                 # the node label are unattributable; skip rather than emit
                 # unscoped points.
+                continue
+            if self._is_excluded_device(labels):
                 continue
             # Templates that aggregate (e.g. `max by (<node label>) (...)`)
             # drop the cluster label, so fall back to the queried

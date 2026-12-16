@@ -1397,6 +1397,7 @@ Fields:
 | `cluster_from_context` | No | When `true`, a non-empty `cluster` on the execution context replaces `cluster` for that context's queries. Defaults to `false`. |
 | `node_label`      | No       | Label containing node names, used in queries and results. Defaults to `net_host_name`.                                   |
 | `cluster_label`   | No       | Label containing the cluster name, used in queries and results. Defaults to `s_cluster`.                                |
+| `exclude_devices` | No       | Full-string regular expression matched against the `device` label to skip interfaces such as SR-IOV virtual functions.  |
 | `auth.type`       | No       | Optional. If present, `token` or `mtls`; same auth fields as Loki. Omit the `auth` block for unauthenticated endpoints. |
 | `step_seconds`    | No       | Query step size. Defaults to `60`.                                                                                      |
 | `timeout_seconds` | No       | HTTP timeout. Defaults to `60.0`.                                                                                       |
@@ -1411,11 +1412,10 @@ the connector uses the queried cluster value for the observation.
 
 For the two built-in link-down checks, the connector reads raw samples and
 reports changes observed in the last 13 minutes of the job. Both samples must
-be in the job, from the same series, and no more than 10 minutes apart. For
-carrier-down, the series must match the highest sample count on the same
-scrape target in the 20 minutes up to and including the observed change. A
-lower count can indicate an interface handoff. Targets are separated by
-cluster, node, `job`, and `instance` labels.
+be in the job, from the same series, and no more than 10 minutes apart. Set
+`exclude_devices` to a full-string regular expression when a cluster has
+transient or non-RDMA interfaces (for example, SR-IOV virtual functions handed
+to pods) whose `device` label should be skipped.
 
 When one deployment receives execution contexts from several clusters, for
 example through [`[eca.kafka]`](#ecakafka) events that carry `data.cluster`, set
