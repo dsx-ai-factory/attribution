@@ -617,5 +617,20 @@ def _resource_in_attempt(
     if observed_restart is not None and observed_restart != restart_attempt:
         return False
     status = snapshot.get("status") or {}
-    timestamp = status.get("startTime") or snapshot.get("observedAt")
+    # A plain Pod is created before its Workload is admitted, so its creation time falls outside the attempt.
+    timestamp = status.get("startTime") or _pod_scheduled_time(status) or snapshot.get("observedAt")
     return bool(timestamp and _within(timestamp, start, end))
+
+
+def _pod_scheduled_time(status: dict) -> str | None:
+    """Return the time the scheduler bound the Pod, if the status records it."""
+    return next(
+        (
+            condition["lastTransitionTime"]
+            for condition in status.get("conditions") or []
+            if condition.get("type") == "PodScheduled"
+            and condition.get("status") == "True"
+            and condition.get("lastTransitionTime")
+        ),
+        None,
+    )

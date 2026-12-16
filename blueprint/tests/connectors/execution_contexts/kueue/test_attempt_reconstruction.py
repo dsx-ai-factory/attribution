@@ -1543,6 +1543,52 @@ def test_node_loss_without_a_resolvable_node_name_reports_node_fail(retained):
     assert "failed_node" not in context
 
 
+def test_scheduled_plain_pod_without_start_time_keeps_its_placement():
+    """A plain Pod is created before its Workload is admitted. When the kubelet
+    never reports `status.startTime`, only the scheduling time shows that the
+    Pod belongs to the attempt."""
+    workload = {
+        "metadata": {
+            "name": "pod-sample-pod-0a1b2",
+            "namespace": "team-a",
+            "uid": "workload-uid",
+            "ownerReferences": [
+                {
+                    "kind": "Pod",
+                    "name": "sample-pod",
+                    "uid": "pod-uid",
+                    "controller": True,
+                }
+            ],
+        },
+        "status": {
+            "conditions": [_condition("Admitted", "2026-10-14T10:00:00Z")],
+        },
+    }
+    scheduled_pod = {
+        "metadata": {
+            "name": "sample-pod",
+            "namespace": "team-a",
+            "uid": "pod-uid",
+            "creationTimestamp": "2026-10-14T09:59:00Z",
+        },
+        "spec": {"nodeName": "node-a"},
+        "status": {
+            "phase": "Pending",
+            "conditions": [_condition("PodScheduled", "2026-10-14T10:00:05Z")],
+        },
+    }
+
+    context = _context_from_live_resources(
+        workload,
+        [scheduled_pod],
+        datetime(2026, 10, 14, 11, tzinfo=timezone.utc),
+    )
+
+    assert context["nodes"] == ["node-a"]
+    assert context["pod_nodes"] == {"sample-pod": "node-a"}
+
+
 def test_same_attempt_unions_retained_and_new_live_failure_evidence(mocker):
     admitted = "2026-10-14T10:00:00Z"
     workload = {
