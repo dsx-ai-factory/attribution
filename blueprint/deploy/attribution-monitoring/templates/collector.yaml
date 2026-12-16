@@ -1,0 +1,112 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+{{- if .Values.collector.enabled }}
+{{- $c := .Values.collector }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-collector
+  namespace: {{ .Release.Namespace }}
+  labels:
+{{ include "attribution-monitoring.labels" . | indent 4 }}
+    app.kubernetes.io/component: collector
+spec:
+  # One replica only: the delta totals live in memory, and replicas would split them.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+{{ include "attribution-monitoring.collectorSelector" . | indent 6 }}
+  template:
+    metadata:
+      labels:
+{{ include "attribution-monitoring.collectorSelector" . | indent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/collector-configmap.yaml") . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: collector
+          image: "{{ $c.image.repository }}:{{ $c.image.tag }}"
+          imagePullPolicy: {{ $c.image.pullPolicy }}
+          args: ["--config=/etc/otelcol/config.yaml"]
+          ports:
+            - {name: otlp-grpc, containerPort: 4317}
+            - {name: otlp-http, containerPort: 4318}
+            - {name: metrics, containerPort: 8889}
+            - {name: health, containerPort: 13133}
+          readinessProbe:
+            httpGet: {path: /, port: health}
+          livenessProbe:
+            httpGet: {path: /, port: health}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+{{ toYaml $c.resources | indent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/otelcol
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}-collector
+{{- with $c.nodeSelector }}
+      nodeSelector:
+{{ toYaml . | indent 8 }}
+{{- end }}
+{{- with $c.tolerations }}
+      tolerations:
+{{ toYaml . | indent 8 }}
+{{- end }}
+---
+# ClusterIP only: Blueprint and the Service push here from inside the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-collector
+  namespace: {{ .Release.Namespace }}
+  labels:
+{{ include "attribution-monitoring.labels" . | indent 4 }}
+    app.kubernetes.io/component: collector
+spec:
+  selector:
+{{ include "attribution-monitoring.collectorSelector" . | indent 4 }}
+  ports:
+    - {name: otlp-grpc, port: 4317, targetPort: otlp-grpc}
+    - {name: otlp-http, port: 4318, targetPort: otlp-http}
+    - {name: metrics, port: 8889, targetPort: metrics}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}-collector
+  namespace: {{ .Release.Namespace }}
+  labels:
+{{ include "attribution-monitoring.monitorLabels" . | indent 4 }}
+spec:
+  selector:
+    matchLabels:
+{{ include "attribution-monitoring.collectorSelector" . | indent 6 }}
+  endpoints:
+    - port: metrics
+      interval: {{ $c.interval }}
+      # Keep the job label Blueprint sets, which separates installations.
+      honorLabels: true
+      honorTimestamps: true
+      trackTimestampsStaleness: true
+      relabelings:
+        # Same job name as the Compose reference; pushed metrics keep their own.
+        - targetLabel: job
+          replacement: attribution-collector
+{{- end }}
