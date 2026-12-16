@@ -555,8 +555,6 @@ def test_cli_recognises_new_runtime_eca_registered_at_runtime(patched_pipeline, 
     from attribution_blueprint.mca_registry import _PARAM
 
     class DummyRuntimeECA:
-        discovery_incomplete = False
-
         def __init__(self, marker: str):
             self.marker = marker
 
@@ -611,8 +609,6 @@ def test_non_slurm_eca_does_not_require_slurm_runtime(patched_pipeline, clean_en
     from attribution_blueprint.mca_registry import _PARAM
 
     class DummyECA:
-        discovery_incomplete = False
-
         def __init__(self, marker: str):
             self.marker = marker
 
@@ -2011,6 +2007,7 @@ def test_multiple_configs_aggregate_conflicts(patched_pipeline, tmp_path, clean_
         pipeline = mocker.Mock()
         pipeline.last_run_stats = run_stats
         pipeline.last_run_summaries = []
+        pipeline.last_run_discovery_complete = True
         pipelines.append(pipeline)
     patched_pipeline.side_effect = pipelines
     info = mocker.patch("attribution_blueprint.cli.logger.info")
@@ -2078,26 +2075,6 @@ def test_incomplete_discovery_returns_failure_even_after_output_succeeds(patched
     patched_pipeline.return_value.last_run_discovery_complete = False
     assert cli.main(["--connector", "eca", "slurm", "ids", "1"]) == 1
     patched_pipeline.return_value.analyze.assert_called_once()
-
-
-def test_an_adapter_without_discovery_incomplete_fails_its_pass_before_any_verdict_and_stops_the_later_configurations(
-    clean_env, monkeypatch, tmp_path, mocker, capsys
-):
-    from types import SimpleNamespace
-
-    from .test_orchestrator import _ListOutput, _make_ctx, _make_pipeline
-
-    monkeypatch.chdir(tmp_path)
-    output = _ListOutput()
-    pipeline = _make_pipeline(SimpleNamespace(discover_by_ids=lambda ids: [_make_ctx("1")]), [], output=output)
-    orchestrator = mocker.patch.object(cli, "AttributionOrchestrator", return_value=pipeline)
-    for name in ["first", "second"]:
-        (tmp_path / f"{name}.toml").write_text('[eca.slurm]\nids = "1"\n')
-
-    assert cli.main(["--config", "first.toml", "--config", "second.toml"]) == 1
-
-    assert (output.entries, orchestrator.call_count) == ([], 1)  # the second configuration never ran
-    assert "has no attribute 'discovery_incomplete'" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

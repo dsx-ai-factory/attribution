@@ -891,6 +891,24 @@ def test_a_pass_with_incomplete_discovery_ends_failed_at_discover_with_discovere
     }
 
 
+def test_an_adapter_without_discovery_incomplete_fails_its_pass_before_any_verdict_and_stops_the_later_configurations(
+    cli_env, tmp_path, mocker
+):
+    run = _StubbedRun(mocker, tmp_path / "configs", {"a": WINDOW, "b": WINDOW}, RECORDS, {})
+    del run.stubs.eca.discovery_incomplete
+
+    assert cli.main(run.argv) == 1
+
+    run.stubs.output.write.assert_not_called()
+    assert len(run.passes) == 1  # the second configuration never ran
+    assert _pass_end(tmp_path / "records.jsonl") == {
+        "status": "failed",
+        "stage": "discover",
+        "reason": {"code": "exception", "details": {"error_type": "AttributeError"}},
+        "counts": {"discovered": None, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
+    }
+
+
 def test_a_pass_counts_each_started_execution_once_by_how_it_ended(cli_env, tmp_path, mocker):
     assert _stubbed_pass(mocker, tmp_path, _mixed_outcomes(), IDS) == 0
 
