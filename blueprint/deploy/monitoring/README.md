@@ -19,10 +19,11 @@ require no GPU, scheduler, Kafka or NVIDIA-internal services.
 This slice provides configurations, a smoke check and recovery tests—not a
 production monitoring platform. On Kubernetes, use the
 [attribution-monitoring chart](../attribution-monitoring/README.md) instead.
-Operational dashboards, alerts, Blueprint logs and records, and
-processing/evidence/output-delivery signals remain follow-ups.
+Operational dashboards, alerts, Blueprint logs and records, and per-execution
+processing, evidence and output-delivery signals remain follow-ups.
 Blueprint reports connector requests, errors and durations, which show activity,
-and, with `[reporting]` on, when each pass started and how it ended.
+and, with `[reporting]` on, when each pass started and how it ended, with its
+duration and counts.
 
 ## Connect your existing monitoring
 

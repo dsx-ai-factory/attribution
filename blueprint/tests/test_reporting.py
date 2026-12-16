@@ -27,13 +27,24 @@ from attribution_blueprint.connectors.attribution import AttributorConflictError
 from attribution_blueprint.connectors.execution_contexts.slurm import SlurmExecutionContextAdapter
 from attribution_blueprint.kubernetes.client import KubernetesClientError
 from attribution_blueprint.mca import build_config
-from attribution_blueprint.operational_metrics import RetainedGauge
-from attribution_blueprint.operations import OperationalRecord
+from attribution_blueprint.operational_metrics import PassMetrics, RetainedGauge
+from attribution_blueprint.operations import Count, OperationalRecord
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.reporting import RecordLog, RecordLogs
 from attribution_blueprint.types import Source
 
-from .test_metrics_push import LAST_FINISHED, LAST_STARTED, PASS_UNITS, PASSES, _run_cli
+from .test_metrics_push import (
+    DISCOVERED,
+    FINISHED,
+    LAST_DURATION,
+    LAST_FINISHED,
+    LAST_STARTED,
+    PASS_UNITS,
+    PASSES,
+    STARTED,
+    SUCCEEDED,
+    _run_cli,
+)
 from .test_operations_credentials import PASSWORD
 from .test_operations_records import TOKEN
 from .test_orchestrator import _make_attribution_mock, _make_ctx, _make_obs
@@ -111,6 +122,19 @@ def _points(reader, name, **labels):
         for point in metric.data.data_points
         if labels.items() <= point.attributes.items()
     ]
+
+
+def _counts_shown(reader, installation: str) -> dict[str, float]:
+    """Return the value of each count gauge of ``installation`` by its count name, and of finished by outcome."""
+    gauges = {"discovered": DISCOVERED, "started": STARTED, "succeeded": SUCCEEDED}
+    shown = {
+        count: point.value
+        for count, name in gauges.items()
+        for point in _points(reader, name, installation=installation)
+    }
+    return shown | {
+        point.attributes["outcome"]: point.value for point in _points(reader, FINISHED, installation=installation)
+    }
 
 
 class _FullDisk(FileIO):
@@ -1111,6 +1135,13 @@ def test_pass_metrics_carry_only_bounded_labels_and_no_identifier_or_unlabelled_
         {**pass_labels, "status": "succeeded", "reason": "", "stage": ""},
         pass_labels,
         {**pass_labels, "status": "succeeded"},
+        pass_labels,
+        pass_labels,
+        pass_labels,
+        {**pass_labels, "outcome": "attributed"},
+        {**pass_labels, "outcome": "failed"},
+        {**pass_labels, "outcome": "conflicted"},
+        pass_labels,
     ]
 
 
@@ -1130,7 +1161,7 @@ def test_a_pass_whose_records_are_built_but_cannot_be_written_still_sets_its_pas
     cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, {}).argv)
 
     assert cli_env.warnings[-1] == "operational reporting dropped records: 2 (config: p)"
-    assert [len(_points(reader, name, installation="unwritten")) for name in PASS_UNITS] == [1, 1, 1]
+    assert [len(_points(reader, name, installation="unwritten")) for name in PASS_UNITS] == [1, 1, 1, 1, 1, 1, 3, 1]
 
 
 def test_two_passes_with_different_statuses_keep_the_end_time_of_each_status_and_the_start_time_of_the_second(
@@ -1145,3 +1176,29 @@ def test_two_passes_with_different_statuses_keep_the_end_time_of_each_status_and
     [succeeded] = _points(reader, LAST_FINISHED, installation="two-passes", status="succeeded")
     [failed] = _points(reader, LAST_FINISHED, installation="two-passes", status="failed")
     assert succeeded.value <= between <= started.value <= failed.value
+
+
+def test_a_pass_sets_the_count_gauges_to_the_counts_of_its_record(cli_env, reader, tmp_path, mocker):
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": IDS}, _reporting("counts"), _mixed_outcomes()).argv)
+
+    shown = {"discovered": 4, "started": 4, "attributed": 2, "succeeded": 1, "failed": 1, "conflicted": 1}
+    assert _counts_shown(reader, "counts") == shown
+
+
+def test_the_duration_gauge_of_a_pass_is_the_duration_ms_of_its_record_in_seconds(reader):
+    record = {"status": "succeeded", "counts": dict.fromkeys(Count, 0), "duration_ms": 1500}
+
+    PassMetrics(installation="duration", config="p").finished(record)
+
+    assert [point.value for point in _points(reader, LAST_DURATION, installation="duration")] == [1.5]
+
+
+def test_a_pass_with_incomplete_discovery_shows_its_own_counts_and_no_discovered_count_of_an_earlier_pass(
+    cli_env, reader, tmp_path, mocker
+):
+    section = _reporting("incomplete-after")
+    cli.main(_StubbedRun(mocker, tmp_path / "first", {"p": IDS}, section, _mixed_outcomes()).argv)
+    cli.main(_StubbedRun(mocker, tmp_path / "second", {"p": WINDOW}, section, {"eca.discovery_incomplete": True}).argv)
+
+    shown = {"started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0}  # not the totals of both
+    assert _counts_shown(reader, "incomplete-after") == shown

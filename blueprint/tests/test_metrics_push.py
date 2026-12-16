@@ -37,8 +37,24 @@ CTRL_C_IN_DISCOVERY = "kill -INT $PPID; sleep 5"
 PASSES = "attribution.passes"
 LAST_STARTED = "attribution.pass.last_started.timestamp"
 LAST_FINISHED = "attribution.pass.last_finished.timestamp"
+LAST_DURATION = "attribution.pass.last_duration"
+DISCOVERED = "attribution.contexts.discovered"
+STARTED = "attribution.contexts.started"
+FINISHED = "attribution.contexts.finished"
+SUCCEEDED = "attribution.contexts.succeeded"
 # The unit that the configuration guide gives each pass metric.
-PASS_UNITS = {PASSES: "{pass}", LAST_STARTED: "s", LAST_FINISHED: "s"}
+PASS_UNITS = {
+    PASSES: "{pass}",
+    LAST_STARTED: "s",
+    LAST_FINISHED: "s",
+    LAST_DURATION: "s",
+    DISCOVERED: "{context}",
+    STARTED: "{context}",
+    FINISHED: "{context}",
+    SUCCEEDED: "{context}",
+}
+# The arguments that turn reporting on for the configuration a.toml.
+REPORTING_ARGS = ("--config", "a.toml", "--connector", "reporting", "installation_id", "site-a")
 # Standard settings: the endpoints must not redirect the push, and the resource must carry the operator's attributes.
 STANDARD_SETTINGS = {
     "OTEL_EXPORTER_OTLP_ENDPOINT": "http://other.invalid:4318",
@@ -347,14 +363,32 @@ def test_an_interval_that_is_not_a_number_is_left_to_the_sdk_default(tmp_path, r
 
 
 def test_a_run_stopped_by_ctrl_c_pushes_how_its_pass_ended_in_its_final_push(tmp_path, receiver):
-    reporting = ("--config", "a.toml", "--connector", "reporting", "installation_id", "site-a")
-    result = _run_cli(tmp_path, CTRL_C_IN_DISCOVERY, {ENDPOINT: receiver.url}, *reporting)
+    result = _run_cli(tmp_path, CTRL_C_IN_DISCOVERY, {ENDPOINT: receiver.url}, *REPORTING_ARGS)
     assert result.returncode == -2, result.stderr
     ended = {"installation": "site-a", "config": "a", "status": "interrupted"}
     assert _pushed(receiver.metrics, PASSES) == [({**ended, "reason": "", "stage": "discover"}, 1)]
     [(last_finished, _)] = _pushed(receiver.metrics, LAST_FINISHED)
     assert last_finished == ended
+    assert _pushed(receiver.metrics, DISCOVERED) == []  # discovery did not complete, so the pass has no such count
+
+
+def test_a_short_run_pushes_every_pass_metric_with_its_unit_and_the_counts_and_duration_of_its_pass_at_exit(
+    tmp_path, receiver
+):
+    result = _run_cli(tmp_path, "exit 0", {ENDPOINT: receiver.url}, *REPORTING_ARGS)  # sacct finds no job: no work
+    assert result.returncode == 0, result.stderr
+    labels = {"installation": "site-a", "config": "a"}
     assert {metric.name: metric.unit for metric in receiver.metrics if metric.name in PASS_UNITS} == PASS_UNITS
+    assert _pushed(receiver.metrics, PASSES) == [({**labels, "status": "no_work", "reason": "", "stage": ""}, 1)]
+    zero = [(labels, 0)]
+    assert [_pushed(receiver.metrics, name) for name in (DISCOVERED, STARTED, SUCCEEDED)] == [zero, zero, zero]
+    assert _pushed(receiver.metrics, FINISHED) == [
+        ({**labels, "outcome": "attributed"}, 0),
+        ({**labels, "outcome": "failed"}, 0),
+        ({**labels, "outcome": "conflicted"}, 0),
+    ]
+    [(duration_labels, duration)] = _pushed(receiver.metrics, LAST_DURATION)
+    assert (duration_labels, duration > 0) == (labels, True)
 
 
 def test_a_run_without_reporting_pushes_no_pass_metric(tmp_path, receiver):

@@ -4,6 +4,7 @@
 """Check connector measurements without contacting a backend."""
 
 import io
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -298,6 +299,7 @@ import os
 import socket
 from urllib.request import ProxyHandler, build_opener
 from attribution_blueprint.operational_metrics import PassMetrics
+from attribution_blueprint.operations import Count
 from attribution_blueprint.reporting import RecordLog
 from attribution_blueprint.telemetry import (
     QueryTruncation,
@@ -324,7 +326,7 @@ record_series("scrape_test", "read", 2)
 RecordLog(None).drop(RuntimeError())
 pass_metrics = PassMetrics(installation="site-a", config="hourly")
 pass_metrics.started()
-pass_metrics.finished({"status": "no_work"})
+pass_metrics.finished({"status": "no_work", "counts": dict.fromkeys(Count, 0), "duration_ms": 1500})
 with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/metrics", timeout=5) as response:
     print(response.read().decode())
 """,
@@ -351,8 +353,13 @@ with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/metrics", tim
         "attribution_passes_total",
         "attribution_pass_last_started_timestamp_seconds",
         "attribution_pass_last_finished_timestamp_seconds",
+        "attribution_pass_last_duration_seconds",
+        "attribution_contexts_discovered",
+        "attribution_contexts_started",
+        "attribution_contexts_finished",
+        "attribution_contexts_succeeded",
     ):
-        assert name in result.stdout
+        assert re.search(rf"^{name}[{{ ]", result.stdout, flags=re.M), name  # a series of exactly this name
     # the drop counter's HELP text
     assert "Operational records that were invalid or could not be built or written." in result.stdout
     assert 'connector="scrape_test"' in result.stdout
