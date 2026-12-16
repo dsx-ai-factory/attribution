@@ -914,7 +914,7 @@ def test_analyze_continues_when_create_attributor_raises(error, failed, conflict
 
 
 def test_conflict_stats_and_summaries_reset_between_runs():
-    eca = MagicMock()
+    eca = MagicMock(discovery_incomplete=False)
     eca.discover.return_value = [_make_ctx("1"), _make_ctx("2")]
     attr = _make_attribution_mock()
     attr.create_attributor.side_effect = [AttributorConflictError("active-1"), AttributorConflictError("active-2")]
@@ -938,6 +938,7 @@ def test_conflict_stats_and_summaries_reset_between_runs():
     attr.create_attributor.return_value = "owned-1"
     assert len(pipeline.analyze()) == 1
     assert pipeline.last_run_stats == dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0)
+    assert pipeline.last_run_discovery_complete is True
     assert len(pipeline.last_run_summaries) == 1
     assert "attributor_id" not in pipeline.last_run_summaries[0]
     attr.delete_attributor.assert_called_once_with("owned-1")
@@ -949,6 +950,7 @@ def test_conflict_stats_and_summaries_reset_between_runs():
         pipeline.analyze()
     zero = dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
     assert (observer.pass_finished.call_args.args, pipeline.last_run_summaries) == ((zero,), [])
+    assert pipeline.last_run_discovery_complete is False
 
     eca.discover.side_effect = None
     eca.discover.return_value = []

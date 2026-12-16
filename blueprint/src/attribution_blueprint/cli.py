@@ -280,7 +280,7 @@ def _run_config(
         config.outputs,
         dump_observations_dir=Path(dump_observations) if dump_observations else None,
         gpus_per_node=config.gpus_per_node,
-        observer=pass_observer(config.reporting, logs, config_name, config.execution_context_adapters),
+        observer=pass_observer(config.reporting, logs, config_name),
     )
 
     try:
@@ -303,7 +303,7 @@ def _run_config(
         aggregate_runs.append((stats, summaries))
     # Kafka can return committed contexts despite a later commit/close failure.
     # Process those contexts, then surface the incomplete discovery.
-    incomplete = any(adapter.discovery_incomplete for adapter in config.execution_context_adapters)
+    incomplete = not pipeline.last_run_discovery_complete
     # With nothing discovered, the summary would claim a complete run that found no contexts.
     if attempted > 0 or not incomplete:
         _write_run_summary(stats, summaries)

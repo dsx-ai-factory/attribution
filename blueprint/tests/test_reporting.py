@@ -676,7 +676,7 @@ class _StubbedRun:
     """One CLI run of ``configs`` on the real orchestrator, with stub connectors.
 
     Each connector is a child of one mock, so ``mock_calls`` keeps every call to a connector in order. The
-    configuration's ``reporting`` and the CLI's check for incomplete discovery stay real.
+    configuration's ``reporting`` and the orchestrator's check for incomplete discovery stay real.
     """
 
     def __init__(
@@ -784,31 +784,18 @@ def test_duration_ms_is_the_monotonic_time_from_the_pass_started_record_to_the_e
 ):
     clock = mocker.patch.object(reporting, "monotonic_ns", return_value=10**9)
     log = RecordLog(str(tmp_path / "records.jsonl"))
-    reporter = reporting.PassReporter(reporting.ReportingSettings(installation_id="site-a"), log, "hourly", [])
+    reporter = reporting.PassReporter(reporting.ReportingSettings(installation_id="site-a"), log, "hourly")
 
     stats = dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
     clock.return_value = 5 * 10**9
     reporter.pass_started()
-    reporter.discovered(stats)
+    reporter.discovered(complete=True)
     clock.return_value = 5 * 10**9 + 1_500 * 10**6
     reporter.pass_finished(stats)
     log.close()
 
     [finished] = _of_kind(tmp_path / "records.jsonl", "pass_finished")
     assert finished["duration_ms"] == 1500
-
-
-def test_an_adapter_without_discovery_incomplete_is_counted_as_a_drop_instead_of_raising_into_the_pass(
-    tmp_path, warnings_logged
-):
-    log = RecordLog(str(tmp_path / "records.jsonl"))
-    adapters = [object()]  # a custom adapter that does not set discovery_incomplete
-    reporter = reporting.PassReporter(reporting.ReportingSettings(installation_id="site-a"), log, "hourly", adapters)
-
-    reporter.discovered({"attempted": 1})
-
-    assert log.dropped == 1
-    assert warnings_logged == [FIRST_DROP + "AttributeError (config: hourly)"]
 
 
 @pytest.mark.parametrize(

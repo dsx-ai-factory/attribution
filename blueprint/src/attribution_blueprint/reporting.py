@@ -13,12 +13,11 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from io import FileIO
 from time import monotonic_ns
-from typing import TYPE_CHECKING
 
 from loguru import logger
 from opentelemetry import metrics
@@ -40,9 +39,6 @@ from attribution_blueprint.operations import (
     new_record,
     validate_record,
 )
-
-if TYPE_CHECKING:  # a run-time import would register the eca framework early and reorder the MCA help
-    from attribution_blueprint.connectors.execution_contexts import ExecutionContextAdapter
 
 _NS_PER_MS = 10**6
 
@@ -301,23 +297,16 @@ def _config_label(config_name: str | None) -> str | None:
 class PassReporter:
     """Report one pass in operational status records, as the orchestrator tells it: its start and how it ends."""
 
-    def __init__(
-        self,
-        settings: ReportingSettings,
-        log: RecordLog,
-        config_name: str | None,
-        adapters: Sequence["ExecutionContextAdapter"],
-    ) -> None:
+    def __init__(self, settings: ReportingSettings, log: RecordLog, config_name: str | None) -> None:
         self._settings = settings
         self._log = log
         log.add_config(config_name)
         self._config = _config_label(config_name)
         self._pass_id: str | None = None
-        self._adapters = adapters
         self._seq = 0
         self._started_ns = monotonic_ns()
         self._stage = Stage.DISCOVER
-        self._discovered: int | None = None
+        self._discovery_complete = False
 
     def pass_started(self) -> None:
         """Report that the pass started, as its first record."""
@@ -328,13 +317,9 @@ class PassReporter:
         except Exception as error:  # the boundary between reporting and the pass: reporting never stops attribution
             self._log.drop(error)  # logs the error class only, since a traceback can show a rejected value
 
-    def discovered(self, stats: Mapping[str, int]) -> None:
-        """Note how many executions discovery returned, or that it did not complete."""
-        try:
-            incomplete = any(adapter.discovery_incomplete for adapter in self._adapters)
-            self._discovered = None if incomplete else stats["attempted"]
-        except Exception as error:  # the boundary between reporting and the pass, as in pass_started
-            self._log.drop(error)
+    def discovered(self, *, complete: bool) -> None:
+        """Note whether discovery completed."""
+        self._discovery_complete = complete
 
     def entered(self, stage: Stage) -> None:
         """Note the stage of the execution in processing."""
@@ -350,7 +335,7 @@ class PassReporter:
             if error is not None:
                 self._finish("failed", stage=self._stage, reason=error_reason(error_code(error), error), **fields)
                 return
-            if self._discovered is None:  # discovery returned, but did not complete
+            if not self._discovery_complete:  # discovery returned, but did not complete
                 self._finish("failed", stage=Stage.DISCOVER, reason={"code": ReasonCode.DISCOVERY_INCOMPLETE}, **fields)
                 return
             status, code = pass_outcome(stats)
@@ -361,8 +346,9 @@ class PassReporter:
             self._log.drop(reporting_error)
 
     def _pass_counts(self, stats: Mapping[str, int]) -> dict[str, int | None]:
-        """Return the pass's ``counts`` from its run statistics, with ``discovered`` None when it was not measured."""
-        return {name: self._discovered if name is Count.DISCOVERED else stats[name] for name in Count}
+        """Return the pass's ``counts`` from its run statistics, with ``discovered`` None unless discovery completed."""
+        discovered = stats["attempted"] if self._discovery_complete else None
+        return {name: discovered if name is Count.DISCOVERED else stats[name] for name in Count}
 
     def _finish(self, status: str, **fields: object) -> None:
         self._emit(Kind.PASS_FINISHED, status, duration_ms=(monotonic_ns() - self._started_ns) // _NS_PER_MS, **fields)
@@ -383,20 +369,14 @@ class PassReporter:
         self._log.write(record)
 
 
-def pass_observer(
-    settings: ReportingSettings | None,
-    logs: RecordLogs,
-    config_name: str | None,
-    adapters: Sequence["ExecutionContextAdapter"],
-) -> PassObserver:
+def pass_observer(settings: ReportingSettings | None, logs: RecordLogs, config_name: str | None) -> PassObserver:
     """Return the observer that reports a pass of the configuration ``config_name``, or NO_REPORTING if it is off.
 
-    ``adapters`` are the execution context adapters of the pass, which say whether its discovery completed. An
-    observer that reports is for one pass only, so each pass gets its own.
+    An observer that reports is for one pass only, so each pass gets its own.
     """
     if settings is None:
         return NO_REPORTING
-    return PassReporter(settings, logs.get(settings.log_file), config_name, adapters)
+    return PassReporter(settings, logs.get(settings.log_file), config_name)
 
 
 def pass_outcome(stats: Mapping[str, int]) -> tuple[str, ReasonCode | None]:

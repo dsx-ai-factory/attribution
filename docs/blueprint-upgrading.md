@@ -444,9 +444,11 @@ causes the reason names, refer to
 
 An execution context adapter registered outside Blueprint must set
 `discovery_incomplete`: `True` when its last discovery did not complete
-cleanly, otherwise `False`. Without it, the command raises `AttributeError`
-after the pass, once the outputs have its verdicts, and the configurations
-after it do not run. Before, such an adapter counted as complete.
+cleanly, otherwise `False`. Without it, `AttributionOrchestrator.analyze`
+raises `AttributeError` as soon as discovery returns, before it processes any
+execution, so no verdict is written. The command logs the error and exits
+with code 1, and the configurations after it do not run. Before, such an
+adapter counted as complete.
 
 ## Run statistics
 
@@ -456,4 +458,6 @@ after it do not run. Before, such an adapter counted as complete.
 that reads single keys is unaffected. `analyze` now sets every key to `0`,
 and `last_run_summaries` to an empty list, when a pass starts. After a pass
 that raised before discovery returned, they used to keep the values of the
-pass before; now they are `0` and empty.
+pass before; now they are `0` and empty. The new `last_run_discovery_complete`
+is `True` when the discovery of the last pass returned with no adapter
+reporting `discovery_incomplete`, otherwise `False`.

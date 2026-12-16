@@ -19,8 +19,8 @@ class PassObserver(Protocol):
         """The pass started; it discovers its work next."""
         ...
 
-    def discovered(self, stats: Mapping[str, int]) -> None:
-        """Discovery returned ``stats["attempted"]`` contexts; ``stats`` is the orchestrator's ``last_run_stats``."""
+    def discovered(self, *, complete: bool) -> None:
+        """Discovery returned ``last_run_stats["attempted"]`` contexts; ``complete`` says whether it completed."""
         ...
 
     def entered(self, stage: Stage) -> None:
@@ -38,7 +38,7 @@ class _NoReporting:
     def pass_started(self) -> None:
         """Do nothing."""
 
-    def discovered(self, stats: Mapping[str, int]) -> None:
+    def discovered(self, *, complete: bool) -> None:
         """Do nothing."""
 
     def entered(self, stage: Stage) -> None:
