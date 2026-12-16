@@ -6,6 +6,7 @@
 import http.client
 import io
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -346,6 +347,138 @@ def test_configurations_are_connected_and_keep_exposure_local():
     datasource = yaml.safe_load((ROOT / "grafana/datasources.yaml").read_text())["datasources"][0]
     assert datasource["uid"] == smoke.DATASOURCE
     assert datasource["url"] == "http://prometheus:9090"
+    assert {
+        "./grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/attribution.yaml:ro",
+        "./grafana/dashboards:/etc/grafana/dashboards:ro",
+    } <= set(services["grafana"]["volumes"])
+    provider = yaml.safe_load((ROOT / "grafana/dashboards.yaml").read_text())["providers"][0]
+    assert provider["options"]["path"] == "/etc/grafana/dashboards"
+
+
+def test_blueprint_passes_dashboard_reads_the_provisioned_prometheus_through_a_variable():
+    dashboard = json.loads((ROOT / "grafana/dashboards/blueprint-passes.json").read_text())
+    assert dashboard["templating"]["list"][0]["current"]["value"] == smoke.DATASOURCE
+    assert {panel["datasource"]["uid"] for panel in dashboard["panels"]} == {"${datasource}"}
+
+
+needs_promtool = pytest.mark.skipif(shutil.which("promtool") is None, reason="promtool is not installed")
+
+
+def blueprint_passes_panel(title: str) -> dict:
+    dashboard = json.loads((ROOT / "grafana/dashboards/blueprint-passes.json").read_text())
+    return next(panel for panel in dashboard["panels"] if panel["title"] == title)
+
+
+def promtool_panel_test(tmp_path: Path, title: str, series: dict[str, str], eval_time: str, samples: list[dict]):
+    """Run `promtool test rules` on query A of a panel, with every variable matching all and a 1h range."""
+    expr = next(target["expr"] for target in blueprint_passes_panel(title)["targets"] if target["refId"] == "A")
+    expr = expr.replace("$job", ".*").replace("$installation", ".*").replace("$config", ".*")
+    expr = expr.replace("$__range_s", "3600").replace("$__range", "1h")
+    test = {
+        "interval": "1s",  # one series value a second
+        "input_series": [{"series": name, "values": values} for name, values in series.items()],
+        "promql_expr_test": [{"expr": expr, "eval_time": eval_time, "exp_samples": samples}],
+    }
+    path = tmp_path / "panel.test.yaml"
+    path.write_text(yaml.safe_dump({"evaluation_interval": "1s", "tests": [test]}))
+    return subprocess.run(["promtool", "test", "rules", str(path)], capture_output=True, text=True, check=False)
+
+
+def test_executions_panel_shows_minus_one_as_unknown_in_the_discovered_column():
+    panel = blueprint_passes_panel("Executions in the last pass")
+    organize = next(step for step in panel["transformations"] if step["id"] == "organize")
+    assert organize["options"]["renameByName"]["Value #A"] == "discovered"
+    discovered = next(
+        override["properties"]
+        for override in panel["fieldConfig"]["overrides"]
+        if override["matcher"] == {"id": "byName", "options": "discovered"}
+    )
+    mapping = {"type": "value", "options": {"-1": {"text": "unknown", "color": "gray", "index": 0}}}
+    assert {"id": "mappings", "value": [mapping]} in discovered
+
+
+def test_executions_panel_lists_first_the_passes_whose_discovered_count_is_unknown():
+    panel = blueprint_passes_panel("Executions in the last pass")
+    assert panel["options"]["sortBy"] == [{"displayName": "discovered", "desc": False}]
+
+
+@pytest.mark.parametrize(
+    ("title", "rows"), [("Executions in the last pass", 10), ("Failure kinds", 6)], ids=["executions", "failure-kinds"]
+)
+def test_executions_and_failure_kinds_panels_show_every_column_and_their_first_rows_without_scrolling(title, rows):
+    # At 1366 px, a full-width panel beside Grafana's docked menu has about 1000 px for its columns: one for each label
+    # that the queries keep and one for the values of each query. A panel h grid units high is 38 h - 8 px, of which
+    # its title takes 44 px and the header and each row of its table 36 px.
+    panel = blueprint_passes_panel(title)
+    labels = panel["targets"][0]["expr"].split(" by (", 1)[1].split(")", 1)[0].split(", ")
+    assert panel["gridPos"]["w"] == 24
+    assert (len(labels) + len(panel["targets"])) * panel["fieldConfig"]["defaults"]["custom"]["minWidth"] <= 1000
+    assert 38 * panel["gridPos"]["h"] - 8 - 44 >= 36 * (1 + rows)
+
+
+def test_failure_kinds_panel_keeps_its_column_order_whatever_the_selection():
+    organize = next(
+        step for step in blueprint_passes_panel("Failure kinds")["transformations"] if step["id"] == "organize"
+    )
+    order = organize["options"]["indexByName"]
+    assert sorted(order, key=order.get) == ["config", "installation", "job", "status", "reason", "stage", "Value"]
+
+
+@needs_promtool
+@pytest.mark.parametrize(
+    ("eval_time", "discovered"),
+    [("10s", 8), ("66s", -1), ("75s", -1)],
+    ids=["same-push", "at-the-next-push", "after-the-next-push"],
+)
+def test_executions_panel_shows_the_discovered_count_of_the_last_pass_or_unknown(tmp_path, eval_time, discovered):
+    # a and b: a pass that discovered 8 pushes at 10 s; the next, whose discovery did not complete, pushes at 66 s,
+    # between two subquery steps. Each series ends 35 s after its push or, for b's second push, at a failed scrape 5 s
+    # after it. c discovered 0 at 10 s, and d's pass at 10 s did not complete discovery. The panel shows -1 as unknown.
+    series = {
+        'attribution_contexts_discovered{config="a"}': "_x10 8 _x34 stale",
+        'attribution_contexts_started{config="a"}': "_x10 8 _x34 stale _x20 0 _x34 stale",
+        'attribution_contexts_discovered{config="b"}': "_x10 8 _x34 stale",
+        'attribution_contexts_started{config="b"}': "_x10 8 _x34 stale _x20 0 _x4 stale",
+        'attribution_contexts_discovered{config="c"}': "_x10 0 _x34 stale",
+        'attribution_contexts_started{config="c"}': "_x10 0 _x34 stale",
+        'attribution_contexts_started{config="d"}': "_x10 0 _x34 stale",
+    }
+    samples = [
+        {"labels": '{config="a"}', "value": discovered},
+        {"labels": '{config="b"}', "value": discovered},
+        {"labels": '{config="c"}', "value": 0},
+        {"labels": '{config="d"}', "value": -1},
+    ]
+    result = promtool_panel_test(tmp_path, "Executions in the last pass", series, eval_time, samples)
+    assert result.returncode == 0, result.stderr
+
+
+@needs_promtool
+@pytest.mark.parametrize(
+    ("eval_time", "since"),
+    [("69s", 3), ("70s", 4), ("100s", 34)],
+    ids=["before-the-next-subquery-step", "while-its-series-lasts", "after-a-failed-scrape-ends-it"],
+)
+def test_failure_kinds_panel_lists_a_failure_pushed_between_two_subquery_steps(tmp_path, eval_time, since):
+    # A failed pass pushes at 66 s, after the 5 s step at 65 s, and a failed scrape ends its series at 71 s, between
+    # two 15 s steps.
+    series = {'attribution_passes_total{status="failed",reason="missing_file",stage="discover"}': "_x66 1 _x4 stale"}
+    samples = [{"labels": '{reason="missing_file",stage="discover",status="failed"}', "value": since}]
+    result = promtool_panel_test(tmp_path, "Failure kinds", series, eval_time, samples)
+    assert result.returncode == 0, result.stderr
+
+
+@needs_promtool
+def test_failure_kinds_panel_lists_only_the_failures_in_the_time_range(tmp_path):
+    # The 1h range ends at 1h10s. A failed pass pushes at 5 s, before the range, and its series lasts into the range
+    # until 40 s; a partial pass pushes at 12 s, in the range.
+    series = {
+        'attribution_passes_total{status="failed",reason="missing_file",stage="discover"}': "_x5 1 _x34 stale",
+        'attribution_passes_total{status="partial",reason="contexts_failed"}': "_x12 1 _x34 stale",
+    }
+    samples = [{"labels": '{reason="contexts_failed",status="partial"}', "value": 3598}]
+    result = promtool_panel_test(tmp_path, "Failure kinds", series, "1h10s", samples)
+    assert result.returncode == 0, result.stderr
 
 
 def test_blueprint_pushes_are_converted_to_bounded_cumulative_totals_in_their_own_pipeline():

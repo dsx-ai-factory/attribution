@@ -18,10 +18,13 @@ Refer to [README.md](README.md#tests) for commands.
 | Same-address upgrade | Only the new version remains current after cache expiry; the old sample remains historically queryable. |
 | Blueprint push (2026-12-03) | Real CLI runs of `workload-0001` against a disposable Service: totals grow per run and stay separate per `service.namespace`; a run during a Collector outage keeps exit code 0 and finishes in under 15 seconds; a restart starts totals again; expired series have no current value while stored samples remain. |
 | Alert rules (2026-12-16) | `promtool check config` and `promtool test rules` pass with promtool 3.2.1, the pinned Prometheus version, and 3.5.0. With native Collector 0.161.0 and Prometheus 3.2.1 builds of the pinned versions, on loopback ports and with rules evaluated every 15 seconds, the pass metrics reach Prometheus with the names and labels that the rules read, one sample per push. A real run against an unreachable Service ended `failed` with exit code 1, and BlueprintPassFailed fired at the next evaluation; a run killed after two pushes fired BlueprintPassStale 8 minutes after its last push. |
+| Dashboard (2026-12-16 to 2026-12-18) | A native Grafana 12.3.0 build, the pinned version, provisions it from `grafana/dashboards.yaml` beside the Collector and Prometheus builds above, and promtool 3.2.1 parses every panel query. Through Grafana's query API, Duration of the last pass and the started, succeeded and failed counts of Executions in the last pass returned the values of the records of real runs at two installations against a Service run from this checkout; Latest pass, Open passes and Failure kinds were checked on the samples of the alert-rule runs above and, with promtool 3.2.1, on synthetic series. The discovered count was checked with promtool 3.2.1 and 3.5.0 on synthetic series, and through Grafana's query API and in a headless Chrome render on pushes from Blueprint's metrics code to the builds above: after a pass whose discovery did not complete, it showed `unknown`, also right after that pass's push and when the Collector stopped 5 seconds after it. Passes by outcome was checked on such series and pushes, across a Collector restart; the attributed and conflicted counts were only parsed. In a headless Chrome render on 2026-12-18, at 1366 and 1920 pixels wide in light and dark themes, Executions in the last pass and Failure kinds showed every column without scrolling, and Executions in the last pass listed the `unknown` rows first. |
 | Service logs (2026-12-04) | The demonstration Service's startup lines reach Loki 3.7.10 over OTLP/gRPC through the Collector and are read through the provisioned Grafana datasource. |
 | Configurations | Both Compose modes and native Collector/Prometheus/Loki validation, including direct scraping. Earlier live direct-scrape validation also passed. |
 | Offline contracts | Freshness, target scoping/IPv6, safe parsing/errors, retries, profile isolation, private bindings, persistence and pipeline wiring. |
 
+Results (2026-12-18): 93 offline cases and the rule tests passed; `validate.sh`
+and the Docker tests were not run (no Docker).
 Results (2026-12-16): 73 offline cases and the rule tests passed; `validate.sh`
 and the Docker tests were not run (no Docker).
 Results (2026-12-04): 69 offline cases and the CI hook passed; five Docker
@@ -46,5 +49,7 @@ versions differ from CI requirements.
 
 Not validated: production load, remote authentication/TLS, Loki retention
 deletion, Linux host-gateway
-behavior, VictoriaMetrics-specific semantics, alert delivery, Blueprint logs and records, attribution results
+behavior, VictoriaMetrics-specific semantics, alert delivery, the dashboard in a browser other than the discovered count and the layout of
+Executions in the last pass and Failure kinds,
+Blueprint logs and records, attribution results
 or a customer deployment. Service availability is not attribution progress.
