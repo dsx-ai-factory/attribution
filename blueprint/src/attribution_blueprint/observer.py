@@ -20,7 +20,7 @@ class PassObserver(Protocol):
         ...
 
     def discovered(self, *, complete: bool) -> None:
-        """Discovery returned ``last_run_stats["attempted"]`` contexts; ``complete`` says whether it completed."""
+        """Discovery returned; ``complete`` says whether it completed."""
         ...
 
     def entered(self, stage: Stage) -> None:

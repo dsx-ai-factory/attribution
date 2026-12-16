@@ -126,7 +126,7 @@ class AttributionOrchestrator:
         # `last_run_discovery_complete` says whether the run's discovery completed,
         # for callers and the observer: False until discovery returns with no
         # adapter reporting `discovery_incomplete`.
-        self.last_run_discovery_complete = False
+        self.last_run_discovery_complete: bool = False
 
     def analyze(
         self,
@@ -138,9 +138,9 @@ class AttributionOrchestrator:
     ) -> list[dict]:
         """Run one pass, and tell the observer when it starts and when it ends.
 
-        ``last_run_stats`` and ``last_run_summaries`` start empty, and ``last_run_discovery_complete`` False, for each
-        pass. The observer learns of any exception that ends the pass, such as an error, a KeyboardInterrupt or a
-        SystemExit, before the caller does.
+        Each pass first sets every ``last_run_stats`` key to 0, ``last_run_summaries`` to an empty list and
+        ``last_run_discovery_complete`` to False. The observer learns of any exception that ends the pass, such as an
+        error, a KeyboardInterrupt or a SystemExit, before the caller does.
         """
         self.last_run_stats = dict.fromkeys(_RUN_STATS, 0)
         self.last_run_summaries = []
@@ -170,7 +170,6 @@ class AttributionOrchestrator:
                 contexts.extend(eca.discover())
             else:
                 contexts.extend(eca.discover_by_time_range(since, until, nodelist))
-        self.last_run_discovery_complete = not any(eca.discovery_incomplete for eca in self.execution_context_adapters)
 
         collectors = [*self.log_connectors, *self.metrics_connectors]
         results: list[dict] = []
@@ -179,6 +178,7 @@ class AttributionOrchestrator:
         # including in attributor creation or info building — keeps the batch
         # moving.
         self.last_run_stats["attempted"] = len(contexts)
+        self.last_run_discovery_complete = not any(eca.discovery_incomplete for eca in self.execution_context_adapters)
         self.observer.discovered(complete=self.last_run_discovery_complete)
         try:
             for ctx in contexts:
