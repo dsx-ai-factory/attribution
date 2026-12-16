@@ -1,7 +1,8 @@
 # Output Schemas
 
 This guide describes SQLite persistence, [Kafka result events](#kafka-result-events),
-and [what a successful write means](#what-a-successful-write-means) for each output.
+[what a successful write means](#what-a-successful-write-means) for each output,
+and the [write references](#write-references) that a write returns.
 
 The Blueprint SQLite output stores execution contexts and attribution runs in a
 local database. This document records schema version `1`, implemented by the
@@ -283,3 +284,28 @@ depends on the destination:
   [`min.insync.replicas`](https://kafka.apache.org/44/configuration/topic-configs/#topicconfigs_min.insync.replicas)
   sets the minimum number of replicas that must acknowledge. Refer to
   [Delivery behavior](#delivery-behavior) for timeouts and duplicate results.
+
+## Write references
+
+An output's `write()` returns an `OutputReference` that identifies the result
+it wrote, or `None`. An output that can say where it stored the result returns
+a subclass with those fields.
+
+| Output component | `write()` returns |
+| --- | --- |
+| `stdout` | `None`. |
+| `sqlite` | `SQLiteOutputReference`: `id` is the `attribution_run.id` of the stored row, and `execution_context_id` is its `execution_context.id`. |
+| `kafka` | `KafkaOutputReference`: `id` is the CloudEvent `id`, `topic` is the configured topic, and `partition` and `offset` come from the delivery report that acknowledged the record. Either is `None` when the report does not give it, and the record then cannot be found by its position. |
+
+An output raises `DeliveryUncertainError` when it cannot tell whether its
+destination stored the result. Its `reference` identifies that result, or is
+`None` when the error is not about one result. `KafkaDeliveryUncertainError`
+is a `DeliveryUncertainError`. For the uncertain Kafka cases in
+[Delivery behavior](#delivery-behavior), a write's error carries an
+`OutputReference` with only the CloudEvent `id`, and the error from `close()`
+carries `None`.
+
+`OutputReference` and `DeliveryUncertainError` are in
+`attribution_blueprint.connectors.outputs`, and each output's reference class
+is in its own package. The Blueprint orchestrator does not use the returned
+reference.

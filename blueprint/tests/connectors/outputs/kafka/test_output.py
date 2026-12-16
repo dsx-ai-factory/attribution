@@ -8,29 +8,41 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
 
+from attribution_blueprint.connectors.outputs import DeliveryUncertainError, OutputReference
 from attribution_blueprint.connectors.outputs.kafka import (
     KafkaDeliveryUncertainError,
     KafkaOutput,
     KafkaOutputError,
+    KafkaOutputReference,
     _build,
 )
-from attribution_blueprint.exceptions import MCAError
+from attribution_blueprint.exceptions import BlueprintComponentError, MCAError
 
 from ....test_telemetry import points
 
 FIXTURE = Path(__file__).parents[3] / "fixtures" / "kafka_attribution_result.json"
 
 
-class FakeProducer:
-    """Deliver only from flush(), which returns the count of queued records."""
+def delivered(offset, partition=1):
+    """Stand in for the native Message that the client passes to a delivery report, on partition 1 by default."""
+    return SimpleNamespace(partition=lambda: partition, offset=lambda: offset)
 
-    def __init__(self, error=None, deliver=True):
+
+class FakeProducer:
+    """Deliver only from flush(), which returns the count of queued records.
+
+    The Nth delivered record's report carries report(N - 1), by default a Message at offset N - 1.
+    """
+
+    def __init__(self, error=None, deliver=True, report=delivered):
         self.error = error
         self.deliver = deliver
+        self.report = report
         self.queued = []
         self.messages = []
         self.flushes = []
@@ -43,7 +55,7 @@ class FakeProducer:
         if self.deliver:
             for topic, record in self.queued:
                 self.messages.append((topic, record))
-                record["on_delivery"](self.error, None)
+                record["on_delivery"](self.error, self.report(len(self.messages) - 1))
             self.queued.clear()
         return len(self.queued)
 
@@ -106,6 +118,32 @@ def test_result_matches_rfc_and_waits_for_delivery(rfc, context, attribution):
         k: v for k, v in rfc.items() if k not in ("id", "time")
     }
     assert attribution == original
+
+
+@pytest.mark.parametrize(
+    "partition,offset,native,expected",
+    [
+        pytest.param(1, 0, False, (1, 0), id="position"),
+        pytest.param(None, None, False, (None, None), id="no-position"),
+        pytest.param(-1, -1001, True, (None, None), id="native-no-position"),
+    ],
+)
+def test_an_acknowledged_write_returns_the_event_id_and_the_reported_position(
+    partition, offset, native, expected, context, attribution
+):
+    """A report without a position gives None; the native client reports partition -1 and offset -1001 as None."""
+    message = delivered(offset, partition)
+    if native:
+        # 2.13 is the first client release that can build a Message outside a delivery report.
+        message = pytest.importorskip("confluent_kafka", minversion="2.13").Message(
+            topic="results", partition=partition, offset=offset
+        )
+    producer = FakeProducer(report=lambda _offset: message)
+    reference = KafkaOutput(producer=producer, topic="results").write(context, attribution)
+    [(_, record)] = producer.messages
+    assert reference == KafkaOutputReference(
+        json.loads(record["value"])["id"], topic="results", partition=expected[0], offset=expected[1]
+    )
 
 
 @pytest.mark.parametrize(
@@ -221,31 +259,44 @@ def test_new_emit_gets_new_id_and_preserves_string_attempt(context, attribution)
 
 
 @pytest.mark.parametrize(
-    "code,deliver,error_type,match",
+    "code,deliver,error_type,match,uncertain",
     [
-        ("TOPIC_AUTHORIZATION_FAILED", True, "KafkaOutputError", "delivery failed: .*TOPIC_AUTHORIZATION_FAILED"),
-        ("_MSG_TIMED_OUT", True, "KafkaDeliveryUncertainError", "uncertain: .*_MSG_TIMED_OUT"),
-        (None, False, "KafkaDeliveryUncertainError", "delivery unconfirmed"),
+        (
+            "TOPIC_AUTHORIZATION_FAILED",
+            True,
+            "KafkaOutputError",
+            "delivery failed: .*TOPIC_AUTHORIZATION_FAILED",
+            False,
+        ),
+        ("_MSG_TIMED_OUT", True, "KafkaDeliveryUncertainError", "uncertain: .*_MSG_TIMED_OUT", True),
+        (None, False, "KafkaDeliveryUncertainError", "delivery unconfirmed", True),
     ],
     ids=["broker-error", "message-timed-out", "no-report"],
 )
 def test_the_delivery_report_decides_whether_a_write_failed_or_is_uncertain(
-    code, deliver, error_type, match, reader, context, attribution
+    code, deliver, error_type, match, uncertain, reader, context, attribution
 ):
+    """An uncertain write raises DeliveryUncertainError, which a caller catching BlueprintComponentError catches."""
     error = None
     if code is not None:
         native = pytest.importorskip("confluent_kafka")
         error = native.KafkaError(getattr(native.KafkaError, code))
-    output = KafkaOutput(producer=FakeProducer(error, deliver), topic="results")
+    producer = FakeProducer(error, deliver)
+    output = KafkaOutput(producer=producer, topic="results")
     labels = {"connector": "kafka", "operation": "produce", "error.type": error_type}
 
     def errors():
         return sum(point.value for point in points(reader, "kafka", "errors") if point.attributes == labels)
 
     before = errors()
-    with pytest.raises(KafkaOutputError, match=match):
+    with pytest.raises(KafkaOutputError, match=match) as caught:
         output.write(context, attribution)
     assert errors() == before + 1
+    [(_, record)] = producer.messages or producer.queued
+    reference = OutputReference(json.loads(record["value"])["id"])
+    assert isinstance(caught.value, DeliveryUncertainError) is uncertain
+    assert isinstance(caught.value, BlueprintComponentError) is uncertain
+    assert getattr(caught.value, "reference", None) == (reference if uncertain else None)
 
 
 def test_late_report_cannot_acknowledge_next_record(context, attribution):
@@ -266,6 +317,18 @@ def test_late_report_cannot_acknowledge_next_record(context, attribution):
     producer.flush = flush_old
     with pytest.raises(KafkaOutputError, match="unconfirmed"):
         output.write(context, attribution)
+
+
+def test_a_write_after_an_uncertain_one_returns_the_reference_of_its_own_record(context, attribution):
+    """The earlier record's late delivery report, in the same flush, does not become this write's reference."""
+    producer = FakeProducer(deliver=False)
+    output = KafkaOutput(producer=producer, topic="results")
+    with pytest.raises(DeliveryUncertainError):
+        output.write(context, attribution)
+    producer.deliver = True
+    reference = output.write(context, attribution)
+    _, (_, record) = producer.messages
+    assert reference == KafkaOutputReference(json.loads(record["value"])["id"], topic="results", partition=1, offset=1)
 
 
 @pytest.mark.parametrize("operation", ["produce", "flush"])
@@ -318,8 +381,9 @@ def test_close_is_idempotent_and_prevents_reuse(pending, context, attribution):
     if pending:
         with pytest.raises(KafkaOutputError):
             output.write(context, attribution)
-        with pytest.raises(KafkaDeliveryUncertainError, match="pending"):
+        with pytest.raises(KafkaDeliveryUncertainError, match="pending") as caught:
             output.close()
+        assert caught.value.reference is None
     else:
         output.close()
     flushes = len(producer.flushes)
@@ -491,8 +555,10 @@ def test_non_failure_verdicts_with_empty_evidence_are_published(terminal_state, 
 @pytest.mark.parametrize("extra_bytes", [-1, 0])
 def test_encoded_event_size_boundary(extra_bytes, mocker, context):
     """Measure encoded JSON bytes; an event exactly at the limit is permitted."""
-    mocker.patch("attribution_blueprint.connectors.outputs.kafka.connector._event", return_value={"data": "é"})
-    encoded = b'{"data":"\\u00e9"}'
+    mocker.patch(
+        "attribution_blueprint.connectors.outputs.kafka.connector._event", return_value={"id": "event-1", "data": "é"}
+    )
+    encoded = b'{"id":"event-1","data":"\\u00e9"}'
     producer = FakeProducer()
     output = KafkaOutput(producer=producer, topic="results", max_message_bytes=len(encoded) + extra_bytes)
     if extra_bytes < 0:

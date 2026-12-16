@@ -5,12 +5,14 @@ import hashlib
 import json
 import re
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from attribution_blueprint import (
     __version__ as PIPELINE_VERSION,
     mca_registry as _registry,
 )
+from attribution_blueprint.connectors.outputs import OutputReference
 from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.mca_registry import _PARAM
 from attribution_blueprint.result import service_outcome
@@ -175,6 +177,13 @@ def _responsible_nodes_from(attribution: dict | None) -> list[str]:
     return sorted(seen)
 
 
+@dataclass(frozen=True)
+class SQLiteOutputReference(OutputReference):
+    """The stored row's ``attribution_run.id``, as ``id``, and its ``execution_context_id``."""
+
+    execution_context_id: str
+
+
 class SQLiteOutput:
     """Persists execution contexts and attribution runs per docs/output_schema.md.
 
@@ -210,15 +219,21 @@ class SQLiteOutput:
         conn.commit()
         return conn
 
-    def write(self, context: ExecutionContext, attribution: dict) -> None:
-        """Store both rows in one transaction; roll it back on any error, including a failed commit."""
+    def write(self, context: ExecutionContext, attribution: dict) -> SQLiteOutputReference:
+        """Store both rows in one transaction; roll it back on any error, including a failed commit.
+
+        Return the rows' reference only after the transaction commits.
+        """
         if self._conn is None:
             self._conn = self._connect()
         with self._conn:
-            self._insert_rows(self._conn, context, attribution)
+            reference = self._insert_rows(self._conn, context, attribution)
+        return reference
 
-    def _insert_rows(self, conn: sqlite3.Connection, context: ExecutionContext, attribution: dict) -> None:
-        """Upsert the execution context and insert one attribution run, without committing."""
+    def _insert_rows(
+        self, conn: sqlite3.Connection, context: ExecutionContext, attribution: dict
+    ) -> SQLiteOutputReference:
+        """Upsert the execution context and insert one attribution run without committing; return their reference."""
         ctx = dict(context)
         job_id = ctx.get("job_id") or ctx.get("id", "")
         # Connector-supplied: Slurm uses SLUID; Kueue uses its canonical
@@ -307,6 +322,7 @@ class SQLiteOutput:
                 if offset == 999:
                     raise
                 continue
+        return SQLiteOutputReference(run_id, execution_context_id=ec_id)
 
     def close(self) -> None:
         if self._conn is None:
@@ -348,4 +364,4 @@ _registry.register_component(
 )
 
 
-__all__ = ["SQLiteOutput", "SCHEMA_VERSION", "migrate"]
+__all__ = ["SQLiteOutput", "SQLiteOutputReference", "SCHEMA_VERSION", "migrate"]
