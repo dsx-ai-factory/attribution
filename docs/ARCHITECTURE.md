@@ -128,9 +128,9 @@ a pass that the orchestrator reports. The observer learns of the exception that
 ends a pass, if any, before the caller does. An observer must not change the
 pass or raise. When reporting is off, the CLI passes `NO_REPORTING`, whose
 methods do nothing. With a reporting `installation_id` set, it passes an
-observer that writes the operational status records of the pass. Such an
-observer reports one pass only, so the CLI builds an orchestrator and an
-observer for each pass.
+observer that writes the operational status records of the pass and sets its
+pass metrics. Such an observer reports one pass only, so the CLI builds an
+orchestrator and an observer for each pass.
 
 ## Connector frameworks
 
@@ -144,7 +144,7 @@ The Blueprint's configuration model is patterned on Open MPI's Modular Component
 | output | stdout, sqlite, kafka | per-instance component-selector | (none) |
 | attribution | (implicit HTTP client) | flat: service_url, timeout_seconds | (none) |
 | workload | (no components) | flat: gpus_per_node, used to build service v2 node-to-ranks payload | (none) |
-| reporting | (no components) | flat: installation_id, path, log_file; turns on operational status records | (none) |
+| reporting | (no components) | flat: installation_id, path, log_file; turns on operational status records and pass metrics | (none) |
 
 Three configuration surfaces feed one canonical settings tree: CLI flags (`--connector eca slurm ids "1,5,7"`), env vars (`NVAB_ECA_SLURM_IDS=...`), and TOML (`[eca.slurm]` with `ids = "1,5,7"`). Precedence: CLI > env > TOML > defaults.
 

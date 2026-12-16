@@ -791,6 +791,81 @@ On the [built-in scrape endpoint](#built-in-scrape-endpoint) they are
 `attribution_reporting_dropped_total` and
 `attribution_reporting_last_dropped_timestamp_seconds`.
 
+#### Signals that reporting reuses
+
+The records and metrics of a pass build on the processing counters and logs
+that Blueprint already has, and do not count the same thing twice:
+
+| Existing signal | What it gives | Pass records and metrics |
+| --- | --- | --- |
+| `AttributionOrchestrator.last_run_stats` | The counts of the executions of each pass, which also decide the exit code | Give these counts as `counts`, with its `attempted` as `discovered` when discovery completed |
+| `AttributionOrchestrator.last_run_discovery_complete` | Whether discovery completed, which the CLI also uses for its exit code | Give `discovered` as [`null`](./operational_status.md#unmeasured-counts) when it is false, and decide how the pass ends with it, as [How Blueprint ends a pass](./operational_status.md#how-blueprint-ends-a-pass) says |
+| [Connector metrics](#connector-metrics), such as `attribution.connector.requests` | Requests, successes and errors of each connector | Leave them unchanged, beside the pass metrics |
+| `attribution.reporting.dropped` and `attribution.reporting.last_dropped.timestamp` | Records that reporting dropped | Keep their names and values |
+| The `Attribution complete: N/M execution contexts succeeded.` line logged after a pass whose discovery returned executions. With more than one configuration, when none fails and their discovery returned executions, the command then logs one more with the totals of its passes | The executions that discovery returned (`M`) and those that succeeded (`N`) | Leave it unchanged. When discovery completed, `M` is `discovered` and `N` is `succeeded` of the pass. The line with the totals maps to no single pass |
+
+#### Pass metrics
+
+With reporting and [metrics](#connector-metrics) on, Blueprint also records
+when each pass started and how it ended. It updates these metrics right after
+each `pass_started` and `pass_finished` record; a record that cannot be built
+updates none. With reporting off, Blueprint records none of them. They need
+reporting because their `installation` label is the
+[`installation_id`](#reporting) that reporting requires, which keeps
+installations that push to one receiver apart even when they share a
+`service.namespace`.
+
+| Metric | Type | Unit | Labels | Meaning |
+| --- | --- | --- | --- | --- |
+| `attribution.passes` | Counter | `{pass}` | `installation`, `config`, `status`, `reason`, `stage` | Passes that ended, by how their `pass_finished` record says they ended |
+| `attribution.pass.last_started.timestamp` | Gauge | `s` | `installation`, `config` | Unix time a pass of the configuration last started |
+| `attribution.pass.last_finished.timestamp` | Gauge | `s` | `installation`, `config`, `status` | Unix time a pass of the configuration last ended with this status |
+
+On the built-in scrape endpoint they are `attribution_passes_total`,
+`attribution_pass_last_started_timestamp_seconds` and
+`attribution_pass_last_finished_timestamp_seconds`.
+
+| Label | Value |
+| --- | --- |
+| `installation` | The `installation_id` of the records |
+| `config` | The `config` of the records. They have none without a configuration file, or when its name is not a label |
+| `status` | The status of the `pass_finished` record, as [How a pass ends](./operational_status.md#how-a-pass-ends) defines it |
+| `reason` | The [reason code](./operational_status.md#reason-codes) of the `pass_finished` record |
+| `stage` | The [stage](./operational_status.md#stages) of the `pass_finished` record |
+
+`config`, `reason` and `stage` are empty when the records have none, such as
+`reason` for a pass that succeeded. Prometheus treats an empty label as absent,
+so `reason=""` selects the passes without a reason code.
+
+The metrics carry no `path`, pass ID or other value that changes from run to
+run; the records carry those. Each installation and configuration has one
+`last_started` series, one `last_finished` series for each status its passes
+ended with, and one `passes` series for each status, reason and stage that
+occurred together. Passes of one installation and configuration share these
+series whatever their `path`, and so do configurations of one installation
+whose records have no `config`, or that have the same file name.
+
+To read them:
+
+- The last pass that succeeded is the `last_finished` series with
+  `status="succeeded"`. The latest outcome of any status is the `last_finished`
+  series of the configuration with the highest value.
+- A pass that started and has not ended has a `last_started` later than every
+  `last_finished` of its configuration.
+- While the process runs, also while a pass hangs, the gauges it set are in
+  every scrape and every push. A killed process sends nothing more, so its pass
+  never ends in the metrics: the scrape target is down, or no more values are
+  pushed.
+- A pushed series has a value only for a while after each push. Query it with
+  `last_over_time(...[<period>])`, with a period longer than the
+  [push interval](#push-to-an-otlp-receiver) during a run and longer than the
+  time between runs after it, as the
+  [reference monitoring setup](../deploy/monitoring/README.md#collect-blueprint-metrics)
+  does.
+- Like every counter, `attribution_passes_total` has no sample before the first
+  pass of a series ends, so `increase()` does not see that pass. Use the
+  `last_finished` gauges for the latest outcome.
+
 ### `[output.<name>]`
 
 Outputs are named instances. The instance name is yours, such as `db`, `console`, or `primary`. The name `component` and names starting with `_` are reserved.

@@ -21,8 +21,8 @@ production monitoring platform. On Kubernetes, use the
 [attribution-monitoring chart](../attribution-monitoring/README.md) instead.
 Operational dashboards, alerts, Blueprint logs and records, and
 processing/evidence/output-delivery signals remain follow-ups.
-Blueprint currently reports connector requests, errors and durations; these show
-activity, not whether attribution is progressing.
+Blueprint reports connector requests, errors and durations, which show activity,
+and, with `[reporting]` on, when each pass started and how it ended.
 
 ## Connect your existing monitoring
 
@@ -120,7 +120,8 @@ set `honor_labels: true` so it keeps the `job` label that separates installation
 
 With the demonstration stack running, push one real run of a sample workload
 (for the existing-Service example, use port 14319 and your Service URL). Each
-installation sets its own `service.namespace`, which becomes the `job` label:
+installation sets its own `service.namespace`, which becomes the `job` label, and
+its `installation_id`, which turns on the pass metrics:
 
 ```bash
 export ATTRIBUTION_METRICS_OTLP_ENDPOINT=http://127.0.0.1:14318
@@ -128,7 +129,8 @@ export OTEL_RESOURCE_ATTRIBUTES=service.namespace=reference-demo
 uv run --project blueprint --frozen --extra metrics nvidia-attribution-blueprint \
   --config blueprint/examples/static/configs/workload-0001.toml \
   --connector attribution service_url http://127.0.0.1:18000 \
-  --connector output db sqlite path "$(mktemp -d)/attributions.db"
+  --connector output db sqlite path "$(mktemp -d)/attributions.db" \
+  --connector reporting installation_id reference-demo
 ```
 
 Run it again and query the total in Explore; it grows with each run. A series

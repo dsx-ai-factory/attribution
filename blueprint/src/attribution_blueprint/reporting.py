@@ -21,10 +21,10 @@ from time import monotonic_ns
 
 from loguru import logger
 from opentelemetry import metrics
-from opentelemetry.metrics import CallbackOptions, Observation
 
 from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.observer import NO_REPORTING, PassObserver
+from attribution_blueprint.operational_metrics import PassMetrics, RetainedGauge
 from attribution_blueprint.operations import (
     LABEL_RULE,
     Component,
@@ -49,27 +49,10 @@ _dropped = _meter.create_counter(
     description="Operational records that were invalid or could not be built or written.",
 )
 
-
-class _LastDrop:
-    """When any RecordLog in this process last dropped a record.
-
-    A counter shows a drop to ``increase()`` only between two samples, which a
-    run that ends soon after a drop may never give. A gauge of this time shows
-    the drop in one sample.
-    """
-
-    def __init__(self) -> None:
-        self.at: float | None = None
-
-    def observe(self, _options: CallbackOptions) -> list[Observation]:
-        """Return the time of the last drop, or nothing before the first one."""
-        return [] if self.at is None else [Observation(self.at)]
-
-
-_last_drop = _LastDrop()
-_meter.create_observable_gauge(
+# A counter shows a drop to increase() only between two samples, which a run that ends soon after a drop may never
+# give. A gauge of this time shows the drop in one sample.
+_last_drop = RetainedGauge(
     "attribution.reporting.last_dropped.timestamp",
-    callbacks=[_last_drop.observe],
     unit="s",
     description="Unix time an operational record was last dropped.",
 )
@@ -219,7 +202,7 @@ class RecordLog:
         """Count a record that was invalid or could not be built or written as dropped, and warn on the first one."""
         self.dropped += 1
         _dropped.add(1)
-        _last_drop.at = time.time()
+        _last_drop.set(time.time(), {})
         if self.dropped == 1:
             logger.warning(
                 "operational reporting failed, records are dropped: {} (config: {})",
@@ -295,7 +278,7 @@ def _config_label(config_name: str | None) -> str | None:
 
 
 class PassReporter:
-    """Report one pass in operational status records, as the orchestrator tells it: its start and how it ends."""
+    """Report one pass in operational status records and metrics, as the orchestrator tells it: its start and end."""
 
     def __init__(self, settings: ReportingSettings, log: RecordLog, config_name: str | None) -> None:
         self._settings = settings
@@ -303,6 +286,7 @@ class PassReporter:
         log.add_config(config_name)
         self._config = _config_label(config_name)
         self._pass_id: str | None = None
+        self._metrics = PassMetrics(installation=settings.installation_id, config=self._config)
         self._seq = 0
         self._started_ns = monotonic_ns()
         self._stage = Stage.DISCOVER
@@ -315,6 +299,8 @@ class PassReporter:
             self._emit(Kind.PASS_STARTED, "started")
         except Exception as error:  # the boundary between reporting and the pass: reporting never stops attribution
             self._log.drop(error)  # logs the error class only, since a traceback can show a rejected value
+        else:  # only after a built record, and outside the boundary, so a metrics call is never a dropped record
+            self._metrics.started()
 
     def entered(self, stage: Stage) -> None:
         """Note the stage of the execution in processing."""
@@ -325,27 +311,35 @@ class PassReporter:
     ) -> None:
         """Report how the pass ended: interrupted, stopped by ``error``, discovery incomplete, or as ``stats`` say."""
         try:
-            fields: dict[str, object] = {"counts": _pass_counts(stats, discovery_complete=discovery_complete)}
-            if isinstance(error, KeyboardInterrupt):
-                self._finish("interrupted", stage=self._stage, **fields)
-                return
-            if error is not None:
-                self._finish("failed", stage=self._stage, reason=error_reason(error_code(error), error), **fields)
-                return
-            if not discovery_complete:  # discovery returned, but did not complete
-                self._finish("failed", stage=Stage.DISCOVER, reason={"code": ReasonCode.DISCOVERY_INCOMPLETE}, **fields)
-                return
-            status, code = pass_outcome(stats)
-            if code is not None:
-                fields["reason"] = {"code": code}
-            self._finish(status, **fields)
+            record = self._finished_record(stats, discovery_complete=discovery_complete, error=error)
         except Exception as reporting_error:  # the boundary between reporting and the pass, as in pass_started
             self._log.drop(reporting_error)
+        else:  # as in pass_started
+            self._metrics.finished(record)
 
-    def _finish(self, status: str, **fields: object) -> None:
-        self._emit(Kind.PASS_FINISHED, status, duration_ms=(monotonic_ns() - self._started_ns) // _NS_PER_MS, **fields)
+    def _finished_record(
+        self, stats: Mapping[str, int], *, discovery_complete: bool, error: BaseException | None
+    ) -> OperationalRecord:
+        """Write the pass_finished record of how the pass ended, and return it."""
+        fields: dict[str, object] = {"counts": _pass_counts(stats, discovery_complete=discovery_complete)}
+        if isinstance(error, KeyboardInterrupt):
+            return self._finish("interrupted", stage=self._stage, **fields)
+        if error is not None:
+            return self._finish("failed", stage=self._stage, reason=error_reason(error_code(error), error), **fields)
+        if not discovery_complete:  # discovery returned, but did not complete
+            return self._finish(
+                "failed", stage=Stage.DISCOVER, reason={"code": ReasonCode.DISCOVERY_INCOMPLETE}, **fields
+            )
+        status, code = pass_outcome(stats)
+        if code is not None:
+            fields["reason"] = {"code": code}
+        return self._finish(status, **fields)
 
-    def _emit(self, kind: Kind, status: str, **fields: object) -> None:
+    def _finish(self, status: str, **fields: object) -> OperationalRecord:
+        duration_ms = (monotonic_ns() - self._started_ns) // _NS_PER_MS
+        return self._emit(Kind.PASS_FINISHED, status, duration_ms=duration_ms, **fields)
+
+    def _emit(self, kind: Kind, status: str, **fields: object) -> OperationalRecord:
         seq, self._seq = self._seq, self._seq + 1  # taken before the record is built, so a dropped record leaves a gap
         record = new_record(
             kind,
@@ -359,6 +353,7 @@ class PassReporter:
             **fields,
         )
         self._log.write(record)
+        return record
 
 
 def pass_observer(settings: ReportingSettings | None, logs: RecordLogs, config_name: str | None) -> PassObserver:
