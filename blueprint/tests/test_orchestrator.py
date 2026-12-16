@@ -920,7 +920,8 @@ def test_conflict_stats_and_summaries_reset_between_runs():
     attr.create_attributor.side_effect = [AttributorConflictError("active-1"), AttributorConflictError("active-2")]
     output = MagicMock()
     pipeline = _make_pipeline(eca, [], attribution=attr, output=output)
-    assert pipeline.last_run_stats == dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
+    zero = dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
+    assert pipeline.last_run_stats == zero
 
     assert pipeline.analyze() == []
 
@@ -948,14 +949,13 @@ def test_conflict_stats_and_summaries_reset_between_runs():
     eca.discover.side_effect = RuntimeError("discovery failed")
     with pytest.raises(RuntimeError, match="discovery failed") as raised:
         pipeline.analyze()
-    zero = dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
     assert observer.pass_finished.call_args == call(zero, discovery_complete=False, error=raised.value)
     assert (pipeline.last_run_summaries, pipeline.last_run_discovery_complete) == ([], False)
 
     eca.discover.side_effect = None
     eca.discover.return_value = []
     assert pipeline.analyze() == []
-    assert pipeline.last_run_stats == dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
+    assert pipeline.last_run_stats == zero
     assert pipeline.last_run_summaries == []
 
 
