@@ -297,9 +297,8 @@ It does not mean that the pass succeeded.
 ## How Blueprint ends a pass
 
 Blueprint takes the counts of a `pass_finished` record from the run
-statistics of the pass, and counts discovery as complete unless an execution
-context adapter reports that it did not complete. What ends the pass gives its
-row of [How a pass ends](#how-a-pass-ends):
+statistics of the pass. What ends the pass gives its row of
+[How a pass ends](#how-a-pass-ends):
 
 - The pass returns: the row that discovery and the counts give.
 - An error: `failed`, with the reason code of the error's kind and its class

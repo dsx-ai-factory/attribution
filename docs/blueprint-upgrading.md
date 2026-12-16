@@ -462,8 +462,9 @@ pass before; now they are `0` and empty.
 
 ## Pass observers
 
-`PassObserver` has two more methods: `entered(stage: Stage)` and
-`pass_finished(stats: Mapping[str, int], *, discovery_complete: bool, error: BaseException | None = None)`.
+`PassObserver` in `attribution_blueprint.observer` has two more methods:
+`entered(stage: Stage)`, with `Stage` from `attribution_blueprint.operations`,
+and `pass_finished(stats: Mapping[str, int], *, discovery_complete: bool, error: BaseException | None = None)`.
 An observer passed to `AttributionOrchestrator` must implement them. With one
 that implements only `pass_started`, `analyze` raises `AttributeError` once
 discovery ends, before it processes any execution. It raises it in place of
