@@ -80,26 +80,3 @@ def no_metrics_export(monkeypatch):
     """Keep a developer's metrics settings from starting an export when a test runs the CLI in this process."""
     monkeypatch.delenv("ATTRIBUTION_METRICS_ADDR", raising=False)
     monkeypatch.delenv("ATTRIBUTION_METRICS_OTLP_ENDPOINT", raising=False)
-
-
-@pytest.fixture
-def log_messages():
-    """Messages logged at INFO or above during the test.
-
-    The sink sets its own level, format, filter, colors, serialization, queueing and traceback options.
-    """
-    messages: list[str] = []
-    sink = logger.add(
-        lambda message: messages.append(message.record["message"]),
-        level="INFO",
-        format="{message}",
-        filter=None,
-        colorize=False,
-        serialize=False,
-        backtrace=False,
-        diagnose=False,
-        enqueue=False,
-        catch=True,
-    )
-    yield messages
-    logger.remove(sink)

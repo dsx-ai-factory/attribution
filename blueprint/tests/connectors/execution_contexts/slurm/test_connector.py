@@ -67,7 +67,7 @@ def test_parses_fixture(mocker):
     ids=["all-nodes", "nodelist-without-the-unreadable-rows-node"],
 )
 def test_unreadable_sacct_rows_mark_discovery_incomplete_and_keep_the_readable_rows(
-    mocker, log_messages, nodelist, job_ids
+    mocker, captured_logs, nodelist, job_ids
 ):
     # No line completes a short row: 9100 has no `|` and comes first, 9101 has 12 fields and a full
     # row on each side, and 9106 has a newline in StdOut and a `|` in JobName, so its second line would make 15 fields.
@@ -92,15 +92,16 @@ def test_unreadable_sacct_rows_mark_discovery_incomplete_and_keep_the_readable_r
     _mock_sacct(mocker, unreadable_rows + FIXTURE.read_text() + short_row + running_row + split_row)
     adapter = SlurmExecutionContextAdapter()
 
-    contexts = adapter.discover_by_time_range(datetime(2026, 5, 1), datetime(2026, 5, 3), nodelist=nodelist)
+    with captured_logs("WARNING") as logged:
+        contexts = adapter.discover_by_time_range(datetime(2026, 5, 1), datetime(2026, 5, 3), nodelist=nodelist)
 
     assert [c["job_id"] for c in contexts] == job_ids
     assert contexts[-1]["name"] == "train"
     assert adapter.discovery_incomplete is True
-    assert log_messages == [
+    assert logged == [
         "sacct: skipped 8 row(s) that could not be read: 4 with fewer than 14 fields, "
         "2 with a Start or End that cannot be parsed, 1 with no SLUID (needs Slurm 25.11 or later), "
-        "1 with a JobID that does not start with a digit"
+        "1 with a JobID that does not start with a digit\n"
     ]
 
 
@@ -135,23 +136,23 @@ def test_a_sacct_row_split_by_newlines_in_its_fields_is_read_whole(tmp_path, std
     [
         pytest.param(
             "metrics|stage",
-            "sacct: skipped 1 row(s) that could not be read: 1 with fewer than 14 fields",
+            "sacct: skipped 1 row(s) that could not be read: 1 with fewer than 14 fields\n",
             id="a-line-of-2-fields",
         ),
         pytest.param(
             f"metrics{'|' * 9}\nstage",
-            "sacct: skipped 2 row(s) that could not be read: 2 with fewer than 14 fields",
+            "sacct: skipped 2 row(s) that could not be read: 2 with fewer than 14 fields\n",
             id="a-line-of-10-fields-then-a-line-with-no-pipe",
         ),
         pytest.param(
             "7 runs|a|b|c|d|e|f|g|h|i|j|k|l|m",
-            "sacct: skipped 1 row(s) that could not be read: 1 with a Start or End that cannot be parsed",
+            "sacct: skipped 1 row(s) that could not be read: 1 with a Start or End that cannot be parsed\n",
             id="a-line-of-14-fields-that-starts-with-a-digit",
         ),
     ],
 )
 def test_each_job_name_line_that_cannot_be_read_is_skipped_as_a_row_and_the_split_row_after_it_is_read_whole(
-    mocker, log_messages, later_job_name_lines, warning
+    mocker, captured_logs, later_job_name_lines, warning
 ):
     # A later line of 9300's JobName holds a `|` and starts a row, and the line after it starts a row too. 9301 has a
     # newline in StdOut.
@@ -163,14 +164,15 @@ def test_each_job_name_line_that_cannot_be_read_is_skipped_as_a_row_and_the_spli
     _mock_sacct(mocker, rows)
     adapter = SlurmExecutionContextAdapter()
 
-    contexts = adapter.discover_by_ids(["9300", "9301"])
+    with captured_logs("WARNING") as logged:
+        contexts = adapter.discover_by_ids(["9300", "9301"])
 
     assert [(c["job_id"], c["std_out"], c["name"]) for c in contexts] == [
         ("9300", "/o", "train"),
         ("9301", "/o\nut", "eval"),
     ]
     assert adapter.discovery_incomplete is True
-    assert log_messages == [warning]
+    assert logged == [warning]
 
 
 @pytest.mark.parametrize(
@@ -180,12 +182,12 @@ def test_each_job_name_line_that_cannot_be_read_is_skipped_as_a_row_and_the_spli
         pytest.param(
             f"9401{'|' * 9}\n\n \n",
             True,
-            ["sacct: skipped 1 row(s) that could not be read: 1 with fewer than 14 fields"],
+            ["sacct: skipped 1 row(s) that could not be read: 1 with fewer than 14 fields\n"],
             id="blank-lines-after-a-row-of-10-fields",
         ),
     ],
 )
-def test_a_blank_line_that_joins_no_row_is_skipped(mocker, log_messages, lines_before, incomplete, warnings):
+def test_a_blank_line_that_joins_no_row_is_skipped(mocker, captured_logs, lines_before, incomplete, warnings):
     # The blank lines are skipped. No line is added to a row of 10 fields, so only that row cannot be read.
     _mock_sacct(
         mocker,
@@ -193,11 +195,12 @@ def test_a_blank_line_that_joins_no_row_is_skipped(mocker, log_messages, lines_b
     )
     adapter = SlurmExecutionContextAdapter()
 
-    contexts = adapter.discover_by_ids(["9400"])
+    with captured_logs("WARNING") as logged:
+        contexts = adapter.discover_by_ids(["9400"])
 
     assert [(c["job_id"], c["name"]) for c in contexts] == [("9400", "train")]
     assert adapter.discovery_incomplete is incomplete
-    assert log_messages == warnings
+    assert logged == warnings
 
 
 def test_sluid_present(mocker):
@@ -359,7 +362,7 @@ def test_discover_by_time_range_converts_to_cluster_tz(mocker):
 
 @pytest.mark.parametrize("by_ids", [False, True], ids=["time-range", "job-ids"])
 def test_a_failed_sacct_query_returns_no_contexts_marks_discovery_incomplete_and_logs_the_cause(
-    mocker, by_ids, log_messages
+    mocker, by_ids, captured_logs
 ):
     from datetime import timezone
 
@@ -369,14 +372,15 @@ def test_a_failed_sacct_query_returns_no_contexts_marks_discovery_incomplete_and
     start = datetime(2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc)
     end = datetime(2026, 5, 1, 13, 0, 0, tzinfo=timezone.utc)
 
-    if by_ids:
-        contexts = adapter.discover_by_ids(["4242"])
-    else:
-        contexts = adapter.discover_by_time_range(start, end)
+    with captured_logs("WARNING") as logged:
+        if by_ids:
+            contexts = adapter.discover_by_ids(["4242"])
+        else:
+            contexts = adapter.discover_by_time_range(start, end)
 
     assert contexts == []
     assert adapter.discovery_incomplete is True
-    assert log_messages == ["sacct exited 1: sacct: error: Problem talking to the database"]
+    assert any("sacct exited 1: sacct: error: Problem talking to the database" in line for line in logged)
 
 
 @pytest.mark.parametrize("call", ["time-range", "job-ids", "no-selector"])

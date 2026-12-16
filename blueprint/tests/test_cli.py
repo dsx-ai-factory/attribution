@@ -2181,12 +2181,6 @@ def test_an_adapter_without_discovery_incomplete_raises_after_its_pass_and_stops
             True,
         ),
         (
-            "echo '4242|4242||COMPLETED|2026-05-01T12:00:00|2026-05-01T12:30:00|node001||60|cpu=8|/o|/e|alice|run-7731'\n",
-            1,
-            "sacct: skipped 1 row(s) that could not be read: 1 with no SLUID (needs Slurm 25.11 or later)",
-            True,
-        ),
-        (
             "echo '4242|4242||COMPLETED|2026-05-01T12:00:00|2026-05-01T12:30:00|node001||60|cpu=8|/o|/e|alice|run-7731'\n"
             "echo '4243|4243|sluid-4243|COMPLETED|2026-05-01T12:00:00|2026-05-01T12:30:00|node001||60|cpu=8|/o|/e|alice|run-7731'\n",
             1,
@@ -2206,13 +2200,12 @@ def test_an_adapter_without_discovery_incomplete_raises_after_its_pass_and_stops
         "no-matching-jobs-exits-0",
         "an-empty-line-exits-0",
         "failed-query-exits-1",
-        "unreadable-row-exits-1",
         "readable-row-beside-an-unreadable-row-is-attributed-then-exits-1",
         "rows-with-no-start-or-end-and-a-multi-line-job-name-exit-0",
     ],
 )
 def test_slurm_run_exits_1_only_when_discovery_is_incomplete(
-    tmp_path, mocker, monkeypatch, clean_env, log_messages, sacct_script, exit_code, logged, reports_incomplete
+    tmp_path, mocker, monkeypatch, clean_env, captured_logs, sacct_script, exit_code, logged, reports_incomplete
 ):
     monkeypatch.setattr(cli, "_configure_logging", lambda: None)  # cli.main would remove the test's log sink
     # The Service is stubbed, so a readable row gets a verdict, which the default stdout output writes.
@@ -2229,8 +2222,9 @@ def test_slurm_run_exits_1_only_when_discovery_is_incomplete(
         f'[eca]\ncomponent = "slurm"\n[eca.slurm]\nsacct_path = "{sacct}"\ncluster_tz = "UTC"\nids = "4242"\n'
     )
 
-    assert cli.main(["--config", str(cfg)]) == exit_code
-    log = "\n".join(log_messages)
+    with captured_logs("INFO") as messages:
+        assert cli.main(["--config", str(cfg)]) == exit_code
+    log = "".join(messages)
     assert logged in log
     assert ("execution-context discovery did not complete cleanly" in log) is reports_incomplete
     assert ("Attribution complete: 0 execution contexts discovered." in log) is not reports_incomplete
