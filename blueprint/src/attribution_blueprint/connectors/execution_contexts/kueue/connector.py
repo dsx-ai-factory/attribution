@@ -45,6 +45,8 @@ not the ECA.
 Pod ownership is resolved via the standard batch/v1 Job pod labels, not the
 Kueue label — see `pod_selector_for` in helpers.py for the selector logic
 and `_jobs_for_workload` for how owner Jobs are verified by uid, not name.
+A Workload that Kueue created for one plain Pod or for a pod group has no
+Job, so its Pods are matched by the uids in the Workload's owner references.
 """
 
 from __future__ import annotations
@@ -62,6 +64,7 @@ from attribution_blueprint.connectors.execution_contexts.kueue.attempts import (
     merge_attempts,
 )
 from attribution_blueprint.connectors.execution_contexts.kueue.helpers import (
+    POD_GROUP_LABEL as _POD_GROUP_LABEL,
     POD_JOBSET_LABEL as _POD_JOBSET_LABEL,
     POD_OWNER_LABEL as _POD_OWNER_LABEL,
     controller_owner as _controller_owner,
@@ -178,24 +181,44 @@ _EVICTED_PREEMPTED = "EVICTED_PREEMPTED"
 _EVICTED_NODE_FAILURES = "EVICTED_NODEFAILURES"
 
 
-def _pod_selector_for(workload: dict) -> tuple[str, str, str] | None:
+class _PodSelector(NamedTuple):
+    """How to list a Workload's Pods and recognise its members in the result."""
+
+    namespace: str
+    label: tuple[str, str] | None = None
+    pod_name: str | None = None
+    pod_uids: frozenset[str] = frozenset()
+
+
+def _pod_selector_for(workload: dict) -> _PodSelector | None:
     """Return the namespace-scoped Pod selector for a supported owner."""
+    metadata = workload.get("metadata") or {}
+    namespace = metadata.get("namespace") or "default"
     owner = _controller_owner(workload)
     if owner is None:
+        # A pod group Workload lists every member Pod as an owner and marks none of them `controller: true`.
+        pod_uids = frozenset(
+            ref["uid"] for ref in metadata.get("ownerReferences") or [] if ref.get("kind") == "Pod" and ref.get("uid")
+        )
+        if metadata.get("name") and pod_uids:
+            return _PodSelector(namespace, label=(_POD_GROUP_LABEL, metadata["name"]), pod_uids=pod_uids)
         return None
-    namespace = (workload.get("metadata") or {}).get("namespace") or "default"
     if owner.get("kind") == "Job" and owner.get("uid"):
-        return namespace, _POD_OWNER_LABEL, owner["uid"]
+        return _PodSelector(namespace, label=(_POD_OWNER_LABEL, owner["uid"]))
     if owner.get("kind") == "JobSet" and owner.get("name"):
-        return namespace, _POD_JOBSET_LABEL, owner["name"]
+        return _PodSelector(namespace, label=(_POD_JOBSET_LABEL, owner["name"]))
+    if owner.get("kind") == "Pod" and owner.get("name") and owner.get("uid"):
+        return _PodSelector(namespace, pod_name=owner["name"], pod_uids=frozenset({owner["uid"]}))
     return None
 
 
-def _pod_matches_selector(pod: dict, selector: tuple[str, str, str]) -> bool:
+def _pod_matches_selector(pod: dict, selector: _PodSelector) -> bool:
     """Return whether a Pod matches a namespace-scoped owner selector."""
-    namespace, label_key, label_value = selector
     metadata = pod.get("metadata") or {}
-    return metadata.get("namespace") == namespace and (metadata.get("labels") or {}).get(label_key) == label_value
+    label_matches = selector.label is None or (metadata.get("labels") or {}).get(selector.label[0]) == selector.label[1]
+    # A Pod/pod group name is reusable after deletion, so only the owner UIDs identify member Pods.
+    uid_matches = not selector.pod_uids or metadata.get("uid") in selector.pod_uids
+    return metadata.get("namespace") == selector.namespace and label_matches and uid_matches
 
 
 def _jobset_owner_uid(job: dict) -> str | None:
@@ -335,7 +358,7 @@ class _PodEvidence(NamedTuple):
 
 def _collect_pod_evidence(
     pods: list[dict],
-    selector: tuple[str, str, str] | None,
+    selector: _PodSelector | None,
     *,
     members_verified: bool = False,
 ) -> _PodEvidence:
@@ -1159,18 +1182,22 @@ class KueueExecutionContextAdapter:
         - JobSet owner →
           `jobset.sigs.k8s.io/jobset-name=<jobset.name>` (matches every
           pod across every child Job of every replicatedJob)
+        - Pod owner (one plain Pod) → `metadata.name=<pod.name>`, a field
+          selector, because that Pod carries no owner label
+        - Pod owners (a pod group) →
+          `kueue.x-k8s.io/pod-group-name=<workload.name>`
         """
         pods: list[dict] = []
         for wl in workloads:
             selector = _pod_selector_for(wl)
             if selector is None:
                 continue
-            namespace, label_key, label_value = selector
             pods.extend(
                 self._kubernetes.list(
                     "Pod",
-                    namespace=namespace or None,
-                    label_selector=f"{label_key}={label_value}",
+                    namespace=selector.namespace or None,
+                    field_selector=f"metadata.name={selector.pod_name}" if selector.pod_name else None,
+                    label_selector="=".join(selector.label) if selector.label else None,
                     api_version="v1",
                 )
             )

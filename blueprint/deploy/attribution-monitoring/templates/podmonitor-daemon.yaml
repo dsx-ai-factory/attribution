@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+{{- if .Values.daemon.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ .Release.Name }}-kubernetes-daemon
+  namespace: {{ .Release.Namespace }}
+  labels:
+{{ include "attribution-monitoring.monitorLabels" . | indent 4 }}
+spec:
+  selector:
+    matchLabels:
+{{ toYaml (.Values.daemon.selector | default (dict "app.kubernetes.io/name" "kubernetes-daemon")) | indent 6 }}
+{{- with .Values.daemon.namespaces }}
+  namespaceSelector:
+    matchNames:
+{{ toYaml . | indent 6 }}
+{{- end }}
+  podMetricsEndpoints:
+    # The daemon chart's Service exposes only its health port, so scrape the pod.
+    - port: {{ .Values.daemon.port | quote }}
+      path: /metrics
+      interval: {{ .Values.daemon.interval }}
+      relabelings:
+        - targetLabel: job
+          replacement: kubernetes-daemon
+{{- end }}

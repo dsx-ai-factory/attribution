@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+{{- if .Values.collector.enabled }}
+{{- $c := .Values.collector }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-collector
+  namespace: {{ .Release.Namespace }}
+  labels:
+{{ include "attribution-monitoring.labels" . | indent 4 }}
+data:
+  # Same pipeline as blueprint/deploy/monitoring/collector.yaml, minus the
+  # Service scrape: Prometheus scrapes the Service through the ServiceMonitor.
+  config.yaml: |
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_mib: {{ $c.memoryLimitMiB }}
+        spike_limit_mib: {{ div $c.memoryLimitMiB 4 }}
+      # Blueprint pushes deltas because each run is a new process; Prometheus
+      # needs totals. Totals live only in this Collector's memory.
+      delta_to_cumulative:
+        max_stale: {{ $c.maxStale }}
+        max_streams: {{ $c.maxStreams }}
+      batch:
+        timeout: 1s
+        send_batch_size: 1024
+        send_batch_max_size: 2048
+    exporters:
+      prometheus:
+        endpoint: 0.0.0.0:8889
+        send_timestamps: true
+        # Outlive one scrape interval, so every pushed run is scraped at least once.
+        metric_expiration: {{ max 30 (mul 2 (trimSuffix "s" $c.interval | atoi)) }}s
+    {{- if $c.lokiEndpoint }}
+      otlp_http/loki:
+        endpoint: {{ $c.lokiEndpoint | quote }}
+    {{- end }}
+    service:
+      extensions: [health_check]
+      pipelines:
+        metrics/blueprint:
+          receivers: [otlp]
+          processors: [memory_limiter, delta_to_cumulative, batch]
+          exporters: [prometheus]
+    {{- if $c.lokiEndpoint }}
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          exporters: [otlp_http/loki]
+    {{- end }}
+{{- end }}

@@ -158,6 +158,10 @@ When the line names the node it is about by IP address, and that node may not be
 The event goes on the job node that the hostname mapping gives the address, or on the job node named by the address itself, and is job-level when the address names no job node.
 The loader rejects unknown names, invalid regular expressions, unsafe optional-capture access, and unsupported keys.
 
+Every match of `match_re` must contain a fixed text of at least four characters, so an alternation needs one in each branch.
+The matcher looks for that text before it runs the expression, and the loader rejects a rule without one, including an extractor-accumulator trigger.
+For example, `timeout|\d+ ms` fails because its second branch has no such text, while `(?:timeout|slow reply) \d+ ms` loads.
+
 ## Test a Declarative Extractor with Co-located Cases
 
 Each declarative `emit` rule must contain inline `[[extractor.cases]]` entries or an explicit `untested` waiver.
