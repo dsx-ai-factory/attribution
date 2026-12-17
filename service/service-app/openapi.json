@@ -7,7 +7,7 @@
     "contact": {
       "name": "NVIDIA Corporation"
     },
-    "version": "2.1.0"
+    "version": "2.2.0rc1"
   },
   "paths": {
     "/v1/healthz": {
