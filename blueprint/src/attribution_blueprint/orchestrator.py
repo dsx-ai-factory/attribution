@@ -119,8 +119,9 @@ class AttributionOrchestrator:
         # whether to exit non-zero. `succeeded` counts contexts whose verdict
         # reached at least one output sink. `conflicted` counts contexts rejected
         # because another session already exists, without producing a verdict.
-        # `started` counts contexts whose processing began, `attributed` those with
-        # a verdict, and `failed` those that ended without one, other than conflicts.
+        # `started` counts contexts whose processing began, `attributed` those whose
+        # processing ended with a valid result, and `failed` those that ended without
+        # one, other than conflicts.
         self.last_run_stats: dict[str, int] = dict.fromkeys(_RUN_STATS, 0)
         self.last_run_summaries: list[dict[str, str]] = []
         # `last_run_discovery_complete` says whether the run's discovery completed,

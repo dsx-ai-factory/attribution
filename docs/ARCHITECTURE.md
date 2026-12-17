@@ -100,8 +100,8 @@ to keep consuming while processing separately, then acknowledge handled work.
 The orchestrator counts the contexts of each run in `last_run_stats`, from 0
 when the run starts:
 `attempted` (the contexts that discovery returned), `started`, `attributed`
-(a verdict was obtained), `succeeded`, `failed` (processing ended without a
-verdict, other than a conflict) and `conflicted`. It records whether discovery
+(processing ended with a valid result), `succeeded`, `failed` (processing ended
+without a valid result, other than a conflict) and `conflicted`. It records whether discovery
 completed in `last_run_discovery_complete`, and every attributed or
 conflicting context in `last_run_summaries`.
 Each summary identifies the context, job, and attempt, with a `status` of
