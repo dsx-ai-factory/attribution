@@ -20,7 +20,7 @@ from attribution_blueprint.connectors.metrics.promql.client import (
     re2_escape,
 )
 from attribution_blueprint.connectors.metrics.promql.raw_samples import RawSampleProcessor, RawSampleTemplate
-from attribution_blueprint.connectors.metrics.promql.templates import TEMPLATES
+from attribution_blueprint.connectors.metrics.promql.templates import bundled_templates
 from attribution_blueprint.exceptions import MCAError, PartialCollectionError
 from attribution_blueprint.types import (
     ExecutionContext,
@@ -107,16 +107,22 @@ class PromQLMetricsConnector:
         endpoint: str,
         cluster: str,
         cluster_from_context: bool = False,
+        filter_by_cluster: bool = True,
         auth: Auth | None = None,
         source: Source = Source.NODE_METRICS,
-        templates: Mapping[Source, Mapping[str, str | RawSampleTemplate]] = TEMPLATES,
+        templates: Mapping[Source, Mapping[str, str | RawSampleTemplate]] | None = None,
         timeout_seconds: float = 60.0,
         step_seconds: int = DEFAULT_STEP_SECONDS,
         node_label: str = DEFAULT_NODE_LABEL,
         cluster_label: str = DEFAULT_CLUSTER_LABEL,
         exclude_devices: str | None = None,
     ):
-        if source not in templates:
+        source_templates = (
+            bundled_templates(source, filter_by_cluster=filter_by_cluster)
+            if templates is None
+            else templates.get(source)
+        )
+        if source_templates is None:
             raise ValueError(f"no templates registered for source {source}")
         for setting, label in (("node_label", node_label), ("cluster_label", cluster_label)):
             if not isinstance(label, str) or not _LABEL_IDENTIFIER.fullmatch(label):
@@ -130,7 +136,7 @@ class PromQLMetricsConnector:
             except re.error as e:
                 raise MCAError(f"promql.exclude_devices={exclude_devices!r} is not a valid regex: {e}") from e
         self._source = source
-        self._templates = templates[source]
+        self._templates = source_templates
         self._endpoint = endpoint.rstrip("/")
         self._cluster = cluster
         self._cluster_from_context = cluster_from_context

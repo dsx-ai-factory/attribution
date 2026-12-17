@@ -1395,6 +1395,7 @@ Fields:
 | `endpoint`        | Yes      | Prometheus-compatible HTTP API base URL.                                                                                |
 | `cluster`         | Yes      | Cluster label value used by bundled PromQL templates.                                                                   |
 | `cluster_from_context` | No | When `true`, a non-empty `cluster` on the execution context replaces `cluster` for that context's queries. Defaults to `false`. |
+| `filter_by_cluster` | No | When `false`, bundled templates omit the `{cluster_label}="{cluster}"` selector for cross-cluster stores and `up` preserves `{cluster_label}`. Defaults to `true`. |
 | `node_label`      | No       | Label containing node names, used in queries and results. Defaults to `net_host_name`.                                   |
 | `cluster_label`   | No       | Label containing the cluster name, used in queries and results. Defaults to `s_cluster`.                                |
 | `exclude_devices` | No       | Full-string regular expression matched against the `device` label to skip interfaces such as SR-IOV virtual functions.  |
@@ -1411,7 +1412,7 @@ series must retain the node label. If an aggregation drops the cluster label,
 the connector uses the queried cluster value for the observation.
 
 For the two built-in link-down checks, the connector reads raw samples and
-reports changes observed in the last 13 minutes of the job. Both samples must
+reports counter increases observed in the last 13 minutes of the job. Both samples must
 be in the job, from the same series, and no more than 10 minutes apart. Set
 `exclude_devices` to a full-string regular expression when a cluster has
 transient or non-RDMA interfaces (for example, SR-IOV virtual functions handed

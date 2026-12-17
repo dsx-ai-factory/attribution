@@ -97,6 +97,11 @@ def _connector(mocker, series, *, metric=CARRIER_DOWN_METRIC, exclude_devices=No
             id="stale-and-nonnumeric-values-are-ignored",
         ),
         pytest.param(
+            [_series("port0", [(31, 5), (135, 0)])],
+            [],
+            id="counter-reset-is-ignored",
+        ),
+        pytest.param(
             [{"metric": {"device": "port0"}, "values": [[_EPOCH + 31, "1"], [_EPOCH + 135, "2"]]}],
             [],
             id="series-without-node-label-is-skipped",
@@ -202,6 +207,37 @@ def test_exclude_devices_config_surfaces(surface):
     conn = build_config(settings).metrics_connectors[0]
     assert conn._exclude_devices is not None
     assert conn._exclude_devices.pattern == pattern
+
+
+@pytest.mark.parametrize("surface", ["toml", "cli", "env"])
+def test_filter_by_cluster_false_omits_cluster_selector_and_keeps_raw_link_checks(mocker, surface):
+    settings = load_toml(_EXAMPLE)
+    if surface == "toml":
+        settings["metrics"]["node_metrics"]["promql"]["filter_by_cluster"] = False
+    elif surface == "cli":
+        settings = deep_merge(
+            settings,
+            settings_from_cli([["metrics", "node_metrics", "promql", "filter_by_cluster", "false"]]),
+        )
+    else:
+        settings = deep_merge(settings, parse_env({"NVAB_METRICS_NODE_METRICS_PROMQL_FILTER_BY_CLUSTER": "false"}))
+    conn = build_config(settings).metrics_connectors[0]
+    response = Mock(json=Mock(return_value={"status": "success", "data": {"resultType": "matrix", "result": []}}))
+    post = mocker.patch.object(conn._session, "post", return_value=response)
+
+    conn.collect(_context(start=17, end=210))
+
+    assert post.call_count == 4
+    urls = [call.args[0] for call in post.call_args_list]
+    queries = [call.kwargs["data"]["query"] for call in post.call_args_list]
+    assert urls[0].endswith("/api/v1/query")
+    assert urls[1].endswith("/api/v1/query")
+    assert urls[2].endswith("/api/v1/query_range")
+    assert urls[3].endswith("/api/v1/query_range")
+    for query in queries:
+        assert 'cluster="' not in query
+        assert "hostname=~`node-01`" in query
+    assert "max by (hostname, cluster)" in queries[3]
 
 
 @pytest.mark.parametrize(

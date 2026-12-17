@@ -503,7 +503,7 @@ shows in the error.
 ## PromQL link-state metrics
 
 The two built-in link-down checks read raw samples using `/api/v1/query`.
-The connector reports the absolute counter difference as `metric_value` and
+The connector reports the counter increase as `metric_value` and
 uses the scrape time for the 13-minute end-of-job cutoff. It does not carry
 older changes forward to a later query tick. Emitted timestamps still use
 whole seconds. Set `exclude_devices` in cluster configuration to skip

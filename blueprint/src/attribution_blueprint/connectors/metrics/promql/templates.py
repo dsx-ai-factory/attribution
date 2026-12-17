@@ -24,19 +24,37 @@ from attribution_blueprint.types import Source
 # connector will filter at the old threshold and the Service will see fewer
 # (or more) data points than expected. Keep template thresholds aligned with
 # the Service-side rule set.
-_NODE_SELECTOR = '{name}{{{cluster_label}="{cluster}", {node_label}=~`{nodes}`}}'
 
-TEMPLATES: dict[Source, dict[str, str | RawSampleTemplate]] = {
-    Source.NODE_METRICS: {
-        INFINIBAND_LINK_DOWN_METRIC: link_state_template(_NODE_SELECTOR),
+
+def node_metrics_templates(*, filter_by_cluster: bool = True) -> dict[str, str | RawSampleTemplate]:
+    """Build the bundled NODE_METRICS templates with or without a cluster label selector."""
+    if filter_by_cluster:
+        selector = '{name}{{{cluster_label}="{cluster}", {node_label}=~`{nodes}`}}'
+        up_group = "{node_label}"
+    else:
+        selector = "{name}{{{node_label}=~`{nodes}`}}"
+        up_group = "{node_label}, {cluster_label}"
+    return {
+        INFINIBAND_LINK_DOWN_METRIC: link_state_template(selector),
         # attribution_lib node_metrics_rules treats this as the second
         # LINK_DOWN_EAST_WEST signal alongside node_infiniband_link_downed_total;
         # without this template the carrier-down symptom path never fires.
-        CARRIER_DOWN_METRIC: link_state_template(_NODE_SELECTOR),
+        CARRIER_DOWN_METRIC: link_state_template(selector),
         # increase() is correct for counters; delta() returns wrong values when
         # scrape intervals are uneven (Prometheus docs warn against delta on
         # counters).
-        "ib_roce_adp_retrans": ('increase({name}{{{cluster_label}="{cluster}", {node_label}=~`{nodes}`}}[10m]) > 50'),
-        "up": ('max by ({node_label}) ({name}{{{cluster_label}="{cluster}", {node_label}=~`{nodes}`}}) == 0'),
-    },
+        "ib_roce_adp_retrans": f"increase({selector}[10m]) > 50",
+        "up": f"max by ({up_group}) ({selector}) == 0",
+    }
+
+
+TEMPLATES: dict[Source, dict[str, str | RawSampleTemplate]] = {
+    Source.NODE_METRICS: node_metrics_templates(filter_by_cluster=True),
 }
+
+
+def bundled_templates(source: Source, *, filter_by_cluster: bool = True) -> dict[str, str | RawSampleTemplate] | None:
+    """Return bundled templates for ``source``, optionally omitting the cluster selector."""
+    if source == Source.NODE_METRICS and not filter_by_cluster:
+        return node_metrics_templates(filter_by_cluster=False)
+    return TEMPLATES.get(source)

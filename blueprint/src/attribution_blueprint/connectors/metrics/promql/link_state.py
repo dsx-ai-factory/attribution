@@ -60,6 +60,7 @@ def link_state_changes(
         for before, after in pairwise(_points(item, end_s)):
             if before.time_s < start_s or after.time_s < earliest_s:
                 continue
-            if before.value == after.value or after.time_s - before.time_s > _STEP_LOOKBACK_SECONDS:
+            # Skip flat samples and counter resets (for example, after a reboot or driver reload).
+            if after.value <= before.value or after.time_s - before.time_s > _STEP_LOOKBACK_SECONDS:
                 continue
-            yield ProcessedSample(labels, after.time_s, abs(after.value - before.value))
+            yield ProcessedSample(labels, after.time_s, after.value - before.value)
