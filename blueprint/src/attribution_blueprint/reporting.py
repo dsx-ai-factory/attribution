@@ -325,7 +325,7 @@ class PassReporter:
     ) -> None:
         """Report how the pass ended: interrupted, stopped by ``error``, discovery incomplete, or as ``stats`` say."""
         try:
-            fields: dict[str, object] = {"counts": _pass_counts(stats, discovery_complete)}
+            fields: dict[str, object] = {"counts": _pass_counts(stats, discovery_complete=discovery_complete)}
             if isinstance(error, KeyboardInterrupt):
                 self._finish("interrupted", stage=self._stage, **fields)
                 return
@@ -371,7 +371,7 @@ def pass_observer(settings: ReportingSettings | None, logs: RecordLogs, config_n
     return PassReporter(settings, logs.get(settings.log_file), config_name)
 
 
-def _pass_counts(stats: Mapping[str, int], discovery_complete: bool) -> dict[str, int | None]:
+def _pass_counts(stats: Mapping[str, int], *, discovery_complete: bool) -> dict[str, int | None]:
     """Return the pass's ``counts`` from its run statistics, with ``discovered`` None unless discovery completed."""
     discovered = stats["attempted"] if discovery_complete else None
     return {name: discovered if name is Count.DISCOVERED else stats[name] for name in Count}

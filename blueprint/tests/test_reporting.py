@@ -25,6 +25,7 @@ from loguru import logger
 from attribution_blueprint import cli, observer, reporting
 from attribution_blueprint.connectors.attribution import AttributorConflictError
 from attribution_blueprint.connectors.execution_contexts.slurm import SlurmExecutionContextAdapter
+from attribution_blueprint.kubernetes.client import KubernetesClientError
 from attribution_blueprint.mca import build_config
 from attribution_blueprint.operations import OperationalRecord
 from attribution_blueprint.orchestrator import AttributionOrchestrator
@@ -823,7 +824,7 @@ def test_pass_outcome_gives_the_status_and_reason_of_a_pass_whose_discovery_comp
     [
         pytest.param(TimeoutError(), "timeout", id="timeout-error"),
         pytest.param(subprocess.TimeoutExpired("sacct", 60), "timeout", id="sacct-timeout"),
-        pytest.param(RuntimeError(), "exception", id="other-error"),
+        pytest.param(KubernetesClientError("forbidden", status=403), "exception", id="kubernetes-api-error"),
     ],
 )
 def test_an_error_that_ends_a_pass_gets_the_code_of_its_kind(error, code):
@@ -919,16 +920,17 @@ def test_a_pass_counts_each_started_execution_once_by_how_it_ended(cli_env, tmp_
 
 
 @pytest.mark.parametrize(
-    ("stage", "interrupted", "incomplete", "discovered"),
+    ("stage", "interrupted", "incomplete", "discovered", "started", "delivered"),
     [
-        pytest.param("collect", "collector.collect.side_effect", False, 2, id="collect"),
-        pytest.param("attribute", "attribution.create_attributor.side_effect", False, 2, id="attribute"),
-        pytest.param("output", "output.write.side_effect", False, 2, id="output"),
-        pytest.param("collect", "collector.collect.side_effect", True, None, id="after-incomplete-discovery"),
+        pytest.param("collect", "collector.collect.side_effect", False, 2, 1, 0, id="collect"),
+        pytest.param("attribute", "attribution.create_attributor.side_effect", False, 2, 1, 0, id="attribute"),
+        pytest.param("output", "output.write.side_effect", False, 2, 1, 0, id="output"),
+        pytest.param("collect", "collector.collect.side_effect", True, None, 1, 0, id="after-incomplete-discovery"),
+        pytest.param("output", "output.close.side_effect", False, 2, 2, 2, id="closing-outputs"),
     ],
 )
 def test_an_interrupted_pass_ends_interrupted_at_the_stage_it_reached_and_the_interrupt_propagates(
-    cli_env, tmp_path, mocker, stage, interrupted, incomplete, discovered
+    cli_env, tmp_path, mocker, stage, interrupted, incomplete, discovered, started, delivered
 ):
     two_contexts = [_make_ctx("1"), _make_ctx("2")]
     settings = {"eca.discover_by_time_range.return_value": two_contexts, "eca.discovery_incomplete": incomplete}
@@ -939,7 +941,9 @@ def test_an_interrupted_pass_ends_interrupted_at_the_stage_it_reached_and_the_in
     assert _pass_end(tmp_path / "records.jsonl") == {
         "status": "interrupted",
         "stage": stage,
-        "counts": dict(discovered=discovered, started=1, attributed=0, succeeded=0, failed=0, conflicted=0),
+        "counts": dict(
+            discovered=discovered, started=started, attributed=delivered, succeeded=delivered, failed=0, conflicted=0
+        ),
     }
 
 

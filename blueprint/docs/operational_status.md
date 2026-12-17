@@ -263,10 +263,10 @@ that of a `skipped` pass, has no counts.
 
 | Code | Meaning |
 | --- | --- |
-| `exception` | The pass raised an error that no other code names. |
-| `missing_file` | A file that the pass needed does not exist, such as the `sacct` program. |
-| `permission_denied` | The pass was not allowed to read or run something that it needed. |
-| `timeout` | An operation that the pass waited on timed out. |
+| `exception` | The pass raised an error that no other code names, such as a Kubernetes API error. |
+| `missing_file` | The pass got a `FileNotFoundError`: a file that it needed, such as the `sacct` program, does not exist. |
+| `permission_denied` | The pass got a `PermissionError`: it was not allowed to read or run a file or program that it needed. |
+| `timeout` | The pass got a `TimeoutError` or `subprocess.TimeoutExpired`: an operation that it waited on timed out. |
 | `discovery_incomplete` | An execution context adapter reported that discovery did not complete. |
 | `contexts_failed` | At least one execution counts in `failed`. |
 | `no_output_accepted` | At least one valid result reached no output. |
@@ -301,8 +301,8 @@ statistics of the pass. What ends the pass gives its row of
 [How a pass ends](#how-a-pass-ends):
 
 - The pass returns: the row that discovery and the counts give.
-- An error: `failed`, with the reason code of the error's kind and its class
-  name.
+- An error: `failed`, with the error's class name and the
+  [reason code](#reason-codes) of its class.
 - `SystemExit`, or another exception that is neither an error nor an
   interrupt: `failed`, with `exception` and the exception's class name.
 - An interrupt that Python raises as `KeyboardInterrupt`, such as Ctrl-C:
