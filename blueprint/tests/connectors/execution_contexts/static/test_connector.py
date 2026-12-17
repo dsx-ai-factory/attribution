@@ -22,7 +22,7 @@ def _make_eca(**overrides):
 
 def test_discover_by_ids_returns_single_context():
     eca = _make_eca(name="sample-training", user_name="alice", std_out="/path/to/logs/job.out")
-    ctxs = eca.discover()
+    ctxs = eca.discover().contexts
     assert len(ctxs) == 1
     ctx = ctxs[0]
     assert ctx["id"] == "sample-static-job"
@@ -70,30 +70,30 @@ def test_discover_by_ids_filters_contexts_file_mode():
     ]
     eca = StaticExecutionContextAdapter(contexts=contexts)
 
-    assert eca.discover_by_ids(["ctx-2"]) == [contexts[1]]
+    assert eca.discover_by_ids(["ctx-2"]).contexts == [contexts[1]]
 
 
 def test_discover_includes_configured_attempt_id():
     eca = _make_eca(attempt_id="1")
-    ctx = eca.discover()[0]
+    ctx = eca.discover().contexts[0]
     assert ctx["attempt_id"] == "1"
 
 
 def test_discover_includes_configured_gpu_count():
     eca = _make_eca(gpu_count=6)
-    ctx = eca.discover()[0]
+    ctx = eca.discover().contexts[0]
     assert ctx["gpu_count"] == 6
 
 
 def test_discover_includes_configured_timezone():
     eca = _make_eca(timezone="Asia/Kolkata")
 
-    assert eca.discover()[0]["timezone"] == "Asia/Kolkata"
+    assert eca.discover().contexts[0]["timezone"] == "Asia/Kolkata"
 
 
 def test_discover_by_ids_includes_configured_workload_type():
     eca = _make_eca(workload_type="runai")
-    ctx = eca.discover()[0]
+    ctx = eca.discover().contexts[0]
     assert ctx["workload_type"] == "runai"
     # `scheduler` remains "static" even when the operator spoofs the wire
     # workload_type, connector identity is structural, not configurable.
@@ -182,11 +182,11 @@ def test_workload_framework_propagates_to_emitted_context():
     """Operator-supplied workload framework reaches the ctx so it lands in workload.framework
     on the wire (the wire field name stays `framework` for service compatibility)."""
     eca = _make_eca(workload_framework="megatron")
-    ctx = eca.discover()[0]
+    ctx = eca.discover().contexts[0]
     assert ctx["workload_framework"] == "megatron"
 
 
 def test_workload_framework_absent_by_default():
     """Without explicit input the workload_framework key is absent (not empty-string)."""
-    ctx = _make_eca().discover()[0]
+    ctx = _make_eca().discover().contexts[0]
     assert "workload_framework" not in ctx

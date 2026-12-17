@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.connectors.execution_contexts.slurm import (
     SlurmExecutionContextAdapter,
 )
@@ -22,7 +23,7 @@ def _mock_sacct(mocker, stdout: str):
 
 def test_parses_fixture(mocker):
     _mock_sacct(mocker, FIXTURE.read_text())
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["1001", "1002", "1003", "1004", "2001"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["1001", "1002", "1003", "1004", "2001"]).contexts
 
     # 4 single-attempt parent_job_ids + 2001 attempt 1 (head + .0) + 2001
     # attempt 2 (head + .0 + .1) = 9. `.batch` and `.extern` rows are filtered.
@@ -63,13 +64,13 @@ def test_slurm_pre_2511_row_is_skipped(mocker):
     # rather than fabricating an `id` from job_id.
     row = "9100|9100||COMPLETED|2026-05-01T15:00:00|2026-05-01T15:30:00|node[001,003,005]||60|cpu=8|/o|/e|alice|train\n"
     _mock_sacct(mocker, row)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["9100"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["9100"]).contexts
     assert contexts == []
 
 
 def test_sluid_present(mocker):
     _mock_sacct(mocker, FIXTURE.read_text())
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["1001"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["1001"]).contexts
     assert contexts[0]["id"] == "sluid-aaaa-1001"
     assert contexts[0]["id"] == contexts[0]["sluid"]
 
@@ -114,7 +115,7 @@ def test_discover_by_ids_passes_jobs_arg(mocker):
 
 def test_requeue_attempts_emit_separate_contexts(mocker):
     _mock_sacct(mocker, FIXTURE.read_text())
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["2001"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["2001"]).contexts
 
     # Mock returns the whole fixture; restrict to the requeued parent_job_id.
     ctxs2001 = [c for c in contexts if c["parent_job_id"] == "2001"]
@@ -143,7 +144,7 @@ def test_batch_and_extern_rows_filtered_but_numeric_steps_kept(mocker):
     # `.batch` and `.extern` are Slurm-internal wrappers; only `.0`, `.1`, ...
     # rows survive as their own ExecutionContext.
     _mock_sacct(mocker, FIXTURE.read_text())
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["2001"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["2001"]).contexts
     job_ids = [c["job_id"] for c in contexts]
     assert "2001.batch" not in job_ids
     assert "2001.extern" not in job_ids
@@ -153,7 +154,7 @@ def test_batch_and_extern_rows_filtered_but_numeric_steps_kept(mocker):
 
 def test_step_rows_carry_step_id_and_share_parent_attempt_ordinal(mocker):
     _mock_sacct(mocker, FIXTURE.read_text())
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["2001"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["2001"]).contexts
 
     # 2001 attempt 1 (sluid-rq-2001a): head + .0
     a1 = [c for c in contexts if c.get("sluid") == "sluid-rq-2001a"]
@@ -185,7 +186,7 @@ def test_discover_by_time_range_filters_by_nodelist(mocker):
     _mock_sacct(mocker, FIXTURE.read_text())
     start = datetime(2026, 5, 1, 0, 0, 0)
     end = datetime(2026, 5, 2, 0, 0, 0)
-    contexts = SlurmExecutionContextAdapter().discover_by_time_range(start, end, nodelist=["node001"])
+    contexts = SlurmExecutionContextAdapter().discover_by_time_range(start, end, nodelist=["node001"]).contexts
 
     job_ids = {c["job_id"] for c in contexts}
     assert job_ids == {"1002", "1003", "1004"}
@@ -195,7 +196,7 @@ def test_discover_by_time_range_no_filter_returns_all(mocker):
     _mock_sacct(mocker, FIXTURE.read_text())
     start = datetime(2026, 5, 1, 0, 0, 0)
     end = datetime(2026, 5, 2, 0, 0, 0)
-    contexts = SlurmExecutionContextAdapter().discover_by_time_range(start, end)
+    contexts = SlurmExecutionContextAdapter().discover_by_time_range(start, end).contexts
     # 4 single-attempt parent_job_ids + 2001 attempt 1 (head + .0) +
     # attempt 2 (head + .0 + .1) = 9.
     assert len(contexts) == 9
@@ -234,8 +235,14 @@ def test_discover_by_time_range_converts_to_cluster_tz(mocker):
     assert "--endtime=2026-05-01T09:00:00" in cmd
 
 
-@pytest.mark.parametrize("by_ids", [False, True], ids=["time-range", "job-ids"])
-def test_a_failed_sacct_query_returns_no_contexts_marks_discovery_incomplete_and_logs_the_cause(mocker, by_ids):
+@pytest.mark.parametrize(
+    ("by_ids", "nodelist"),
+    [(False, None), (False, ["node[001-002]"]), (True, None)],
+    ids=["time-range", "time-range-with-nodelist", "job-ids"],
+)
+def test_a_failed_sacct_query_returns_no_contexts_marks_discovery_incomplete_and_logs_the_cause(
+    mocker, by_ids, nodelist
+):
     from datetime import timezone
 
     from loguru import logger
@@ -250,35 +257,14 @@ def test_a_failed_sacct_query_returns_no_contexts_marks_discovery_incomplete_and
     sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
     try:
         if by_ids:
-            contexts = adapter.discover_by_ids(["4242"])
+            result = adapter.discover_by_ids(["4242"])
         else:
-            contexts = adapter.discover_by_time_range(start, end)
+            result = adapter.discover_by_time_range(start, end, nodelist)
     finally:
         logger.remove(sink)
 
-    assert contexts == []
-    assert adapter.discovery_incomplete is True
+    assert result == DiscoveryResult([], incomplete=True)
     assert any("sacct exited 1: sacct: error: Problem talking to the database" in line for line in logged)
-
-
-@pytest.mark.parametrize("call", ["time-range", "job-ids", "no-selector"])
-def test_a_complete_slurm_discovery_clears_the_incomplete_flag(mocker, call):
-    from datetime import timezone
-
-    _mock_sacct(mocker, "")
-    adapter = SlurmExecutionContextAdapter(cluster_tz="UTC")
-    adapter.discovery_incomplete = True
-    start = datetime(2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc)
-    end = datetime(2026, 5, 1, 13, 0, 0, tzinfo=timezone.utc)
-
-    if call == "time-range":
-        adapter.discover_by_time_range(start, end)
-    elif call == "job-ids":
-        adapter.discover_by_ids(["4242"])
-    else:
-        adapter.discover()
-
-    assert adapter.discovery_incomplete is False
 
 
 def test_nodelist_expansion_fqdn_suffix():
@@ -302,7 +288,7 @@ def test_nodelist_expansion_mixed_width_range():
 def test_unknown_start_end_skipped_with_warning(mocker, caplog):
     bad_row = "9999|sluid-xxxx-9999|FAILED|Unknown|Unknown|node007||60|cpu=8|/o|/e\n"
     _mock_sacct(mocker, FIXTURE.read_text() + bad_row)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["1001", "1002", "1003", "1004", "2001", "9999"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["1001", "1002", "1003", "1004", "2001", "9999"]).contexts
     # 4 single-attempt parent_job_ids + 2001 head/step/step rows; bad row 9999 dropped.
     assert len(contexts) == 9
     assert {c["parent_job_id"] for c in contexts} == {"1001", "1002", "1003", "1004", "2001"}
@@ -317,7 +303,7 @@ def test_cluster_tz_anchors_naive_sacct_timestamps(mocker):
         "node100||60|cpu=8|/o|/e|alice|train\n"
     )
     _mock_sacct(mocker, row)
-    contexts = SlurmExecutionContextAdapter(cluster_tz="America/Los_Angeles").discover_by_ids(["5001"])
+    contexts = SlurmExecutionContextAdapter(cluster_tz="America/Los_Angeles").discover_by_ids(["5001"]).contexts
     assert len(contexts) == 1
     ctx = contexts[0]
     # The naive sacct timestamp "12:00:00" is now anchored to LA tz, NOT the
@@ -343,7 +329,7 @@ def test_jobname_with_embedded_pipe_preserved(mocker):
         "node200||60|cpu=8|/o|/e|bob|etl|stage1|finalize\n"
     )
     _mock_sacct(mocker, row)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["6001"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["6001"]).contexts
     assert len(contexts) == 1
     # JobName overflow must be reassembled, not truncated.
     assert contexts[0]["name"] == "etl|stage1|finalize"
@@ -359,7 +345,7 @@ def test_cancelled_plus_state_normalized(mocker):
         "node300||60|cpu=8|/o|/e|carol|short\n"
     )
     _mock_sacct(mocker, row)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7001"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7001"]).contexts
     assert contexts[0]["state"] == "CANCELLED"
 
 
@@ -371,7 +357,7 @@ def test_cancelled_by_state_normalized(mocker):
         "node300||60|cpu=8|/o|/e|carol|short\n"
     )
     _mock_sacct(mocker, row)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7002"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7002"]).contexts
     assert contexts[0]["state"] == "CANCELLED"
     assert contexts[0]["cancelled_by"] == "9001"
 
@@ -383,7 +369,7 @@ def test_cancelled_by_root_uid_resolves_to_root(mocker):
         "node300||60|cpu=8|/o|/e|carol|short\n"
     )
     _mock_sacct(mocker, row)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7003"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7003"]).contexts
     assert contexts[0]["cancelled_by"] == "root"
 
 
@@ -402,7 +388,7 @@ def test_uid0_step_of_timed_out_attempt_resolves_to_timeout(mocker):
         "node300||60|cpu=8|||carol|step0\n"
     )
     _mock_sacct(mocker, rows)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7004"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7004"]).contexts
     by_id = {c["job_id"]: c for c in contexts}
     assert by_id["7004"]["state"] == "TIMEOUT"
     assert "cancelled_by" not in by_id["7004"]
@@ -419,7 +405,7 @@ def test_uid0_step_of_cancelled_attempt_resolves_to_root(mocker):
         "node300||60|cpu=8|||carol|step0\n"
     )
     _mock_sacct(mocker, rows)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7006"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7006"]).contexts
     assert [c["cancelled_by"] for c in contexts] == ["root", "root"]
 
 
@@ -436,7 +422,7 @@ def test_timeout_of_one_requeue_attempt_does_not_leak_to_another(mocker):
         "node301||60|cpu=8|||carol|step0\n"
     )
     _mock_sacct(mocker, rows)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7007"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7007"]).contexts
     steps = {c["sluid"]: c["cancelled_by"] for c in contexts if c.get("step_id") == "0"}
     assert steps == {"sluid-cby-7007a": "root", "sluid-cby-7007b": "Timeout"}
 
@@ -456,7 +442,7 @@ def test_uid0_step_cancelled_before_the_limit_of_a_timed_out_attempt_resolves_to
         "node300||60|cpu=8|||carol|step1\n"
     )
     _mock_sacct(mocker, rows)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7009"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7009"]).contexts
     by_id = {c["job_id"]: c for c in contexts}
     assert by_id["7009.0"]["cancelled_by"] == "root"
     assert by_id["7009.1"]["cancelled_by"] == "Timeout"
@@ -485,7 +471,7 @@ def test_uid0_step_of_timed_out_attempt_across_a_dst_change_compares_elapsed_tim
         "node300||60|cpu=8|||carol|step0\n"
     )
     _mock_sacct(mocker, rows)
-    contexts = SlurmExecutionContextAdapter(cluster_tz="America/New_York").discover_by_ids(["7011"])
+    contexts = SlurmExecutionContextAdapter(cluster_tz="America/New_York").discover_by_ids(["7011"]).contexts
     by_id = {c["job_id"]: c for c in contexts}
     assert by_id["7011.0"]["cancelled_by"] == expected
 
@@ -513,7 +499,7 @@ def test_uid0_step_whose_head_was_not_cancelled_by_uid0_keeps_uid0(mocker, head_
         "node300||60|cpu=8|||carol|step0\n"
     )
     _mock_sacct(mocker, rows)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7012"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7012"]).contexts
     by_id = {c["job_id"]: c for c in contexts}
     assert by_id["7012"].get("cancelled_by") == head_cancelled_by
     assert by_id["7012.0"]["cancelled_by"] == "0"
@@ -528,7 +514,7 @@ def test_uid0_step_of_timed_out_attempt_without_a_limit_keeps_uid0(mocker):
         "node300|||cpu=8|||carol|step0\n"
     )
     _mock_sacct(mocker, rows)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7010"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7010"]).contexts
     by_id = {c["job_id"]: c for c in contexts}
     assert "time_limit" not in by_id["7010"]
     assert by_id["7010.0"]["cancelled_by"] == "0"
@@ -548,7 +534,7 @@ def test_uid0_step_without_retained_head_keeps_uid0(mocker):
         "node300||60|cpu=8|||carol|step0\n"
     )
     _mock_sacct(mocker, rows)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7008"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7008"]).contexts
     assert [c["job_id"] for c in contexts] == ["7008.0"]
     assert contexts[0]["state"] == "CANCELLED"
     assert contexts[0]["cancelled_by"] == "0"
@@ -561,7 +547,7 @@ def test_cancelled_by_nonzero_uid_stays_numeric(mocker):
         "node300||60|cpu=8|/o|/e|carol|short\n"
     )
     _mock_sacct(mocker, row)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7005"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["7005"]).contexts
     assert contexts[0]["cancelled_by"] == "4243"
 
 
@@ -577,7 +563,7 @@ def test_array_step_row_decomposes_array_id_and_attempt_index(mocker):
         "node400||60|cpu=8|/o|/e|dora|train-array\n"
     )
     _mock_sacct(mocker, head + step)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["8000_5"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["8000_5"]).contexts
     assert len(contexts) == 2
     step_ctx = next(c for c in contexts if c.get("step_id") == "0")
     # The bug being regressed: array decomposition used to fail on step rows
@@ -606,7 +592,7 @@ def test_std_out_path_with_slurm_tokens_is_resolved_at_ctx_boundary(mocker):
         "alice|train-mnist"
     )
     _mock_sacct(mocker, row)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["9100"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["9100"]).contexts
     assert len(contexts) == 1
     ctx = contexts[0]
     # %j → JobIDRaw, %x → JobName, %u → User
@@ -627,7 +613,7 @@ def test_std_out_with_array_tokens_resolves_at_ctx_boundary(mocker):
         "alice|x"
     )
     _mock_sacct(mocker, row)
-    contexts = SlurmExecutionContextAdapter().discover_by_ids(["8200_3"])
+    contexts = SlurmExecutionContextAdapter().discover_by_ids(["8200_3"]).contexts
     assert len(contexts) == 1
     ctx = contexts[0]
     assert ctx["array_id"] == "8200"

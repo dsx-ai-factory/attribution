@@ -23,7 +23,7 @@ pytestmark = pytest.mark.integration
 def _assert_drained(spec):
     restarted = _build(spec, {})
     try:
-        assert restarted.discover() == []
+        assert restarted.discover().contexts == []
     finally:
         restarted.close()
 
@@ -89,7 +89,7 @@ def test_broker_interruption_preserves_event_for_retry(
     assert completed.returncode == 1
     adapter = _build(kafka_spec, {})
     try:
-        assert [ctx["event_id"] for ctx in adapter.discover()] == [completion_event["id"]]
+        assert [ctx["event_id"] for ctx in adapter.discover().contexts] == [completion_event["id"]]
     finally:
         adapter.close()
     _assert_drained(kafka_spec)
@@ -152,12 +152,13 @@ def test_partial_commit_failure_replays_uncommitted_partition_with_new_consumer(
 
     adapter = _wrapped_adapter(kafka_spec, FailOnePartitionOnce)
     try:
-        assert [ctx["event_id"] for ctx in adapter.discover()] == [first["id"]]
-        assert adapter.discovery_incomplete
+        result = adapter.discover()
+        assert [ctx["event_id"] for ctx in result.contexts] == [first["id"]]
+        assert result.incomplete
         with pytest.raises(KafkaConsumerError, match="closed"):
             adapter.discover()
         adapter = _build(kafka_spec, {})
-        assert [ctx["event_id"] for ctx in adapter.discover()] == [second["id"]]
+        assert [ctx["event_id"] for ctx in adapter.discover().contexts] == [second["id"]]
     finally:
         adapter.close()
     _assert_drained(kafka_spec)
@@ -227,7 +228,7 @@ def test_topic_authorization_failure_is_nonzero_and_does_not_commit(
     # Authorized access in the same group still sees the rejected event.
     adapter = _build(kafka_spec, {})
     try:
-        assert [ctx["event_id"] for ctx in adapter.discover()] == [completion_event["id"]]
+        assert [ctx["event_id"] for ctx in adapter.discover().contexts] == [completion_event["id"]]
     finally:
         adapter.close()
 
@@ -277,7 +278,7 @@ def test_short_polls_wait_for_delayed_real_fetch(kafka_spec, completion_event, p
 
     adapter = _wrapped_adapter({**kafka_spec, "poll_timeout_seconds": 0.001}, DelayedFetch)
     try:
-        assert [ctx["event_id"] for ctx in adapter.discover()] == [completion_event["id"]]
+        assert [ctx["event_id"] for ctx in adapter.discover().contexts] == [completion_event["id"]]
         assert adapter._consumer.empty_polls >= 8
     finally:
         adapter.close()
@@ -358,7 +359,7 @@ def test_same_id_from_distinct_sources_keeps_both_jobs(kafka_spec, completion_ev
         publish_event(event, encoding=encoding)
 
     adapter = _build(kafka_spec, {})
-    contexts = adapter.discover()
+    contexts = adapter.discover().contexts
 
     assert [(c["event_source"], c["job_id"]) for c in contexts] == [
         (e["source"], e["data"]["job_id"]) for e in (first, second)

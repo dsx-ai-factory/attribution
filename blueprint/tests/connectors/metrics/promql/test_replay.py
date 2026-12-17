@@ -188,7 +188,7 @@ def test_label_mapping_config_surfaces(mocker, surface):
     response = mocker.Mock()
     response.json.return_value = {"status": "success", "data": {"result": []}}
     post = mocker.patch("requests.Session.post", return_value=response)
-    cfg.metrics_connectors[0].collect(cfg.execution_context_adapters[0].discover()[0])
+    cfg.metrics_connectors[0].collect(cfg.execution_context_adapters[0].discover().contexts[0])
     assert post.call_count == 4
     for call in post.call_args_list:
         assert 'cluster="example-cluster", hostname=~`node-01|node-02`' in call.kwargs["data"]["query"]

@@ -150,7 +150,7 @@ def test_live_single_job_failure_attributes_failed_node(mocker):
     _wire(mocker, workloads=[workload], pods=pods, jobs=[job])
 
     adapter = KueueExecutionContextAdapter(namespace="kueue-demo")
-    contexts = adapter.discover_by_ids(["kueue-demo/job-bp-fail-fast-17027"])
+    contexts = adapter.discover_by_ids(["kueue-demo/job-bp-fail-fast-17027"]).contexts
 
     assert len(contexts) == 1
     ctx = contexts[0]
@@ -188,7 +188,7 @@ def test_live_jobset_failure_attributes_failed_node(mocker):
     _wire(mocker, workloads=[workload], pods=pods, jobs=[])
 
     adapter = KueueExecutionContextAdapter(namespace="kueue-demo")
-    contexts = adapter.discover_by_ids(["kueue-demo/jobset-bp-train-fail-5677c"])
+    contexts = adapter.discover_by_ids(["kueue-demo/jobset-bp-train-fail-5677c"]).contexts
 
     assert len(contexts) == 1
     ctx = contexts[0]
@@ -249,7 +249,7 @@ def test_live_job_with_deleted_pod_has_no_node_evidence(mocker):
     _wire(mocker, workloads=[workload], pods=[], jobs=[])
 
     adapter = KueueExecutionContextAdapter(namespace="kueue-demo")
-    contexts = adapter.discover_by_ids(["kueue-demo/job-bp-kill-mid-5e6b5"])
+    contexts = adapter.discover_by_ids(["kueue-demo/job-bp-kill-mid-5e6b5"]).contexts
 
     assert len(contexts) == 1
     ctx = contexts[0]
@@ -281,7 +281,7 @@ def test_live_discover_by_time_range_returns_three_workloads(mocker):
     adapter = KueueExecutionContextAdapter(namespace="kueue-demo")
     start = datetime(2026, 5, 21, 23, 16, 0, tzinfo=timezone.utc)
     end = datetime(2026, 5, 21, 23, 19, 0, tzinfo=timezone.utc)
-    contexts = adapter.discover_by_time_range(start, end)
+    contexts = adapter.discover_by_time_range(start, end).contexts
 
     by_name = {c["name"]: c for c in contexts}
     assert set(by_name) == {
@@ -320,9 +320,9 @@ def test_live_discover_by_time_range_nodelist_intersects_per_node(mocker):
     adapter = KueueExecutionContextAdapter(namespace="kueue-demo")
     start = datetime(2026, 5, 21, 23, 16, 0, tzinfo=timezone.utc)
     end = datetime(2026, 5, 21, 23, 19, 0, tzinfo=timezone.utc)
-    only_worker2 = adapter.discover_by_time_range(start, end, nodelist=["kueue-demo-worker2"])
+    only_worker2 = adapter.discover_by_time_range(start, end, nodelist=["kueue-demo-worker2"]).contexts
     assert {c["name"] for c in only_worker2} == {"job-bp-fail-fast-17027"}
-    only_worker = adapter.discover_by_time_range(start, end, nodelist=["kueue-demo-worker"])
+    only_worker = adapter.discover_by_time_range(start, end, nodelist=["kueue-demo-worker"]).contexts
     assert {c["name"] for c in only_worker} == {"jobset-bp-train-fail-5677c"}
 
 

@@ -552,7 +552,7 @@ each batch; calling discovery again on a closed adapter raises.
 Each partition commits independently, because a mixed-partition commit can
 partially succeed before raising. At the first commit failure the adapter
 closes the consumer and returns only contexts whose commits already succeeded,
-with `discovery_incomplete = true`; if there are none it raises. A failed
+as an incomplete discovery; if there are none it raises. A failed
 commit's broker outcome can be uncertain, so replay is not guaranteed.
 
 Delivery is best effort: commits happen before attribution. A later attribution
@@ -838,7 +838,7 @@ that Blueprint already has, and do not count the same thing twice:
 | Existing signal | What it gives | Pass records and metrics |
 | --- | --- | --- |
 | `AttributionOrchestrator.last_run_stats` | The counts of the executions of each pass, which also decide the exit code | Give these counts as `counts`, with its `attempted` as `discovered` when discovery completed, and as the `attribution.contexts` [progress metrics](#progress-metrics) |
-| The `discovery_incomplete` flag of the execution context adapters | That discovery did not complete, which also makes the exit code `1` | End the pass `failed` with `discovery_incomplete`, and give `discovered` as `null` |
+| `incomplete` in the `DiscoveryResult` of each execution context adapter | That discovery did not complete, which also makes the exit code `1` | End the pass `failed` with `discovery_incomplete`, and give `discovered` as `null` |
 | `last_discovery_stats` of the Kafka execution context adapter | The events that its last discovery skipped, by reason | Give these counts as `skipped_events` in the `pass_finished` record and as `attribution.discovery.skipped_events` |
 | [`attribution.kafka.consumer.skipped`](#kafka-input-consumer-metrics) | `filtered` and `malformed` events of every pass of the process, by topic and partition | Leave it unchanged; `skipped_events` gives the same reasons for one pass |
 | [Connector metrics](#connector-metrics), such as `attribution.connector.requests` | Requests, successes and errors of each connector | Leave them unchanged, beside the pass metrics |

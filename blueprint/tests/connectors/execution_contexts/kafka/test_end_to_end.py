@@ -193,7 +193,7 @@ def test_full_completion_event_reaches_service_and_sqlite(
     _assert_stored(database, event, result, evidence_node)
     restarted = _build(kafka_spec, {})
     try:
-        assert restarted.discover() == []
+        assert restarted.discover().contexts == []
     finally:
         restarted.close()
 

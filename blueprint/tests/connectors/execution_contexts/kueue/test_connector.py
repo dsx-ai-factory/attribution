@@ -11,6 +11,7 @@ import pytest
 from kubernetes.dynamic import DynamicClient
 
 from attribution_blueprint import cli
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.connectors.execution_contexts.kueue import (
     KueueExecutionContextAdapter,
 )
@@ -276,13 +277,13 @@ def _wire_failing_kind(mocker, *, failing_kinds, error, **fake_kwargs):
 def test_discover_returns_empty_with_no_filter(mocker):
     """Like the Slurm adapter, no-arg discover() returns [] rather than scanning all workloads."""
     run_mock = _wire_kubectl(mocker)
-    assert KueueExecutionContextAdapter().discover() == []
+    assert KueueExecutionContextAdapter().discover().contexts == []
     assert run_mock.call_count == 0
 
 
 def test_discover_by_ids_normalizes_finished_workload(mocker):
     _wire_kubectl(mocker)
-    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-train-mnist-abc12"]).contexts
     assert len(contexts) == 1
     ctx = contexts[0]
     expected_attempt_id = attempt_id_for(
@@ -324,7 +325,7 @@ def test_finished_success_takes_precedence_over_retried_node_loss(mocker):
     pod["status"] = {"phase": "Failed", "reason": "NodeLost"}
     _wire_kubectl(mocker, pods_payload=pods)
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-train-mnist-abc12"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-train-mnist-abc12"]).contexts[0]
 
     assert ctx["state"] == "COMPLETED"
     assert ctx["kueue_state"] == "FINISHED_SUCCEEDED"
@@ -451,7 +452,7 @@ def test_live_attempt_excludes_node_loss_from_previous_restart_and_admission(moc
         },
     )
 
-    [ctx] = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/training-workload"])
+    [ctx] = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/training-workload"]).contexts
 
     assert ctx["restart_attempt"] == "1"
     assert ctx["nodes"] == ["node-new"]
@@ -468,7 +469,7 @@ def test_discover_by_ids_carries_kueue_gpu_count(mocker):
     pod_set["template"]["spec"]["containers"][0]["resources"] = {"requests": {"cpu": "4", "nvidia.com/gpu": "3"}}
     _wire_kubectl(mocker, workloads_payload=workloads)
 
-    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-train-mnist-abc12"]).contexts
 
     assert contexts[0]["gpu_count"] == 6
 
@@ -480,7 +481,7 @@ def test_discover_by_ids_carries_zero_gpu_count_for_cpu_only_kueue_workload(mock
     container["resources"] = {"requests": {"cpu": "4"}}
     _wire_kubectl(mocker, workloads_payload=workloads)
 
-    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-train-mnist-abc12"]).contexts
 
     assert contexts[0]["gpu_count"] == 0
 
@@ -490,14 +491,14 @@ def test_active_deadline_seconds_rounds_up_to_service_minutes(mocker):
     jobs["items"][0]["spec"]["activeDeadlineSeconds"] = 61
     _wire_kubectl(mocker, jobs_payload=jobs)
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-train-mnist-abc12"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-train-mnist-abc12"]).contexts[0]
 
     assert ctx["time_limit"] == 2
 
 
 def test_failed_workload_surfaces_first_nonzero_exit_node(mocker):
     _wire_kubectl(mocker)
-    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-llama-7b-pretrain-xyz77"])
+    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-llama-7b-pretrain-xyz77"]).contexts
     ctx = contexts[0]
     assert ctx["state"] == "FAILED"
     assert ctx["kueue_state"] == "FINISHED_FAILED"
@@ -523,7 +524,7 @@ def test_failed_workload_deadline_exceeded_normalizes_to_timeout(mocker):
     }
     _wire_kubectl(mocker, jobs_payload=jobs)
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-llama-7b-pretrain-xyz77"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-llama-7b-pretrain-xyz77"]).contexts[0]
 
     assert ctx["state"] == "TIMEOUT"
     assert ctx["kueue_state"] == "FINISHED_FAILED"
@@ -553,7 +554,7 @@ def test_live_owner_terminal_is_not_downgraded_by_running_workload(mocker):
         jobs_payload=jobs,
     )
 
-    [ctx] = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-llama-7b-pretrain-xyz77"])
+    [ctx] = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-llama-7b-pretrain-xyz77"]).contexts
 
     assert ctx["state"] == "TIMEOUT"
     assert ctx["kueue_state"] == "FINISHED_FAILED"
@@ -590,7 +591,7 @@ def test_reused_job_name_with_different_uid_is_not_used_as_owner(mocker):
     }
     _wire_kubectl(mocker, jobs_payload=jobs)
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-llama-7b-pretrain-xyz77"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-llama-7b-pretrain-xyz77"]).contexts[0]
 
     # The replacement Job's DeadlineExceeded/time_limit must not leak in.
     assert ctx["state"] == "FAILED"
@@ -660,7 +661,7 @@ def test_failed_jobset_child_deadline_exceeded_normalizes_to_timeout(mocker):
         jobs_payload={"items": [child_job]},
     )
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/jobset-timeout-abc12"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/jobset-timeout-abc12"]).contexts[0]
 
     assert ctx["state"] == "TIMEOUT"
     assert ctx["kueue_state"] == "FINISHED_FAILED"
@@ -727,7 +728,7 @@ def test_reused_jobset_name_without_verified_restart_evidence_is_skipped(mocker)
         jobs_payload={"items": [replacement_child_job]},
     )
 
-    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/jobset-timeout-abc12"])
+    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/jobset-timeout-abc12"]).contexts
 
     # The replacement JobSet's restart identity and deadline cannot identify
     # the old Workload's attempt.
@@ -811,7 +812,7 @@ def test_jobset_mixed_child_failures_use_earliest_reason_not_deadline_exceeded(m
         jobs_payload={"items": children},
     )
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/jobset-mixed-abc12"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/jobset-mixed-abc12"]).contexts[0]
 
     assert ctx["state"] == "FAILED"
     assert ctx["kueue_state"] == "FINISHED_FAILED"
@@ -830,7 +831,7 @@ def test_jobset_earliest_deadline_exceeded_wins_over_later_other_reason(mocker):
         jobs_payload={"items": children},
     )
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/jobset-mixed-abc12"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/jobset-mixed-abc12"]).contexts[0]
 
     assert ctx["state"] == "TIMEOUT"
     assert ctx["kueue_state"] == "FINISHED_FAILED"
@@ -842,7 +843,7 @@ def test_failed_workload_node_lost_normalizes_to_node_fail(mocker):
     failed_pod["status"] = {"phase": "Failed", "reason": "NodeLost"}
     _wire_kubectl(mocker, pods_payload=pods)
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-llama-7b-pretrain-xyz77"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-llama-7b-pretrain-xyz77"]).contexts[0]
 
     assert ctx["state"] == "NODE_FAIL"
     assert ctx["kueue_state"] == "FINISHED_FAILED"
@@ -875,7 +876,7 @@ def test_disruption_target_pod_normalizes_admitted_workload_to_node_fail(mocker)
     }
     _wire_kubectl(mocker, workloads_payload=workloads, pods_payload=pods)
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-still-running-qq01"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-still-running-qq01"]).contexts[0]
 
     assert ctx["state"] == "NODE_FAIL"
     assert ctx["kueue_state"] == "ADMITTED"
@@ -915,7 +916,7 @@ def test_taint_manager_disruption_target_does_not_imply_node_failure(mocker):
     }
     _wire_kubectl(mocker, workloads_payload=workloads, pods_payload=pods)
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-still-running-qq01"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-still-running-qq01"]).contexts[0]
 
     assert ctx["state"] == "ADMITTED"
     assert ctx["kueue_state"] == "ADMITTED"
@@ -924,7 +925,7 @@ def test_taint_manager_disruption_target_does_not_imply_node_failure(mocker):
 
 def test_evicted_workload_state_and_end_time(mocker):
     _wire_kubectl(mocker)
-    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"])
+    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"]).contexts
     ctx = contexts[0]
     # Evicted=True at 14:05 with reason=Preempted. No Finished condition,
     # so end_time falls back to the Evicted transition time.
@@ -953,7 +954,7 @@ def test_noncanonical_eviction_reasons_normalize_to_evicted_for_service_fallback
     evicted["reason"] = reason
     _wire_kubectl(mocker, workloads_payload=workloads)
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"]).contexts[0]
 
     assert ctx["state"] == "EVICTED"
     assert ctx["kueue_state"] == f"EVICTED_{reason.upper()}"
@@ -966,7 +967,7 @@ def test_topology_node_failure_eviction_normalizes_to_node_fail(mocker):
     evicted["reason"] = "NodeFailures"
     _wire_kubectl(mocker, workloads_payload=workloads)
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"]).contexts[0]
 
     assert ctx["state"] == "NODE_FAIL"
     assert ctx["kueue_state"] == "EVICTED_NODEFAILURES"
@@ -987,7 +988,7 @@ def test_native_requeued_condition_takes_precedence_over_retryable_eviction(mock
     )
     _wire_kubectl(mocker, workloads_payload=workloads)
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"]).contexts[0]
 
     assert ctx["state"] == "REQUEUED"
     assert ctx["kueue_state"] == "EVICTED_PODSREADYTIMEOUT"
@@ -1012,7 +1013,7 @@ def test_stale_requeued_condition_does_not_override_readmission(mocker):
     ]
     _wire_kubectl(mocker, workloads_payload=workloads)
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"]).contexts[0]
 
     assert ctx["state"] == "RUNNING"
     assert ctx["kueue_state"] == "RUNNING"
@@ -1049,7 +1050,7 @@ def test_stale_requeued_condition_does_not_override_finished_timeout(mocker):
     }
     _wire_kubectl(mocker, workloads_payload=workloads, jobs_payload=jobs)
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"]).contexts[0]
 
     assert ctx["state"] == "TIMEOUT"
     assert ctx["kueue_state"] == "FINISHED_FAILED"
@@ -1063,7 +1064,7 @@ def test_rejected_admission_check_preserves_native_eviction_state(mocker):
     workload["status"]["admissionChecks"] = [{"name": "provisioning", "state": "Rejected"}]
     _wire_kubectl(mocker, workloads_payload=workloads)
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"]).contexts[0]
 
     assert ctx["state"] == "EVICTED"
     assert ctx["kueue_state"] == "EVICTED_DEACTIVATED"
@@ -1079,7 +1080,7 @@ def test_preemption_takes_precedence_over_node_loss_evidence(mocker):
     pod["status"] = {"phase": "Failed", "reason": "NodeLost"}
     _wire_kubectl(mocker, pods_payload=pods)
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"]).contexts[0]
 
     assert ctx["state"] == "PREEMPTED"
     assert ctx["kueue_state"] == "EVICTED_PREEMPTED"
@@ -1094,7 +1095,7 @@ def test_preempted_condition_normalizes_to_preempted(mocker):
     ]
     _wire_kubectl(mocker, workloads_payload=workloads)
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-beta/job-hpl-bench-pp99"]).contexts[0]
 
     assert ctx["state"] == "PREEMPTED"
     assert ctx["kueue_state"] == "PREEMPTED"
@@ -1103,7 +1104,7 @@ def test_preempted_condition_normalizes_to_preempted(mocker):
 def test_running_workload_substitutes_now_for_end_time(mocker):
     _wire_kubectl(mocker)
     before = datetime.now(tz=timezone.utc)
-    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-still-running-qq01"])
+    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-still-running-qq01"]).contexts
     after = datetime.now(tz=timezone.utc)
     ctx = contexts[0]
     assert ctx["state"] == "RUNNING"
@@ -1133,7 +1134,7 @@ def test_pre_execution_states_pass_through_for_service_fallback(mocker, conditio
     workload["status"] = {"conditions": conditions}
     _wire_kubectl(mocker, workloads_payload=workloads)
 
-    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-pending-quota-rr11"])
+    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-pending-quota-rr11"]).contexts
 
     assert len(contexts) == 1
     assert contexts[0]["state"] == expected_state
@@ -1142,7 +1143,7 @@ def test_pre_execution_states_pass_through_for_service_fallback(mocker, conditio
 def test_discover_by_ids_skips_missing_workload(mocker):
     """kubectl returning non-zero (NotFound) must come back as [] for that id."""
     _wire_kubectl(mocker)
-    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/does-not-exist"])
+    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/does-not-exist"]).contexts
     assert contexts == []
 
 
@@ -1155,7 +1156,7 @@ def test_bare_id_rejected_without_namespace_config():
 def test_bare_id_works_when_namespace_configured(mocker):
     _wire_kubectl(mocker)
     eca = KueueExecutionContextAdapter(namespace="team-alpha")
-    ctxs = eca.discover_by_ids(["job-train-mnist-abc12"])
+    ctxs = eca.discover_by_ids(["job-train-mnist-abc12"]).contexts
     assert len(ctxs) == 1
     assert ctxs[0]["namespace"] == "team-alpha"
 
@@ -1166,7 +1167,7 @@ def test_discover_by_time_range_filters_window(mocker):
     # Window that overlaps only the May-1 workloads, not the May-2 ones.
     start = datetime(2026, 5, 1, 0, 0, 0, tzinfo=timezone.utc)
     end = datetime(2026, 5, 1, 23, 59, 0, tzinfo=timezone.utc)
-    contexts = eca.discover_by_time_range(start, end)
+    contexts = eca.discover_by_time_range(start, end).contexts
     names = {c["name"] for c in contexts}
     assert names == {
         "job-train-mnist-abc12",
@@ -1180,7 +1181,7 @@ def test_discover_by_time_range_intersects_nodelist(mocker):
     eca = KueueExecutionContextAdapter()
     start = datetime(2026, 5, 1, 0, 0, 0, tzinfo=timezone.utc)
     end = datetime(2026, 5, 2, 23, 59, 0, tzinfo=timezone.utc)
-    contexts = eca.discover_by_time_range(start, end, nodelist=["node002"])
+    contexts = eca.discover_by_time_range(start, end, nodelist=["node002"]).contexts
     names = {c["name"] for c in contexts}
     # Only the llama workload's pods landed on node002.
     assert names == {"job-llama-7b-pretrain-xyz77"}
@@ -1235,7 +1236,7 @@ def test_namespace_scoped_discovery_excludes_other_namespaces(mocker):
     start = datetime(2026, 5, 1, 0, 0, 0, tzinfo=timezone.utc)
     end = datetime(2026, 5, 2, 23, 59, 0, tzinfo=timezone.utc)
 
-    contexts = eca.discover_by_time_range(start, end)
+    contexts = eca.discover_by_time_range(start, end).contexts
 
     assert "job-hpl-bench-pp99" not in {c["name"] for c in contexts}
     assert all(c["namespace"] == "team-alpha" for c in contexts)
@@ -1256,7 +1257,7 @@ def test_denied_workload_list_fails_discovery(mocker):
 def test_missing_workload_is_skipped(mocker):
     _wire_kubectl(mocker, workloads_payload={"items": []})
 
-    assert KueueExecutionContextAdapter().discover_by_ids(["team-alpha/gone"]) == []
+    assert KueueExecutionContextAdapter().discover_by_ids(["team-alpha/gone"]).contexts == []
 
 
 def test_denied_owner_job_lookup_fails_discovery(mocker):
@@ -1339,9 +1340,13 @@ def test_finished_state_wins_over_earlier_evicted(mocker):
     }
     pods = {"items": []}
     _wire_kubectl(mocker, workloads_payload=payload, pods_payload=pods, jobs_payload={"items": []})
-    contexts = KueueExecutionContextAdapter().discover_by_time_range(
-        datetime(2026, 5, 3, tzinfo=timezone.utc),
-        datetime(2026, 5, 4, tzinfo=timezone.utc),
+    contexts = (
+        KueueExecutionContextAdapter()
+        .discover_by_time_range(
+            datetime(2026, 5, 3, tzinfo=timezone.utc),
+            datetime(2026, 5, 4, tzinfo=timezone.utc),
+        )
+        .contexts
     )
     assert len(contexts) == 1
     assert contexts[0]["state"] == "COMPLETED"
@@ -1361,9 +1366,13 @@ def test_missing_uid_workload_skipped(mocker):
         ]
     }
     _wire_kubectl(mocker, workloads_payload=payload, pods_payload={"items": []}, jobs_payload={"items": []})
-    contexts = KueueExecutionContextAdapter().discover_by_time_range(
-        datetime(2026, 5, 1, tzinfo=timezone.utc),
-        datetime(2026, 5, 4, tzinfo=timezone.utc),
+    contexts = (
+        KueueExecutionContextAdapter()
+        .discover_by_time_range(
+            datetime(2026, 5, 1, tzinfo=timezone.utc),
+            datetime(2026, 5, 4, tzinfo=timezone.utc),
+        )
+        .contexts
     )
     assert contexts == []
 
@@ -1476,7 +1485,7 @@ def test_pods_filtered_by_batch_controller_uid_not_workload_uid_or_kueue_label(m
         ]
     }
     _wire_kubectl(mocker, workloads_payload=workloads, pods_payload=pods, jobs_payload=jobs)
-    ctxs = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/regression"])
+    ctxs = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/regression"]).contexts
     assert len(ctxs) == 1
     assert ctxs[0]["nodes"] == ["node-correct"]
 
@@ -1545,7 +1554,7 @@ def test_missing_live_pods_are_recovered_from_uid_matched_events(mocker):
     # Fixture end_time is fixed in the past; disable the age gate so this
     # test isn't coupled to wall-clock time.
     eca = KueueExecutionContextAdapter(event_max_age_seconds=2**31)
-    ctx = eca.discover_by_ids(["team-alpha/job-train-mnist-abc12"])[0]
+    ctx = eca.discover_by_ids(["team-alpha/job-train-mnist-abc12"]).contexts[0]
 
     assert ctx["pod_names"] == ["train-mnist-new"]
     assert ctx["nodes"] == ["node-new"]
@@ -1603,7 +1612,7 @@ def test_failed_event_query_is_skipped_not_fatal(mocker, failing_reason, expecte
     warning = mocker.patch("attribution_blueprint.connectors.execution_contexts.kueue.connector.logger.warning")
 
     eca = KueueExecutionContextAdapter(event_max_age_seconds=2**31)
-    ctx = eca.discover_by_ids(["team-alpha/job-train-mnist-abc12"])[0]
+    ctx = eca.discover_by_ids(["team-alpha/job-train-mnist-abc12"]).contexts[0]
 
     assert ctx.get("pod_names") == expected_pods
     assert ctx["nodes"] == expected_nodes
@@ -1633,7 +1642,7 @@ def test_event_recovery_skipped_for_workloads_older_than_max_age(mocker):
     fake = _wire_kubectl(mocker, pods_payload={"items": []}, events_payload=events)
 
     eca = KueueExecutionContextAdapter(event_max_age_seconds=1)
-    ctx = eca.discover_by_ids(["team-alpha/job-train-mnist-abc12"])[0]
+    ctx = eca.discover_by_ids(["team-alpha/job-train-mnist-abc12"]).contexts[0]
 
     assert "pod_names" not in ctx
     assert ctx["nodes"] == []
@@ -1644,7 +1653,7 @@ def test_missing_pod_and_node_lists_are_reported_when_events_cannot_recover_them
     warning = mocker.patch("attribution_blueprint.connectors.execution_contexts.kueue.connector.logger.warning")
     _wire_kubectl(mocker, pods_payload={"items": []}, events_payload={"items": []})
 
-    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-train-mnist-abc12"])[0]
+    ctx = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/job-train-mnist-abc12"]).contexts[0]
 
     assert "pod_names" not in ctx
     assert ctx["nodes"] == []
@@ -1758,7 +1767,7 @@ def test_discover_by_time_range_skips_pod_and_job_fetches_for_out_of_window_work
     contexts = eca.discover_by_time_range(
         datetime(2026, 4, 30, tzinfo=timezone.utc),
         datetime(2026, 5, 2, tzinfo=timezone.utc),
-    )
+    ).contexts
     assert {c["name"] for c in contexts} == {"in-window"}
 
     # Inspect every query issued. Pod / owner-Job fetches must only target
@@ -2027,7 +2036,7 @@ def test_identically_named_jobsets_in_different_namespaces_do_not_cross_contamin
 
     contexts = {
         ctx["namespace"]: ctx
-        for ctx in KueueExecutionContextAdapter().discover_by_ids(["team-a/trainer-wl", "team-b/trainer-wl"])
+        for ctx in KueueExecutionContextAdapter().discover_by_ids(["team-a/trainer-wl", "team-b/trainer-wl"]).contexts
     }
 
     assert contexts["team-a"]["state"] != "NODE_FAIL"
@@ -2095,7 +2104,7 @@ def test_live_start_time_uses_latest_admission_attempt(mocker):
         ]
     }
     _wire_kubectl(mocker, workloads_payload=payload, pods_payload={"items": []}, jobs_payload={"items": []})
-    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/reattempted"])
+    contexts = KueueExecutionContextAdapter().discover_by_ids(["team-alpha/reattempted"]).contexts
     assert len(contexts) == 1
     assert contexts[0]["start_time"] == datetime(2026, 5, 3, 12, 10, 0, tzinfo=timezone.utc)
 
@@ -2162,7 +2171,7 @@ def test_discover_by_time_range_intersects_csv_nodelist(mocker):
     eca = KueueExecutionContextAdapter()
     start = datetime(2026, 5, 1, 0, 0, 0, tzinfo=timezone.utc)
     end = datetime(2026, 5, 2, 23, 59, 0, tzinfo=timezone.utc)
-    contexts = eca.discover_by_time_range(start, end, nodelist=["node002, node005"])
+    contexts = eca.discover_by_time_range(start, end, nodelist=["node002, node005"]).contexts
     names = {c["name"] for c in contexts}
     assert names == {"job-llama-7b-pretrain-xyz77", "job-train-mnist-abc12"}
 
@@ -2425,7 +2434,7 @@ class TestPlacementReader:
         mocker.patch.object(eca._kubernetes, "get_one", return_value=None)
 
         assert eca._fetch_placement_records({"namespace": "ns", "workload_uid": "wl-uid"}) == []
-        assert eca.discover_by_ids(["ns/workload"]) == []
+        assert eca.discover_by_ids(["ns/workload"]).contexts == []
         reader.list_for_resource.assert_not_called()
         reader.find_histories.assert_not_called()
 
@@ -2452,8 +2461,12 @@ class TestPlacementReader:
             eca._fetch_placement_records({"namespace": "ns", "workload_uid": "wl-uid"})
 
 
-@pytest.mark.parametrize("by_ids", [False, True])
-def test_falling_back_to_retained_history_marks_discovery_incomplete_and_logs_the_cause(mocker, by_ids):
+@pytest.mark.parametrize(
+    ("by_ids", "nodelist"),
+    [(False, None), (False, ["node-a"]), (True, None)],
+    ids=["time-range", "time-range-with-nodelist", "job-ids"],
+)
+def test_falling_back_to_retained_history_marks_discovery_incomplete_and_logs_the_cause(mocker, by_ids, nodelist):
     from loguru import logger
 
     _wire_failing_kind(mocker, failing_kinds={"workload", "workloads"}, error=KubernetesClientError("timed out"))
@@ -2469,24 +2482,14 @@ def test_falling_back_to_retained_history_marks_discovery_incomplete_and_logs_th
     sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
     try:
         if by_ids:
-            adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+            result = adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
         else:
-            adapter.discover_by_time_range(start, end)
+            result = adapter.discover_by_time_range(start, end, nodelist)
     finally:
         logger.remove(sink)
 
-    assert adapter.discovery_incomplete is True
+    assert result.incomplete is True
     assert any("timed out; using retained history" in line for line in logged)
-
-
-def test_a_complete_kueue_discovery_clears_the_incomplete_flag(mocker):
-    _wire_kubectl(mocker)
-    adapter = KueueExecutionContextAdapter()
-    adapter.discovery_incomplete = True
-
-    adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
-
-    assert adapter.discovery_incomplete is False
 
 
 def test_deleted_workload_found_in_retained_history_is_a_complete_discovery(mocker):
@@ -2501,9 +2504,7 @@ def test_deleted_workload_found_in_retained_history_is_a_complete_discovery(mock
         namespace="team-alpha", placement_records_enabled=True, placement_reader=reader
     )
 
-    adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
-
-    assert adapter.discovery_incomplete is False
+    assert adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"]).incomplete is False
 
 
 @pytest.mark.parametrize("status", [None, 404, 410, 500, 503])
@@ -2519,9 +2520,7 @@ def test_failed_workload_lookup_with_retained_history_stays_incomplete(mocker, s
         namespace="team-alpha", placement_records_enabled=True, placement_reader=reader
     )
 
-    adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
-
-    assert adapter.discovery_incomplete is True
+    assert adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"]).incomplete is True
 
 
 def test_unknown_workload_without_retained_history_is_skipped(mocker):
@@ -2532,8 +2531,7 @@ def test_unknown_workload_without_retained_history_is_skipped(mocker):
         namespace="team-alpha", placement_records_enabled=True, placement_reader=reader
     )
 
-    assert adapter.discover_by_ids(["team-alpha/no-such-workload"]) == []
-    assert adapter.discovery_incomplete is False
+    assert adapter.discover_by_ids(["team-alpha/no-such-workload"]) == DiscoveryResult([])
 
 
 def test_a_workload_lookup_path_the_server_does_not_serve_skips_only_that_workload_marks_discovery_incomplete_and_warns(
@@ -2552,10 +2550,10 @@ def test_a_workload_lookup_path_the_server_does_not_serve_skips_only_that_worklo
     warning = mocker.patch("attribution_blueprint.connectors.execution_contexts.kueue.connector.logger.warning")
     adapter = KueueExecutionContextAdapter()
 
-    contexts = adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12", "team-alpha/job-llama-7b-pretrain-xyz77"])
+    result = adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12", "team-alpha/job-llama-7b-pretrain-xyz77"])
 
-    assert [ctx["name"] for ctx in contexts] == ["job-llama-7b-pretrain-xyz77"]
-    assert adapter.discovery_incomplete is True
+    assert [ctx["name"] for ctx in result.contexts] == ["job-llama-7b-pretrain-xyz77"]
+    assert result.incomplete is True
     warning.assert_called_once_with(
         "live Workload lookup failed for team-alpha/job-train-mnist-abc12: "
         "Kubernetes API query failed with status 404: Not Found; skipping it"
@@ -2655,10 +2653,12 @@ def test_a_removed_workload_api_version_with_retained_history_uses_it_after_the_
         monkeypatch, tmp_path, requests, placement_records_enabled=True, placement_reader=reader
     )
 
-    contexts = adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
+    result = adapter.discover_by_ids(["team-alpha/job-train-mnist-abc12"])
 
-    assert [(ctx["job_id"], ctx["state"]) for ctx in contexts] == [("team-alpha/job-train-mnist-abc12", "COMPLETED")]
-    assert adapter.discovery_incomplete is True
+    assert [(ctx["job_id"], ctx["state"]) for ctx in result.contexts] == [
+        ("team-alpha/job-train-mnist-abc12", "COMPLETED")
+    ]
+    assert result.incomplete is True
     assert requests == _REMOVED_WORKLOAD_VERSION_REQUESTS
 
 

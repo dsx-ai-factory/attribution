@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.connectors.execution_contexts.kueue.attempts import (
     WorkloadAttempt,
     attempts_from_live_resources,
@@ -383,22 +384,22 @@ def test_retained_jobset_retries_flow_as_distinct_execution_contexts(
             "list",
             return_value=[],
         )
-        contexts = adapter.discover_by_ids(["training-workload"])
-        replayed = adapter.discover_by_ids(["training-workload"])
+        contexts = adapter.discover_by_ids(["training-workload"]).contexts
+        replayed = adapter.discover_by_ids(["training-workload"]).contexts
         assert live_lookup.call_count == 2
         ranged = adapter.discover_by_time_range(
             datetime(2026, 10, 14, 9, 59, tzinfo=timezone.utc),
             datetime(2026, 10, 14, 11, 1, tzinfo=timezone.utc),
-        )
+        ).contexts
         node_a_only = adapter.discover_by_time_range(
             datetime(2026, 10, 14, 9, 59, tzinfo=timezone.utc),
             datetime(2026, 10, 14, 11, 1, tzinfo=timezone.utc),
             nodelist=["node-a"],
-        )
+        ).contexts
         outside = adapter.discover_by_time_range(
             datetime(2026, 10, 15, tzinfo=timezone.utc),
             datetime(2026, 10, 16, tzinfo=timezone.utc),
-        )
+        ).contexts
         assert live_list.call_count == 3
         history = client.find_histories(
             "team-a",
@@ -478,7 +479,7 @@ def test_retained_jobset_retries_flow_as_distinct_execution_contexts(
     mocker.patch.object(
         adapter,
         "discover_by_ids",
-        return_value=contexts,
+        return_value=DiscoveryResult(contexts),
     )
 
     results = pipeline.analyze(ids=["training-workload"])

@@ -10,6 +10,7 @@ import pytest
 from kubernetes.dynamic import DynamicClient
 
 from attribution_blueprint import cli, mca_registry
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.connectors.execution_contexts.kai import KaiExecutionContextAdapter
 from attribution_blueprint.connectors.execution_contexts.kai.attempts import (
     attempt_id_for,
@@ -492,7 +493,7 @@ def test_current_crd_shape_emits_incarnation_keyed_context(mocker, warnings):
         jobs=JOBS["items"],
     )
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-train-mnist-1a2b3c4d"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-train-mnist-1a2b3c4d"]).contexts
 
     assert ctx["id"] == "uid-pg-1001"
     assert ctx["attempt_id"] == "uid-pg-1001"
@@ -514,7 +515,7 @@ def test_current_crd_shape_emits_incarnation_keyed_context(mocker, warnings):
 def test_context_does_not_claim_a_failed_node(mocker):
     _wire_kubectl(mocker, podgroups=PODGROUPS["items"], pods=PODS["items"])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-train-mnist-1a2b3c4d"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-train-mnist-1a2b3c4d"]).contexts
 
     assert "failed_node" not in ctx
 
@@ -542,7 +543,7 @@ def test_context_does_not_claim_a_failed_node(mocker):
 def test_job_owner_state(mocker, owner, state, owner_state):
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[], jobs=[owner])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["state"] == state
     assert ctx["owner_state"] == owner_state
@@ -558,7 +559,7 @@ def test_job_deadline_is_forwarded_in_minutes(mocker):
     )
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[], jobs=[owner])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["state"] == "TIMEOUT"
     assert ctx["time_limit"] == 1
@@ -576,7 +577,7 @@ def test_job_deadline_is_forwarded_in_minutes(mocker):
 def test_jobset_owner_state(mocker, owner, state, owner_state):
     _wire_kubectl(mocker, podgroups=[_podgroup(owner_kind="JobSet")], pods=[], jobsets=[owner])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["state"] == state
     assert ctx["owner_state"] == owner_state
@@ -587,7 +588,7 @@ def test_failed_jobset_reports_the_failed_reason(mocker):
     jobset["status"]["conditions"][0]["reason"] = "ReachedMaxRestarts"
     _wire_kubectl(mocker, podgroups=[_podgroup(owner_kind="JobSet")], pods=[], jobsets=[jobset])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["state"] == "FAILED"
     assert ctx["owner_state"] == "Failed:ReachedMaxRestarts"
@@ -640,7 +641,7 @@ def test_jobset_uses_verified_child_deadline_and_failure_reason(
         jobsets=[jobset],
     )
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["state"] == "TIMEOUT"
     assert ctx["owner_state"] == "Failed:ReachedMaxRestarts"
@@ -666,7 +667,7 @@ def test_node_loss_on_a_member_pod_sets_node_fail(mocker, owner, state):
     pods = [_lost_pod("a-0", "node002"), _lost_pod("a-1", "node001")]
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=pods, jobs=[owner])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["state"] == state
     if state == "NODE_FAIL":
@@ -679,7 +680,7 @@ def test_healthy_pods_leave_no_failed_node(mocker):
     pod = _pod("a-0", controller=("Job", "uid-job-uid-pg-a"))
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[pod], jobs=[_job("pg-a-job", "uid-job-uid-pg-a")])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert "failed_node" not in ctx
 
@@ -696,7 +697,7 @@ def test_podgc_disruption_sets_node_fail(mocker):
     ]
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[pod], jobs=[_job("pg-a-job", "uid-job-uid-pg-a")])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["state"] == "NODE_FAIL"
     assert ctx["failed_node"] == "node001"
@@ -713,7 +714,7 @@ def test_node_loss_on_a_stale_jobset_pod_is_ignored(mocker):
     pods = [_pod("current-0", controller=("Job", "uid-current")), stale]
     _wire_kubectl(mocker, podgroups=[pg], pods=pods, jobs=jobs)
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["state"] == "RUNNING"
     assert "failed_node" not in ctx
@@ -723,7 +724,7 @@ def test_surviving_pods_do_not_change_the_owner_state(mocker):
     pod = _pod("a-0", controller=("Job", "uid-job-uid-pg-a"))
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[pod], jobs=[_job("pg-a-job", "uid-job-uid-pg-a")])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["state"] == "RUNNING"
 
@@ -731,7 +732,7 @@ def test_surviving_pods_do_not_change_the_owner_state(mocker):
 def test_current_status_is_preserved_raw(mocker):
     _wire_kubectl(mocker, podgroups=PODGROUPS["items"], pods=PODS["items"])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-train-mnist-1a2b3c4d"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-train-mnist-1a2b3c4d"]).contexts
 
     assert ctx["scheduling_conditions"][0]["type"] == "Unschedulable"
     assert ctx["resources_status"] == {"allocated": {"nvidia.com/gpu": "2"}}
@@ -741,7 +742,7 @@ def test_removed_status_fields_are_ignored(mocker):
     old = _podgroup(status={"phase": "Running", "running": 2, "failed": 0})
     _wire_kubectl(mocker, podgroups=[old], pods=[])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["state"] == "RUNNING"
     assert "scheduling_conditions" not in ctx
@@ -751,7 +752,7 @@ def test_removed_status_fields_are_ignored(mocker):
 def test_owner_comes_from_top_owner_annotation(mocker):
     _wire_kubectl(mocker, podgroups=PODGROUPS["items"], pods=PODS["items"])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-train-mnist-1a2b3c4d"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-train-mnist-1a2b3c4d"]).contexts
 
     assert (ctx["owner_kind"], ctx["owner_name"], ctx["owner_uid"]) == ("Job", "train-mnist", "uid-job-1001")
 
@@ -782,7 +783,7 @@ def test_owner_falls_back_to_controller_owner_reference(
     ]
     fake = _wire_kubectl(mocker, podgroups=[pg], pods=[])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert (ctx["owner_kind"], ctx["owner_name"], ctx["owner_uid"]) == (kind, "owner", "uid-owner")
     assert ctx["podgroup_shape"] == "owned"
@@ -811,7 +812,7 @@ def test_top_owner_without_group_is_accepted_for_supported_kinds(mocker, kind):
     pg = _podgroup(owner_kind=kind, omit_group=True)
     fake = _wire_kubectl(mocker, podgroups=[pg], pods=[])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["owner_kind"] == kind
     assert ctx["owner_name"] == "pg-a-job"
@@ -828,7 +829,7 @@ def test_top_owner_custom_version_is_used_for_group_lookup(mocker):
     pg = _podgroup(owner_kind="RayJob", owner_version="v1alpha1")
     fake = _wire_kubectl(mocker, podgroups=[pg], pods=[])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["owner_kind"] == "RayJob"
     assert any(
@@ -847,7 +848,7 @@ def test_unserved_owner_version_falls_back_to_group_lookup(mocker):
         "Kubernetes resource discovery failed for 'RayJob': ResourceNotFoundError: No matches found"
     )
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["owner_kind"] == "RayJob"
     assert [
@@ -882,10 +883,11 @@ def test_an_owner_version_removed_while_cached_api_discovery_lists_it_is_read_at
     adapter = KaiExecutionContextAdapter()
     adapter._kubernetes._api = DynamicClient(_stand_in_api_client(served, objects))
 
-    [ctx] = adapter.discover_by_ids(["team-alpha/pg-a"])
+    result = adapter.discover_by_ids(["team-alpha/pg-a"])
 
+    [ctx] = result.contexts
     assert ctx["owner_kind"] == "RayJob"
-    assert adapter.discovery_incomplete is False
+    assert result.incomplete is False
 
 
 @pytest.mark.parametrize(
@@ -955,10 +957,11 @@ def test_a_kind_cached_at_a_removed_version_next_to_the_served_one_is_read_at_th
     adapter = KaiExecutionContextAdapter()
     adapter._kubernetes._api = DynamicClient(_stand_in_api_client(served, objects, requests))
 
-    [ctx] = adapter.discover_by_ids(["team-alpha/pg-a"])
+    result = adapter.discover_by_ids(["team-alpha/pg-a"])
 
+    [ctx] = result.contexts
     assert (ctx["job_id"], ctx["owner_kind"]) == ("team-alpha/pg-a", "JobSet")
-    assert adapter.discovery_incomplete is False
+    assert result.incomplete is False
     assert requests == expected_requests
 
 
@@ -977,8 +980,7 @@ def test_a_podgroup_lookup_whose_api_discovery_reload_fails_is_skipped_and_marks
         adapter._kubernetes._api.resources, "invalidate_cache", side_effect=RuntimeError("timed out")
     )
 
-    assert adapter.discover_by_ids(["team-alpha/pg-a"]) == []
-    assert adapter.discovery_incomplete is True
+    assert adapter.discover_by_ids(["team-alpha/pg-a"]) == DiscoveryResult([], incomplete=True)
     reload.assert_called_once_with()
 
 
@@ -987,7 +989,7 @@ def test_malformed_top_owner_annotation_leaves_the_podgroup_unowned(mocker):
     pg["metadata"]["annotations"] = {"kai.scheduler/top-owner-metadata": "{not: [valid"}
     _wire_kubectl(mocker, podgroups=[pg], pods=[])
 
-    assert KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]) == []
+    assert KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts == []
 
 
 def test_hierarchical_podgroup_is_emitted_and_flagged(mocker):
@@ -997,7 +999,7 @@ def test_hierarchical_podgroup_is_emitted_and_flagged(mocker):
     )
     _wire_kubectl(mocker, podgroups=[pg], pods=[])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["podgroup_shape"] == "hierarchical"
 
@@ -1028,7 +1030,7 @@ def test_recreated_podgroup_under_unchanged_job_is_a_known_limitation(mocker):
     ]
     _wire_kubectl(mocker, podgroups=[new_pg], pods=pods)
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["id"] == "uid-pg-new"
     assert ctx["pod_names"] == ["new-0", "old-0"]
@@ -1048,7 +1050,7 @@ def test_pod_created_before_its_podgroup_is_a_member(mocker):
     )
     _wire_kubectl(mocker, podgroups=[pg], pods=[pod])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["pod_names"] == ["early-0"]
     assert ctx["nodes"] == ["node-early"]
@@ -1061,7 +1063,7 @@ def test_pod_membership_does_not_require_managed_fields(mocker):
     del pod["metadata"]["managedFields"]
     _wire_kubectl(mocker, podgroups=[pg], pods=[pod])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["pod_names"] == ["ambiguous-0"]
     assert ctx["nodes"] == ["node001"]
@@ -1076,9 +1078,13 @@ def test_time_range_uses_a_member_pod_that_predates_its_podgroup(mocker):
     )
     _wire_kubectl(mocker, podgroups=[pg], pods=[pod])
 
-    contexts = KaiExecutionContextAdapter(namespace="team-alpha").discover_by_time_range(
-        datetime(2026, 5, 1, 11, 58, tzinfo=timezone.utc),
-        datetime(2026, 5, 1, 11, 59, 30, tzinfo=timezone.utc),
+    contexts = (
+        KaiExecutionContextAdapter(namespace="team-alpha")
+        .discover_by_time_range(
+            datetime(2026, 5, 1, 11, 58, tzinfo=timezone.utc),
+            datetime(2026, 5, 1, 11, 59, 30, tzinfo=timezone.utc),
+        )
+        .contexts
     )
 
     assert [ctx["id"] for ctx in contexts] == ["uid-pg-a"]
@@ -1089,7 +1095,7 @@ def test_pod_with_a_non_job_controller_is_not_joined(mocker):
     pg = _podgroup()
     _wire_kubectl(mocker, podgroups=[pg], pods=[pod])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert "pod_names" not in ctx
 
@@ -1097,7 +1103,7 @@ def test_pod_with_a_non_job_controller_is_not_joined(mocker):
 def test_pod_without_controller_is_not_joined(mocker):
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[_pod("bare-0")])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert "pod_names" not in ctx
 
@@ -1109,7 +1115,7 @@ def test_same_name_in_another_namespace_is_not_joined(mocker):
     ]
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=pods)
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["pod_names"] == ["mine-0"]
     assert ctx["nodes"] == ["node-a"]
@@ -1118,7 +1124,7 @@ def test_same_name_in_another_namespace_is_not_joined(mocker):
 def test_missing_podgroup_is_skipped(mocker):
     _wire_kubectl(mocker, podgroups=[], pods=[])
 
-    assert KaiExecutionContextAdapter().discover_by_ids(["team-alpha/gone"]) == []
+    assert KaiExecutionContextAdapter().discover_by_ids(["team-alpha/gone"]).contexts == []
 
 
 def test_podgroup_deleted_between_list_and_lookup_is_skipped(mocker):
@@ -1126,11 +1132,11 @@ def test_podgroup_deleted_between_list_and_lookup_is_skipped(mocker):
     pg = _podgroup()
     fake = _wire_kubectl(mocker, podgroups=[pg], pods=[])
     adapter = KaiExecutionContextAdapter(namespace="team-alpha")
-    assert len(adapter.discover_by_time_range(START, END)) == 1
+    assert len(adapter.discover_by_time_range(START, END).contexts) == 1
 
     fake.podgroups = []
 
-    assert adapter.discover_by_ids(["team-alpha/pg-a"]) == []
+    assert adapter.discover_by_ids(["team-alpha/pg-a"]).contexts == []
 
 
 def test_malformed_podgroups_are_skipped(mocker):
@@ -1139,7 +1145,7 @@ def test_malformed_podgroups_are_skipped(mocker):
     ok = _podgroup(name="pg-c", uid="uid-c")
     _wire_kubectl(mocker, podgroups=[no_uid, no_created, ok], pods=[])
 
-    contexts = KaiExecutionContextAdapter(namespace="team-alpha").discover_by_time_range(START, END)
+    contexts = KaiExecutionContextAdapter(namespace="team-alpha").discover_by_time_range(START, END).contexts
 
     assert [c["id"] for c in contexts] == ["uid-c"]
 
@@ -1148,7 +1154,7 @@ def test_active_job_window_ends_now_without_a_warning(mocker, warnings, frozen_n
     pod = _pod("a-0", controller=("Job", "uid-job-uid-pg-a"))
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[pod], jobs=[_job("pg-a-job", "uid-job-uid-pg-a")])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["end_time"] == frozen_now
     warnings.assert_not_called()
@@ -1158,7 +1164,7 @@ def test_completed_job_end_survives_pod_deletion(mocker, warnings):
     job = _job("pg-a-job", "uid-job-uid-pg-a", completed="2026-05-01T13:00:00Z")
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[], jobs=[job])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["end_time"] == datetime(2026, 5, 1, 13, 0, tzinfo=timezone.utc)
     assert ctx["nodes"] == []
@@ -1171,7 +1177,7 @@ def test_failed_job_end_is_the_failed_condition_time(mocker, warnings):
     pod = _pod("a-0", controller=("Job", "uid-job-uid-pg-a"))
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[pod], jobs=[job])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["end_time"] == datetime(2026, 5, 1, 12, 45, tzinfo=timezone.utc)
     warnings.assert_not_called()
@@ -1189,7 +1195,7 @@ def test_terminal_jobset_condition_supplies_end_time(mocker, owner, expected_end
     pg = _podgroup(owner_kind="JobSet")
     _wire_kubectl(mocker, podgroups=[pg], pods=[], jobsets=[owner])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["owner_kind"] == "JobSet"
     assert ctx["end_time"] == datetime.fromisoformat(expected_end)
@@ -1199,7 +1205,7 @@ def test_active_jobset_window_ends_now(mocker, frozen_now):
     pg = _podgroup(owner_kind="JobSet")
     _wire_kubectl(mocker, podgroups=[pg], pods=[])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["end_time"] == frozen_now
 
@@ -1218,7 +1224,7 @@ def test_jobset_joins_only_pods_from_current_child_jobs(mocker):
     ]
     fake = _wire_kubectl(mocker, podgroups=[pg], pods=pods, jobs=jobs)
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["pod_names"] == ["current-0"]
     assert any(call["kind"] == "JobSet" and call["group"] == "jobset.x-k8s.io" for call in fake.calls)
@@ -1234,7 +1240,7 @@ def test_member_without_a_node_contributes_no_node(mocker):
     ]
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=pods, jobs=[job])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["pod_names"] == ["a-0", "a-1"]
     assert ctx["nodes"] == ["node001"]
@@ -1249,7 +1255,7 @@ def test_surviving_terminal_pods_do_not_prove_completion(mocker, frozen_now):
     )
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[pod], jobs=[_job("pg-a-job", "uid-job-uid-pg-a")])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["end_time"] == frozen_now
 
@@ -1301,7 +1307,7 @@ def test_podgroup_without_a_verified_owner_job_is_skipped(mocker, podgroup, jobs
     info = mocker.patch("attribution_blueprint.connectors.execution_contexts.kai.connector.logger.info")
     _wire_kubectl(mocker, podgroups=[podgroup], pods=[], jobs=jobs)
 
-    assert KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]) == []
+    assert KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts == []
     assert any(f"{reason}; skipping" in str(c.args[0]) for c in info.call_args_list)
 
 
@@ -1434,7 +1440,7 @@ def test_pytorchjob_owner_state_and_end_time(mocker, owner, state, owner_state, 
     _wire_kubectl(mocker, podgroups=[pg], pods=pods, pytorchjobs=[owner])
 
     before = datetime.now(tz=timezone.utc)
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["owner_kind"] == "PyTorchJob"
     assert ctx["state"] == state
@@ -1626,7 +1632,7 @@ def test_rayjob_owner_state_and_end_time(mocker, owner, state, owner_state, expe
     _wire_kubectl(mocker, podgroups=[pg], pods=pods, rayjobs=[owner])
 
     before = datetime.now(tz=timezone.utc)
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids([f"team-alpha/{pg_name}"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids([f"team-alpha/{pg_name}"]).contexts
 
     assert ctx["owner_kind"] == "RayJob"
     assert ctx["state"] == state
@@ -1692,7 +1698,7 @@ def test_deployment_owner_state_and_end_time(mocker, owner, state, owner_state, 
     _wire_kubectl(mocker, podgroups=[pg], pods=pods, deployments=[owner])
 
     before = datetime.now(tz=timezone.utc)
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids([f"team-alpha/{pg_name}"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids([f"team-alpha/{pg_name}"]).contexts
 
     assert ctx["owner_kind"] == "Deployment"
     assert ctx["state"] == state
@@ -1765,7 +1771,7 @@ def test_leaderworkerset_owner_state_and_end_time(mocker, owner, state, owner_st
     _wire_kubectl(mocker, podgroups=[pg], pods=pods, leaderworkersets=[owner])
 
     before = datetime.now(tz=timezone.utc)
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids([f"team-alpha/{pg_name}"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids([f"team-alpha/{pg_name}"]).contexts
 
     assert ctx["owner_kind"] == "LeaderWorkerSet"
     assert ctx["state"] == state
@@ -1841,7 +1847,7 @@ def test_dynamographdeployment_owner_state_and_end_time(mocker, owner, state, ow
     _wire_kubectl(mocker, podgroups=[pg], pods=pods, dynamographdeployments=[owner])
 
     before = datetime.now(tz=timezone.utc)
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids([f"team-alpha/{pg_name}"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids([f"team-alpha/{pg_name}"]).contexts
 
     assert ctx["owner_kind"] == "DynamoGraphDeployment"
     assert ctx["state"] == state
@@ -1876,7 +1882,7 @@ def test_failed_dynamographdeployment_sets_node_fail_on_member_pod_node_loss(moc
     _wire_kubectl(mocker, podgroups=[pg], pods=[lost], dynamographdeployments=[owner])
 
     before = datetime.now(tz=timezone.utc)
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids([f"team-alpha/{pg_name}"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids([f"team-alpha/{pg_name}"]).contexts
 
     assert ctx["state"] == "NODE_FAIL"
     assert ctx["owner_state"] == "Failed:ComponentCrash"
@@ -1900,7 +1906,7 @@ def test_node_loss_on_non_job_owner_pod_sets_node_fail(mocker, owner_kind):
     lost["status"]["reason"] = "NodeLost"
     _wire_kubectl(mocker, podgroups=[pg], pods=[lost])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["owner_kind"] == owner_kind
     assert ctx["state"] == "NODE_FAIL"
@@ -1962,7 +1968,7 @@ def test_non_job_owner_filters_out_cross_incarnation_pods(mocker, owner_kind):
     ]
     _wire_kubectl(mocker, podgroups=[pg], pods=pods)
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["pod_names"] == [
         "child-controller-with-matching-top-owner",
@@ -2011,7 +2017,7 @@ def test_child_controller_pods_match_uid_named_podgroup_without_top_owner_annota
     ]
     _wire_kubectl(mocker, podgroups=[pg], pods=pods)
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids([f"team-alpha/{pg_name}"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids([f"team-alpha/{pg_name}"]).contexts
 
     assert ctx["pod_names"] == ["expected-child-pod"]
     assert ctx["nodes"] == ["node001"]
@@ -2045,7 +2051,7 @@ def test_child_controller_pods_match_via_workload_labels_or_ray_cluster_name(moc
     ]
     _wire_kubectl(mocker, podgroups=[ray_pg], pods=ray_pods, rayjobs=[ray_owner])
 
-    [ray_ctx] = KaiExecutionContextAdapter().discover_by_ids([f"team-alpha/{pg_name}"])
+    [ray_ctx] = KaiExecutionContextAdapter().discover_by_ids([f"team-alpha/{pg_name}"]).contexts
 
     assert ray_ctx["pod_names"] == ["ray-by-cluster-controller", "ray-by-cluster-label"]
     assert ray_ctx["nodes"] == ["node001", "node002"]
@@ -2069,7 +2075,7 @@ def test_child_controller_pods_match_via_workload_labels_or_ray_cluster_name(moc
     ]
     _wire_kubectl(mocker, podgroups=[dgd_pg], pods=dgd_pods)
 
-    [dgd_ctx] = KaiExecutionContextAdapter().discover_by_ids([f"team-alpha/{pg_name}"])
+    [dgd_ctx] = KaiExecutionContextAdapter().discover_by_ids([f"team-alpha/{pg_name}"]).contexts
 
     assert dgd_ctx["pod_names"] == ["dgd-by-label"]
     assert dgd_ctx["nodes"] == ["node004"]
@@ -2088,14 +2094,14 @@ def test_podgroup_without_a_verified_jobset_is_skipped(mocker, jobsets, reason):
     pg = _podgroup(owner_kind="JobSet")
     _wire_kubectl(mocker, podgroups=[pg], pods=[], jobsets=jobsets)
 
-    assert KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]) == []
+    assert KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts == []
     assert any(f"{reason}; skipping" in str(c.args[0]) for c in info.call_args_list)
 
 
 def test_podgroup_without_pods_has_no_nodes(mocker):
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["nodes"] == []
     assert "pod_names" not in ctx
@@ -2112,7 +2118,7 @@ def test_time_range_keeps_only_intersecting_podgroups(mocker):
     ]
     _wire_kubectl(mocker, podgroups=[inside, later, finished_before], pods=[], jobs=jobs)
 
-    contexts = KaiExecutionContextAdapter(namespace="team-alpha").discover_by_time_range(START, END)
+    contexts = KaiExecutionContextAdapter(namespace="team-alpha").discover_by_time_range(START, END).contexts
 
     assert [c["id"] for c in contexts] == ["uid-in"]
 
@@ -2133,7 +2139,7 @@ def test_time_range_skips_placement_reads_for_excluded_podgroups(mocker):
         placement_reader=reader,
     )
 
-    assert adapter.discover_by_time_range(START, END) == []
+    assert adapter.discover_by_time_range(START, END).contexts == []
     reader.list_for_resource.assert_not_called()
 
 
@@ -2155,7 +2161,7 @@ def test_time_range_nodelist_includes_retained_nodes(mocker):
         placement_reader=reader,
     )
 
-    contexts = adapter.discover_by_time_range(START, END, nodelist=["node009"])
+    contexts = adapter.discover_by_time_range(START, END, nodelist=["node009"]).contexts
 
     assert [context["id"] for context in contexts] == ["uid-pg-a"]
 
@@ -2170,8 +2176,10 @@ def test_time_range_nodelist_filters_on_member_pod_nodes(mocker):
     _wire_kubectl(mocker, podgroups=[a, b], pods=pods)
     adapter = KaiExecutionContextAdapter(namespace="team-alpha")
 
-    assert [c["id"] for c in adapter.discover_by_time_range(START, END, nodelist=["node002, node009"])] == ["uid-b"]
-    assert len(adapter.discover_by_time_range(START, END, nodelist=[])) == 2
+    assert [c["id"] for c in adapter.discover_by_time_range(START, END, nodelist=["node002, node009"]).contexts] == [
+        "uid-b"
+    ]
+    assert len(adapter.discover_by_time_range(START, END, nodelist=[]).contexts) == 2
 
 
 def test_time_range_rejects_naive_datetimes():
@@ -2220,7 +2228,7 @@ def test_bare_id_needs_a_namespace():
 def test_bare_id_uses_configured_namespace(mocker):
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[])
 
-    [ctx] = KaiExecutionContextAdapter(namespace="team-alpha").discover_by_ids(["pg-a"])
+    [ctx] = KaiExecutionContextAdapter(namespace="team-alpha").discover_by_ids(["pg-a"]).contexts
 
     assert ctx["id"] == "uid-pg-a"
 
@@ -2261,7 +2269,7 @@ def test_time_range_bounds_retained_history_query(mocker):
         history_reader=history_reader,
     )
 
-    assert adapter.discover_by_time_range(START, END) == []
+    assert adapter.discover_by_time_range(START, END).contexts == []
 
     history_reader.find_histories.assert_called_once_with(
         "team-alpha",
@@ -2319,7 +2327,7 @@ def test_started_live_and_retained_resources_share_canonical_attempt(mocker):
         history_reader=history_reader,
     )
 
-    contexts = adapter.discover_by_ids(["team-alpha/pg-a"])
+    contexts = adapter.discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert len(contexts) == 1
     [context] = contexts
@@ -2382,7 +2390,7 @@ def test_live_restart_evidence_corrects_provisional_retained_identity(
         history_reader=history_reader,
     )
 
-    contexts = adapter.discover_by_ids(["team-alpha/pg-a"])
+    contexts = adapter.discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert len(contexts) == 1
     [context] = contexts
@@ -2443,8 +2451,10 @@ def test_forbidden_owner_lookup_logs_warning_and_preserves_readable_jobs_and_job
     )
 
     adapter = KaiExecutionContextAdapter(namespace="team-alpha")
-    range_contexts = adapter.discover_by_time_range(START, END)
-    id_contexts = adapter.discover_by_ids(["team-alpha/pg-denied", "team-alpha/pg-job", "team-alpha/pg-jobset"])
+    range_contexts = adapter.discover_by_time_range(START, END).contexts
+    id_contexts = adapter.discover_by_ids(
+        ["team-alpha/pg-denied", "team-alpha/pg-job", "team-alpha/pg-jobset"]
+    ).contexts
 
     assert [(ctx["id"], ctx["nodes"]) for ctx in range_contexts] == [
         ("uid-pg-job", ["node001"]),
@@ -2500,11 +2510,11 @@ def test_forbidden_job_or_jobset_lookup_skips_only_that_podgroup_and_marks_disco
     )
 
     adapter = KaiExecutionContextAdapter(namespace="team-alpha")
-    contexts = adapter.discover_by_time_range(START, END)
+    result = adapter.discover_by_time_range(START, END)
 
-    assert [ctx["id"] for ctx in contexts] == [expected_id]
+    assert [ctx["id"] for ctx in result.contexts] == [expected_id]
     assert expected_warning in _logged(warnings)
-    assert adapter.discovery_incomplete is True
+    assert result.incomplete is True
 
 
 @pytest.mark.parametrize(
@@ -2587,7 +2597,7 @@ def test_daemon_placements_restore_deleted_pod_and_node_failure(mocker):
         placement_reader=reader,
     )
 
-    [ctx] = adapter.discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = adapter.discover_by_ids(["team-alpha/pg-a"]).contexts
 
     reader.list_for_resource.assert_called_once_with("team-alpha", "uid-pg-a")
     assert ctx["state"] == "NODE_FAIL"
@@ -2627,7 +2637,7 @@ def test_retained_placement_does_not_overwrite_live_pod_name_mapping(mocker):
         placement_reader=reader,
     )
 
-    [ctx] = adapter.discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = adapter.discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["pod_nodes"] == {"trainer-0": "node-live"}
     assert {placement["pod_uid"] for placement in ctx["pod_placements"]} == {
@@ -2647,7 +2657,7 @@ def test_denied_podgroup_lookup_fails_instead_of_skipping(mocker):
 
 
 def test_discover_without_selector_is_empty():
-    assert KaiExecutionContextAdapter().discover() == []
+    assert KaiExecutionContextAdapter().discover().contexts == []
 
 
 def test_registered_as_eca_component():
@@ -2720,7 +2730,7 @@ def test_live_podgroup_shape_is_preserved(mocker, subgroups, expected):
         pods=[],
         jobs=[_job("pg-a-job", "uid-job-uid-pg-a")],
     )
-    [context] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [context] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
     assert context["podgroup_shape"] == expected
 
 
@@ -2737,7 +2747,7 @@ def test_scheduled_non_job_owner_podgroup_emits_live_context(mocker):
     pods = [_pod("worker-0", node="node001", controller=("PyTorchJob", "uid-job-uid-pg-a"))]
     _wire_kubectl(mocker, podgroups=[pg], pods=pods, pytorchjobs=[owner])
 
-    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"])
+    [ctx] = KaiExecutionContextAdapter().discover_by_ids(["team-alpha/pg-a"]).contexts
 
     assert ctx["id"] == "uid-pg-a"
     assert ctx["owner_kind"] == "PyTorchJob"
@@ -2747,8 +2757,12 @@ def test_scheduled_non_job_owner_podgroup_emits_live_context(mocker):
     assert ctx["end_time"] == datetime(2026, 5, 1, 13, 0, tzinfo=timezone.utc)
 
 
-@pytest.mark.parametrize("by_ids", [False, True])
-def test_falling_back_to_retained_history_marks_discovery_incomplete_and_logs_the_cause(mocker, by_ids):
+@pytest.mark.parametrize(
+    ("by_ids", "nodelist"),
+    [(False, None), (False, ["node-a"]), (True, None)],
+    ids=["time-range", "time-range-with-nodelist", "job-ids"],
+)
+def test_falling_back_to_retained_history_marks_discovery_incomplete_and_logs_the_cause(mocker, by_ids, nodelist):
     from loguru import logger
 
     fake = _wire_kubectl(mocker, podgroups=[], pods=[])
@@ -2761,13 +2775,13 @@ def test_falling_back_to_retained_history_marks_discovery_incomplete_and_logs_th
     sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
     try:
         if by_ids:
-            adapter.discover_by_ids(["team-alpha/pg-a"])
+            result = adapter.discover_by_ids(["team-alpha/pg-a"])
         else:
-            adapter.discover_by_time_range(START, END)
+            result = adapter.discover_by_time_range(START, END, nodelist)
     finally:
         logger.remove(sink)
 
-    assert adapter.discovery_incomplete is True
+    assert result.incomplete is True
     assert any("connection timed out; using retained history" in line for line in logged)
 
 
@@ -2809,16 +2823,6 @@ def test_a_forbidden_owner_lookup_is_reported_as_incomplete_discovery_in_the_pas
     }
 
 
-def test_a_complete_discovery_clears_the_incomplete_flag(mocker):
-    _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[])
-    adapter = KaiExecutionContextAdapter(namespace="team-alpha")
-    adapter.discovery_incomplete = True
-
-    adapter.discover_by_time_range(START, END)
-
-    assert adapter.discovery_incomplete is False
-
-
 def test_deleted_podgroup_found_in_retained_history_is_a_complete_discovery(mocker):
     started = "2026-05-01T12:00:00Z"
     podgroup = _podgroup()
@@ -2839,10 +2843,10 @@ def test_deleted_podgroup_found_in_retained_history_is_a_complete_discovery(mock
     ]
     adapter = KaiExecutionContextAdapter(namespace="team-alpha", history_reader=history_reader)
 
-    contexts = adapter.discover_by_ids(["team-alpha/pg-a"])
+    result = adapter.discover_by_ids(["team-alpha/pg-a"])
 
-    assert [context["state"] for context in contexts] == ["FAILED"]
-    assert adapter.discovery_incomplete is False
+    assert [context["state"] for context in result.contexts] == ["FAILED"]
+    assert result.incomplete is False
 
 
 @pytest.mark.parametrize("status", [None, 404, 410, 500, 503])
@@ -2853,9 +2857,7 @@ def test_failed_podgroup_lookup_with_retained_history_stays_incomplete(mocker, s
     history_reader.find_histories.return_value = [{"snapshots": [], "coverage": {}}]
     adapter = KaiExecutionContextAdapter(namespace="team-alpha", history_reader=history_reader)
 
-    adapter.discover_by_ids(["team-alpha/pg-a"])
-
-    assert adapter.discovery_incomplete is True
+    assert adapter.discover_by_ids(["team-alpha/pg-a"]).incomplete is True
 
 
 def test_unknown_podgroup_without_retained_history_is_skipped(mocker):
@@ -2864,8 +2866,7 @@ def test_unknown_podgroup_without_retained_history_is_skipped(mocker):
     history_reader.find_histories.return_value = []
     adapter = KaiExecutionContextAdapter(namespace="team-alpha", history_reader=history_reader)
 
-    assert adapter.discover_by_ids(["team-alpha/no-such-podgroup"]) == []
-    assert adapter.discovery_incomplete is False
+    assert adapter.discover_by_ids(["team-alpha/no-such-podgroup"]) == DiscoveryResult([])
 
 
 @pytest.mark.parametrize(
@@ -2893,10 +2894,10 @@ def test_a_lookup_path_the_server_does_not_serve_skips_only_that_podgroup_marks_
     )
     adapter = KaiExecutionContextAdapter(namespace="team-alpha")
 
-    contexts = adapter.discover_by_ids(["team-alpha/pg-a", "team-alpha/pg-b"])
+    result = adapter.discover_by_ids(["team-alpha/pg-a", "team-alpha/pg-b"])
 
-    assert [ctx["id"] for ctx in contexts] == ["uid-pg-b"]
-    assert adapter.discovery_incomplete is True
+    assert [ctx["id"] for ctx in result.contexts] == ["uid-pg-b"]
+    assert result.incomplete is True
     assert expected_warning in _logged(warnings)
 
 
@@ -2904,9 +2905,7 @@ def test_an_owner_the_api_reports_not_found_leaves_discovery_complete(mocker):
     _wire_kubectl(mocker, podgroups=[_podgroup()], pods=[], jobs=[])
     adapter = KaiExecutionContextAdapter(namespace="team-alpha")
 
-    adapter.discover_by_ids(["team-alpha/pg-a"])
-
-    assert adapter.discovery_incomplete is False
+    assert adapter.discover_by_ids(["team-alpha/pg-a"]).incomplete is False
 
 
 @pytest.mark.parametrize("kind", ["PodGroup", "Job"], ids=["podgroup-lookup", "owner-lookup"])

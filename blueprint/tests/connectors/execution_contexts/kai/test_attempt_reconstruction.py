@@ -324,8 +324,8 @@ def test_retained_kai_jobset_retries_are_distinct_attempts(tmp_path, mocker):
             history_reader=client,
         )
         mocker.patch.object(adapter._kubernetes, "get_one", return_value=None)
-        contexts = adapter.discover_by_ids(["pg-training"])
-        replayed = adapter.discover_by_ids(["pg-training"])
+        contexts = adapter.discover_by_ids(["pg-training"]).contexts
+        replayed = adapter.discover_by_ids(["pg-training"]).contexts
     finally:
         server.shutdown()
         server.server_close()

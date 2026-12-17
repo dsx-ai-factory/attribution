@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from loguru import logger
 
-from attribution_blueprint.connectors.execution_contexts import InvalidReceiptError
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult, InvalidReceiptError
 from attribution_blueprint.connectors.execution_contexts.kafka.events import (
     EventError,
     KafkaExecutionContext,
@@ -135,7 +135,6 @@ class KafkaExecutionContextAdapter:
         self._end_offsets: dict[PartitionKey, int] = {}
         self.last_discovery_stats: dict[str, int] = {}
         self.last_unmatched_event_types: dict[str, int] = {}
-        self.discovery_incomplete = False
         self._closed = False
         self._mode: str | None = None
         self._payload_mode: Literal["decoded", "raw"] | None = None
@@ -203,30 +202,29 @@ class KafkaExecutionContextAdapter:
         adapter._consumer
         return adapter
 
-    def discover(self) -> list[KafkaExecutionContext]:
+    def discover(self) -> DiscoveryResult:
         """Read and commit one batch, then close before attribution can begin.
 
         Invalid/filtered/duplicate events are intentional skips and commit too.
-        A commit failure returns only already committed contexts and flags the
-        call incomplete; with no successful contexts it raises instead.
+        After a commit failure it returns only the contexts already committed, and
+        after a close failure all of them; either result is incomplete. A commit
+        failure with no committed contexts raises instead.
         """
         self._require_mode("discovery")
         self._reset_stats()
         try:
             self._read_batch()
-            contexts = self._dedupe(self._commit_batch())
+            committed, commit_failed = self._commit_batch()
+            contexts = self._dedupe(committed)
             self.last_discovery_stats["returned"] = len(contexts)
-            return contexts
-        except BaseException:
-            self.discovery_incomplete = True
-            raise
         finally:
             self._pending.clear()
             self._end_offsets.clear()
-            self._close_after_discovery()
+            closed = self._close_after_discovery()
             logger.info(f"kafka ECA: discovery summary {self.last_discovery_stats}")
             if self.last_unmatched_event_types:
                 logger.warning(f"kafka ECA: filtered event types {self.last_unmatched_event_types}")
+        return DiscoveryResult(contexts, incomplete=commit_failed or not closed)
 
     def poll(self, max_records: int = 1, timeout_seconds: float | None = None) -> list[KafkaReceipt]:
         """Return up to max_records deliveries without committing any offsets.
@@ -272,7 +270,6 @@ class KafkaExecutionContextAdapter:
             return self._poll_records(max_records, timeout, delivery)
         except BaseException:
             # Cleanup covers cancellation too; propagate the original failure.
-            self.discovery_incomplete = True
             self._close_after_discovery()
             raise
 
@@ -347,7 +344,6 @@ class KafkaExecutionContextAdapter:
         try:
             self._commit_acknowledged(key)
         except BaseException:
-            self.discovery_incomplete = True
             self._close_after_discovery()
             raise
 
@@ -417,7 +413,6 @@ class KafkaExecutionContextAdapter:
             0,
         )
         self.last_unmatched_event_types = {}
-        self.discovery_incomplete = False
 
     def _delivery(self, message: Message) -> KafkaReceipt | None:
         """Issue receipts only for valid records; skips commit with later acknowledgements."""
@@ -553,38 +548,39 @@ class KafkaExecutionContextAdapter:
             raise
         self._metrics.committed(key, offset)
 
-    def _commit_batch(self) -> list[CommittedContext]:
+    def _commit_batch(self) -> tuple[list[CommittedContext], bool]:
         """Commit one partition per call so earlier successes remain returnable.
 
         Mixed-partition commits may partially succeed and then raise. Stop at
         the first failure, close the consumer, and leave remaining work to a
         new adapter. A failed commit's broker outcome may still be uncertain.
+        Return the committed contexts, and whether a commit failed.
         """
         contexts: list[CommittedContext] = []
         for key, batch in sorted(self._pending.items()):
             try:
                 self._commit_partition(key, batch.offset)
             except self._consumer_errors as exc:
-                return self._commit_failed(contexts, exc)
+                return self._commit_failed(contexts, exc), True
             contexts.extend((key, context) for context in batch.contexts)
-        return contexts
+        return contexts, False
 
     def _commit_failed(self, contexts: list[CommittedContext], error: Exception) -> list[CommittedContext]:
         """Report partial commits without discarding contexts already acknowledged."""
-        self.discovery_incomplete = True
         self.last_discovery_stats["commit_failed_partitions"] = 1
         if not contexts:
             raise KafkaConsumerError(f"kafka ECA: offset commit failed: {error}") from error
         logger.warning(f"kafka ECA: offset commit failed: {error}; returning the committed subset")
         return contexts
 
-    def _close_after_discovery(self) -> None:
+    def _close_after_discovery(self) -> bool:
         """Report close failures without hiding read errors or committed contexts."""
         try:
             self.close()
         except self._consumer_errors as exc:
-            self.discovery_incomplete = True
             logger.warning(f"kafka ECA: consumer close failed: {exc}")
+            return False
+        return True
 
     def _on_revoke(self, consumer: Consumer, partitions: list[Any]) -> None:
         """Release partitions that the group moved to another member."""
@@ -631,13 +627,13 @@ class KafkaExecutionContextAdapter:
             unique[key] = (partition, context)
         return [context for _, context in unique.values()]
 
-    def discover_by_ids(self, ids: list[str]) -> list[KafkaExecutionContext]:
+    def discover_by_ids(self, ids: list[str]) -> DiscoveryResult:
         """Kafka is a completion stream, not a scheduler job index."""
         raise NotImplementedError("kafka ECA cannot look up jobs by id; consume the topic without ids")
 
     def discover_by_time_range(
         self, start: datetime, end: datetime, nodelist: list[str] | None = None
-    ) -> list[KafkaExecutionContext]:
+    ) -> DiscoveryResult:
         """Kafka completion events do not support scheduler time-range queries."""
         raise NotImplementedError("kafka ECA does not scan time ranges; consume the topic without start_time")
 

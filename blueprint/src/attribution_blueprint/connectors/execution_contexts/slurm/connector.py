@@ -3,12 +3,14 @@
 
 import re
 import subprocess
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import NotRequired, TypedDict
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from loguru import logger
 
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.connectors.execution_contexts.slurm import filename_patterns
 from attribution_blueprint.telemetry import track
 
@@ -388,8 +390,6 @@ def _assign_attempt_ordinals(
 class SlurmExecutionContextAdapter:
     def __init__(self, sacct_path: str = "sacct", cluster_tz: str | None = None):
         self.sacct_path = sacct_path
-        # Set when a sacct query failed, so the pass reports incomplete discovery instead of looking complete.
-        self.discovery_incomplete = False
         if cluster_tz is None:
             self.cluster_tz: ZoneInfo | None = None
         else:
@@ -398,20 +398,19 @@ class SlurmExecutionContextAdapter:
             except ZoneInfoNotFoundError as e:
                 raise ValueError(f"unknown cluster_tz: {cluster_tz!r}") from e
 
-    def discover(self) -> list[SlurmExecutionContext]:
+    def discover(self) -> DiscoveryResult:
         """No-runtime-selector entrypoint required by the ECA protocol.
 
         The Slurm adapter has no defensible "all ExecutionContexts" default —
         sacct without a `--jobs` or `--starttime` filter would return everything
-        since the epoch. Returning [] keeps the no-arg loopback demo path
+        since the epoch. Returning no contexts keeps the no-arg loopback demo path
         documented in ARCHITECTURE.md working: build a pipeline, hit the
         service, persist zero verdicts, exit cleanly. Callers that actually
         want results use `discover_by_ids` or `discover_by_time_range`.
         """
-        self.discovery_incomplete = False
-        return []
+        return DiscoveryResult([])
 
-    def _run_sacct(self, extra_args: list[str]) -> list[SlurmExecutionContext]:
+    def _run_sacct(self, extra_args: list[str]) -> DiscoveryResult:
         # `--duplicates` keeps every attempt of a requeued parent_job_id. We drop `-X`
         # so requeue history is visible (sacct's `-X` silently collapses to
         # the latest attempt); step records (`.batch`, `.extern`, `.0`) are
@@ -433,8 +432,7 @@ class SlurmExecutionContextAdapter:
                 call.response_bytes = len(result.stdout.encode())
         except subprocess.CalledProcessError as e:
             logger.warning(f"sacct exited {e.returncode}: {(e.stderr or '').strip() or '<no stderr>'}")
-            self.discovery_incomplete = True
-            return []
+            return DiscoveryResult([], incomplete=True)
         contexts: list[SlurmExecutionContext] = []
         for row in result.stdout.splitlines():
             if not row.strip():
@@ -442,7 +440,7 @@ class SlurmExecutionContextAdapter:
             parsed = _parse_row(row, cluster_tz=self.cluster_tz)
             if parsed is not None:
                 contexts.append(parsed)
-        return _resolve_cancellers(_assign_attempt_ordinals(contexts))
+        return DiscoveryResult(_resolve_cancellers(_assign_attempt_ordinals(contexts)))
 
     def _format_sacct_time(self, dt: datetime) -> str:
         """sacct accepts `YYYY-MM-DD[THH:MM[:SS]]` only — no timezone offset.
@@ -453,8 +451,7 @@ class SlurmExecutionContextAdapter:
             dt = dt.astimezone(self.cluster_tz) if self.cluster_tz is not None else dt.astimezone()
         return dt.strftime("%Y-%m-%dT%H:%M:%S")
 
-    def discover_by_ids(self, ids: list[str]) -> list[SlurmExecutionContext]:
-        self.discovery_incomplete = False
+    def discover_by_ids(self, ids: list[str]) -> DiscoveryResult:
         return self._run_sacct([f"--jobs={','.join(ids)}"])
 
     def discover_by_time_range(
@@ -462,17 +459,16 @@ class SlurmExecutionContextAdapter:
         start: datetime,
         end: datetime,
         nodelist: list[str] | None = None,
-    ) -> list[SlurmExecutionContext]:
-        self.discovery_incomplete = False
-        contexts = self._run_sacct(
+    ) -> DiscoveryResult:
+        result = self._run_sacct(
             [f"--starttime={self._format_sacct_time(start)}", f"--endtime={self._format_sacct_time(end)}"]
         )
         if not nodelist:
-            return contexts
+            return result
         # Each element may be either an already-expanded hostname or a Slurm
         # range expression like "node[001-004,010]". Expand both into a single
         # set so the CLI doesn't need to know Slurm's syntax.
         wanted: set[str] = set()
         for item in nodelist:
             wanted.update(_expand_nodelist(item))
-        return [ctx for ctx in contexts if wanted.intersection(ctx["nodes"])]
+        return replace(result, contexts=[ctx for ctx in result.contexts if wanted.intersection(ctx["nodes"])])

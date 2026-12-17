@@ -49,7 +49,7 @@ owner is a JobSet). Owner lookups that return NotFound are skipped as
 absent. An owner read denied with Forbidden (403), or an owner lookup
 answered with a 404 that does not name the owner, logs a warning,
 skips that PodGroup or takes it only from retained history, and
-sets `discovery_incomplete`; any other failed owner read raises.
+marks discovery incomplete; any other failed owner read raises.
 """
 
 from __future__ import annotations
@@ -61,6 +61,7 @@ from typing import NamedTuple, NotRequired, TypedDict
 
 from loguru import logger
 
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.connectors.execution_contexts.kai.attempts import (
     PodGroupAttempt,
     attempts_from_podgroup_history,
@@ -246,6 +247,13 @@ class _WorkloadEvidence:
     placements: dict[str, PlacementRecord] = field(default_factory=dict)
     retained_coverage: list[dict] = field(default_factory=list)
     snapshots: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class _DiscoveryStatus:
+    """The status of one discovery call, which the lookups it makes mark incomplete."""
+
+    incomplete: bool = False
 
 
 class _PodEvidence(NamedTuple):
@@ -1282,9 +1290,6 @@ class KaiExecutionContextAdapter:
         self.placement_records_enabled = placement_records_enabled
         self.placement_reader = placement_reader
         self.history_reader = history_reader
-        # Set when the live API could not be read and a discovery had to rely on retained history or skip a
-        # PodGroup, so the pass reports incomplete discovery instead of looking complete.
-        self.discovery_incomplete = False
         self._kubernetes = KubernetesClient(
             kubeconfig=kubeconfig,
             context=context,
@@ -1293,13 +1298,13 @@ class KaiExecutionContextAdapter:
 
     # --- public protocol ---------------------------------------------------
 
-    def discover(self) -> list[KaiExecutionContext]:
+    def discover(self) -> DiscoveryResult:
         """No-runtime-selector entrypoint.
 
         There is no defensible "all PodGroups" default scope, so callers use
         `discover_by_ids` or `discover_by_time_range`.
         """
-        return []
+        return DiscoveryResult([])
 
     def _resolve_id_ref(self, ref: str) -> tuple[str, str]:
         """Split a `<namespace>/<name>` or bare `<name>` ID reference and validate namespace scope."""
@@ -1315,13 +1320,13 @@ class KaiExecutionContextAdapter:
             raise ValueError(f"kai ECA --ids: {ref!r} is outside configured namespace {self.namespace!r}")
         return ns, name
 
-    def discover_by_ids(self, ids: list[str]) -> list[KaiExecutionContext]:
+    def discover_by_ids(self, ids: list[str]) -> DiscoveryResult:
         """Look up PodGroups by `<namespace>/<name>` (or bare `<name>` when the
         adapter is namespace-scoped). Failed lookups use retained history when
         available; otherwise a PodGroup that the API reports as NotFound is skipped,
-        a 404 that does not name it is skipped and sets `discovery_incomplete`, and
+        a 404 that does not name it is skipped and marks discovery incomplete, and
         other errors raise."""
-        self.discovery_incomplete = False
+        status = _DiscoveryStatus()
         podgroups: list[dict] = []
         retained_evidence: list[_WorkloadEvidence] = []
         for ref in ids:
@@ -1355,19 +1360,20 @@ class KaiExecutionContextAdapter:
                     # complete answer; any other failure, including a 404 for a path the server no longer serves, is not.
                     if not error.object_missing:
                         logger.warning(f"live PodGroup lookup failed for {ns}/{name}: {error}; using retained history")
-                        self.discovery_incomplete = True
+                        status.incomplete = True
                     continue
                 if error.status == _HTTP_NOT_FOUND:
                     if not error.object_missing:
                         # A path the server does not serve, such as an API version removed after the client last
                         # read its API discovery: the PodGroup may exist, so discovery is not complete.
                         logger.warning(f"live PodGroup lookup failed for {ns}/{name}: {error}; skipping it")
-                        self.discovery_incomplete = True
+                        status.incomplete = True
                     continue
                 raise
             if obj is not None:
                 podgroups.append(obj)
-        return self._finalize(podgroups, retained_evidence)
+        contexts = self._finalize(podgroups, retained_evidence, status=status)
+        return DiscoveryResult(contexts, incomplete=status.incomplete)
 
     @staticmethod
     def _deduplicate_snapshots(items: list[_WorkloadEvidence]) -> list[dict]:
@@ -1511,7 +1517,7 @@ class KaiExecutionContextAdapter:
         start: datetime,
         end: datetime,
         nodelist: list[str] | None = None,
-    ) -> list[KaiExecutionContext]:
+    ) -> DiscoveryResult:
         """List PodGroups, then keep those whose window intersects `[start, end]`.
 
         The window is checked after member Pods and owners are resolved:
@@ -1520,7 +1526,7 @@ class KaiExecutionContextAdapter:
         `nodelist` entries may be CSVs of plain node names; a PodGroup
         survives if any member Pod ran on one of them.
         """
-        self.discovery_incomplete = False
+        status = _DiscoveryStatus()
         assert_aware(start, "discover_by_time_range.start")
         assert_aware(end, "discover_by_time_range.end")
         if not self.namespace:
@@ -1548,22 +1554,23 @@ class KaiExecutionContextAdapter:
             if not histories:
                 raise
             logger.warning(f"live PodGroup list failed: {error}; using retained history")
-            self.discovery_incomplete = True
+            status.incomplete = True
             listing = []
         contexts = self._finalize(
             listing,
             retained_evidence,
+            status=status,
             time_range=(start, end),
         )
         contexts = [context for context in contexts if context["start_time"] <= end and context["end_time"] >= start]
         if not nodelist:
-            return contexts
+            return DiscoveryResult(contexts, incomplete=status.incomplete)
         wanted: set[str] = set()
         for entry in nodelist:
             wanted.update(_split_csv(str(entry)))
         if not wanted:
-            return contexts
-        return [c for c in contexts if wanted.intersection(c["nodes"])]
+            return DiscoveryResult(contexts, incomplete=status.incomplete)
+        return DiscoveryResult([c for c in contexts if wanted.intersection(c["nodes"])], incomplete=status.incomplete)
 
     # --- internals ---------------------------------------------------------
 
@@ -1572,10 +1579,12 @@ class KaiExecutionContextAdapter:
         namespace: str,
         owner: dict,
         owner_resource: str,
+        *,
+        status: _DiscoveryStatus,
     ) -> dict | None:
         """Fetch the live owner object, falling back to group lookup if the client cannot resolve its version.
 
-        Returns None for a 404, setting `discovery_incomplete` when it does not name the owner;
+        Returns None for a 404, marking `status` incomplete when it does not name the owner;
         other API errors (including 403 Forbidden, handled per PodGroup by `_collect_live_podgroup`) raise.
         """
         if not namespace:
@@ -1606,7 +1615,7 @@ class KaiExecutionContextAdapter:
                         f"owner {owner['kind']} {owner['name']!r} lookup in {namespace} failed: {error}; "
                         "skipping its PodGroup"
                     )
-                    self.discovery_incomplete = True
+                    status.incomplete = True
                 return None
         return None
 
@@ -1615,9 +1624,11 @@ class KaiExecutionContextAdapter:
         namespace: str,
         owner: dict,
         owner_resource: str,
+        *,
+        status: _DiscoveryStatus,
     ) -> tuple[dict | None, list[dict]]:
         """Fetch the live owner object and any Job/JobSet child Jobs."""
-        owner_object = self._fetch_owner(namespace, owner, owner_resource)
+        owner_object = self._fetch_owner(namespace, owner, owner_resource, status=status)
         owner_jobs = [owner_object] if owner["kind"] == _JOB_RESOURCE and owner_object is not None else []
         if owner["kind"] == _JOBSET_RESOURCE and _skip_reason(owner, owner_object) is None:
             owner_jobs = _jobset_child_jobs(
@@ -1639,12 +1650,13 @@ class KaiExecutionContextAdapter:
         pods: list[dict],
         *,
         now: datetime,
+        status: _DiscoveryStatus,
     ) -> tuple[_WorkloadEvidence | None, KaiExecutionContext | None]:
         """Resolve one live PodGroup into started-attempt evidence or a live context."""
         meta = podgroup.get("metadata") or {}
         namespace = meta.get("namespace") or ""
         try:
-            owner_object, owner_jobs = self._fetch_owner_and_jobs(namespace, owner, owner_resource)
+            owner_object, owner_jobs = self._fetch_owner_and_jobs(namespace, owner, owner_resource, status=status)
         except KubernetesClientError as error:
             if error.status != _HTTP_FORBIDDEN:
                 raise
@@ -1652,7 +1664,7 @@ class KaiExecutionContextAdapter:
                 f"podgroup {namespace}/{meta.get('name')}: "
                 f"owner {owner['kind']} {owner['name']!r} lookup forbidden; skipping: {error}"
             )
-            self.discovery_incomplete = True
+            status.incomplete = True
             return None, None
         owner_job_uids = {uid for job in owner_jobs if (uid := (job.get("metadata") or {}).get("uid")) is not None}
         members = _member_pods(owner, owner_job_uids, pods, owner_object or {})
@@ -1702,6 +1714,7 @@ class KaiExecutionContextAdapter:
         podgroups: list[dict],
         *,
         now: datetime,
+        status: _DiscoveryStatus,
         time_range: tuple[datetime, datetime] | None = None,
     ) -> tuple[list[_WorkloadEvidence], list[KaiExecutionContext]]:
         """Collect live started-attempt evidence and unscheduled contexts."""
@@ -1735,6 +1748,7 @@ class KaiExecutionContextAdapter:
                 owner_resource,
                 pods,
                 now=now,
+                status=status,
             )
             if evidence is not None:
                 evidence_items.append(evidence)
@@ -1755,6 +1769,7 @@ class KaiExecutionContextAdapter:
         podgroups: list[dict],
         retained_evidence: list[_WorkloadEvidence] | None = None,
         *,
+        status: _DiscoveryStatus,
         time_range: tuple[datetime, datetime] | None = None,
     ) -> list[KaiExecutionContext]:
         """Combine live and retained contexts, retain pending groups, and filter by time."""
@@ -1763,6 +1778,7 @@ class KaiExecutionContextAdapter:
         live_evidence, pending_contexts = self._collect_live_evidence(
             podgroups,
             now=datetime.now(tz=timezone.utc),
+            status=status,
             time_range=time_range,
         )
         contexts = [

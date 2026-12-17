@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.connectors.execution_contexts.kafka import (
     KafkaExecutionContextAdapter,
     _build as build_kafka,
@@ -217,7 +218,7 @@ def _make_eca(script, unassigned_polls=0, partitions=(0,), commit_errors=(), com
 def test_discover_maps_structured_event_to_context():
     eca, consumer = _make_eca(_structured(_events()))
 
-    contexts = eca.discover()
+    contexts = eca.discover().contexts
 
     assert [ctx["id"] for ctx in contexts] == ["job-a1", "job-b7"]
     ctx = contexts[0]
@@ -246,7 +247,7 @@ def test_discover_omits_zero_time_limit():
     event["data"]["time_limit"] = 0
     eca, _ = _make_eca(_structured([event]))
 
-    contexts = eca.discover()
+    contexts = eca.discover().contexts
 
     assert [ctx["id"] for ctx in contexts] == ["job-a1"]
     assert "time_limit" not in contexts[0]
@@ -256,7 +257,7 @@ def test_discover_reads_binary_mode_event():
     event = _events()[1]
     eca, _ = _make_eca([_binary(event)])
 
-    contexts = eca.discover()
+    contexts = eca.discover().contexts
 
     assert [ctx["id"] for ctx in contexts] == ["job-b7"]
     assert contexts[0]["event_id"] == event["id"]
@@ -268,7 +269,7 @@ def test_discover_drops_exact_redelivery_before_attempt_supersession():
     resend["id"] = "new-event-id"
     eca, consumer = _make_eca(_structured([first, resend, first]))
 
-    [context] = eca.discover()
+    [context] = eca.discover().contexts
 
     assert context["event_id"] == resend["id"]
     assert eca.last_discovery_stats["redeliveries"] == 1
@@ -288,7 +289,7 @@ def test_redelivery_identity_is_scoped_to_source(encoding, same_source):
     messages = _structured(events) if encoding == "structured" else [_binary(e, offset=i) for i, e in enumerate(events)]
     eca, consumer = _make_eca(messages)
 
-    contexts = eca.discover()
+    contexts = eca.discover().contexts
 
     expected = events[:1] if same_source else events
     assert [ctx["job_id"] for ctx in contexts] == [e["data"]["job_id"] for e in expected]
@@ -309,7 +310,7 @@ def test_missing_or_empty_source_is_skipped(encoding, source):
     messages = _structured([event]) if encoding == "structured" else [_binary(event)]
     eca, consumer = _make_eca(messages)
 
-    assert eca.discover() == []
+    assert eca.discover().contexts == []
     assert eca.last_discovery_stats["malformed"] == 1
     assert consumer.commits == [{0: 1}]
 
@@ -320,7 +321,7 @@ def test_structured_source_must_be_a_string(source):
     event["source"] = source
     eca, _ = _make_eca(_structured([event]))
 
-    assert eca.discover() == []
+    assert eca.discover().contexts == []
     assert eca.last_discovery_stats["malformed"] == 1
 
 
@@ -332,7 +333,7 @@ def test_discover_keeps_higher_offset_for_same_attempt_in_first_seen_order(field
     resend["subject"] = "jobs/new-trigger-subject"
     eca, consumer = _make_eca(_structured([first, other, resend], first_offset=4))
 
-    contexts = eca.discover()
+    contexts = eca.discover().contexts
 
     assert [ctx["event_id"] for ctx in contexts] == [resend["id"], other["id"]]
     assert contexts[0]["event_source"] == resend["source"]
@@ -355,7 +356,7 @@ def test_cross_partition_attempt_uses_commit_order_and_warns(monkeypatch):
         [*_structured([resend], partition=1), *_structured([first], partition=0)], partitions=(0, 1)
     )
 
-    [context] = eca.discover()
+    [context] = eca.discover().contexts
 
     assert context["event_id"] == resend["id"]
     assert eca.last_discovery_stats["superseded"] == 1
@@ -374,7 +375,7 @@ def test_discover_keeps_distinct_attempts():
     retry["data"]["attempt_id"] = "3"
     eca, _ = _make_eca(_structured([first, retry]))
 
-    assert [ctx["attempt_id"] for ctx in eca.discover()] == ["2", "3"]
+    assert [ctx["attempt_id"] for ctx in eca.discover().contexts] == ["2", "3"]
 
 
 def test_discover_ignores_other_event_types():
@@ -382,7 +383,7 @@ def test_discover_ignores_other_event_types():
     other["type"] = "com.example.job.started.v1"
     eca, consumer = _make_eca(_structured([other, _events()[1]]))
 
-    assert [ctx["id"] for ctx in eca.discover()] == ["job-b7"]
+    assert [ctx["id"] for ctx in eca.discover().contexts] == ["job-b7"]
     assert consumer.commits == [{0: 2}]
 
 
@@ -391,7 +392,7 @@ def test_discover_accepts_every_type_when_unfiltered():
     other["type"] = "com.example.anything.v1"
     eca, _ = _make_eca(_structured([other]), event_types=None)
 
-    assert len(eca.discover()) == 1
+    assert len(eca.discover().contexts) == 1
 
 
 @pytest.mark.parametrize(
@@ -420,7 +421,7 @@ def test_malformed_event_is_skipped_without_blocking(mutate):
     mutate(bad)
     eca, consumer = _make_eca(_structured([bad, _events()[1]]))
 
-    assert [ctx["id"] for ctx in eca.discover()] == ["job-b7"]
+    assert [ctx["id"] for ctx in eca.discover().contexts] == ["job-b7"]
     assert consumer.commits == [{0: 2}]
 
 
@@ -433,7 +434,7 @@ def test_json_parser_limits_do_not_block_following_events(raw):
     """Skip parser-limit failures and commit past them with the next valid event."""
     eca, consumer = _make_eca([FakeMessage(raw, 0), *_structured(_events()[1:], first_offset=1)])
 
-    assert [ctx["id"] for ctx in eca.discover()] == ["job-b7"]
+    assert [ctx["id"] for ctx in eca.discover().contexts] == ["job-b7"]
     assert eca.last_discovery_stats["malformed"] == 1
     assert eca.last_discovery_stats["accepted"] == 1
     assert consumer.commits == [{0: 2}]
@@ -447,13 +448,13 @@ def test_non_hour_offset_accepted_with_iana_timezone():
     )
     eca, _ = _make_eca(_structured([event]))
 
-    assert [ctx["timezone"] for ctx in eca.discover()] == ["Asia/Kolkata"]
+    assert [ctx["timezone"] for ctx in eca.discover().contexts] == ["Asia/Kolkata"]
 
 
 def test_non_json_value_is_skipped():
     eca, _ = _make_eca([FakeMessage(b"\xff not json", 0), *_structured(_events()[1:])])
 
-    assert [ctx["id"] for ctx in eca.discover()] == ["job-b7"]
+    assert [ctx["id"] for ctx in eca.discover().contexts] == ["job-b7"]
 
 
 @pytest.mark.parametrize("read_first", [False, True])
@@ -481,7 +482,6 @@ def test_consumer_error_closes_without_commit_and_leaves_retry_to_a_new_consumer
     if native_error is not None:
         assert caught.value is native_error
     assert consumer.polls == (2 if read_first else 1)
-    assert eca.discovery_incomplete is True
     assert consumer.closed
     assert consumer.commits == []
 
@@ -489,13 +489,13 @@ def test_consumer_error_closes_without_commit_and_leaves_retry_to_a_new_consumer
 def test_discover_waits_for_partition_assignment():
     eca, _ = _make_eca([None, None, *_structured(_events())], unassigned_polls=2)
 
-    assert [ctx["id"] for ctx in eca.discover()] == ["job-a1", "job-b7"]
+    assert [ctx["id"] for ctx in eca.discover().contexts] == ["job-a1", "job-b7"]
 
 
 def test_discover_polls_again_when_assignment_completes_on_empty_poll():
     eca, consumer = _make_eca([None, *_structured(_events())])
 
-    assert [ctx["id"] for ctx in eca.discover()] == ["job-a1", "job-b7"]
+    assert [ctx["id"] for ctx in eca.discover().contexts] == ["job-a1", "job-b7"]
     assert consumer.commits == [{0: 2}]
 
 
@@ -521,7 +521,7 @@ def test_commits_explicit_offsets_per_partition():
         partitions=(0, 1),
     )
 
-    assert [ctx["id"] for ctx in eca.discover()] == ["job-a1", "job-b7"]
+    assert [ctx["id"] for ctx in eca.discover().contexts] == ["job-a1", "job-b7"]
     assert consumer.commits == [{0: 8}, {1: 1}]
 
 
@@ -530,7 +530,7 @@ def test_revoked_partition_is_released_without_committing():
         _two_partitions(revoke(0)),
         partitions=(0, 1),
     )
-    assert [ctx["id"] for ctx in eca.discover()] == ["job-b7"]
+    assert [ctx["id"] for ctx in eca.discover().contexts] == ["job-b7"]
     assert consumer.commits == [{1: 1}]
 
 
@@ -557,7 +557,7 @@ def test_lost_partition_is_dropped_and_not_committed():
         partitions=(0, 1),
     )
 
-    assert [ctx["id"] for ctx in eca.discover()] == ["job-b7"]
+    assert [ctx["id"] for ctx in eca.discover().contexts] == ["job-b7"]
     assert consumer.commits == [{1: 1}]
 
 
@@ -577,7 +577,7 @@ def test_reassigned_partition_is_reread_from_last_commit(release, commits):
         ],
     )
 
-    assert [ctx["id"] for ctx in eca.discover()] == ["job-a1"]
+    assert [ctx["id"] for ctx in eca.discover().contexts] == ["job-a1"]
     assert consumer.commits == commits
     assert eca.last_discovery_stats["redeliveries"] == 0
 
@@ -601,7 +601,7 @@ def test_defaults_when_optional_fields_absent():
         event["data"].pop(key)
     eca, _ = _make_eca(_structured([event]), scheduler="fallback", workload_type="kubernetes")
 
-    ctx = eca.discover()[0]
+    ctx = eca.discover().contexts[0]
     assert ctx["job_id"] == "job-b7"
     assert ctx["attempt_id"] == "0"
     assert ctx["scheduler"] == "fallback"
@@ -611,7 +611,7 @@ def test_defaults_when_optional_fields_absent():
 
 def test_discover_stops_at_max_messages_and_closes():
     eca, consumer = _make_eca(_structured(_events()), max_messages=1)
-    assert [ctx["id"] for ctx in eca.discover()] == ["job-a1"]
+    assert [ctx["id"] for ctx in eca.discover().contexts] == ["job-a1"]
     assert consumer.commits == [{0: 1}]
     assert consumer.closed
     with pytest.raises(KafkaConsumerError, match="closed"):
@@ -621,7 +621,7 @@ def test_discover_stops_at_max_messages_and_closes():
 def test_empty_topic_returns_nothing_and_does_not_commit():
     eca, consumer = _make_eca([])
 
-    assert eca.discover() == []
+    assert eca.discover().contexts == []
     assert consumer.commits == []
 
 
@@ -692,7 +692,7 @@ def test_build_rejects_unknown_sasl_mechanism():
 def test_empty_polls_do_not_end_discovery_before_partition_end():
     eca, consumer = _make_eca([None, None, *_structured(_events())], poll_timeout_seconds=0.0001)
 
-    assert [ctx["id"] for ctx in eca.discover()] == ["job-a1", "job-b7"]
+    assert [ctx["id"] for ctx in eca.discover().contexts] == ["job-a1", "job-b7"]
     assert consumer.polls == 5
 
 
@@ -720,13 +720,12 @@ def test_discovery_counters_surface_filtered_and_malformed_events():
     other["type"] = "com.example.job.completed.v2"
     eca, consumer = _make_eca([*_structured([other]), FakeMessage(b"not json", 1)])
 
-    assert eca.discover() == []
+    assert eca.discover() == DiscoveryResult([])
     assert eca.last_discovery_stats["consumed"] == 2
     assert eca.last_discovery_stats["filtered"] == 1
     assert eca.last_discovery_stats["malformed"] == 1
     assert eca.last_discovery_stats["returned"] == 0
     assert eca.last_unmatched_event_types == {"com.example.job.completed.v2": 1}
-    assert eca.discovery_incomplete is False
     assert consumer.commits == [{0: 2}]
 
 
@@ -741,12 +740,13 @@ def test_first_commit_failure_does_not_attempt_remaining_partitions():
 
 def test_discovery_counters_remain_available_after_close():
     eca, consumer = _make_eca(_structured([_events()[0], _events()[0]]))
-    assert len(eca.discover()) == 1
+    result = eca.discover()
+    assert len(result.contexts) == 1
     assert consumer.closed
     assert eca.last_discovery_stats["redeliveries"] == 1
     assert eca.last_discovery_stats["superseded"] == 0
     assert eca.last_discovery_stats["returned"] == 1
-    assert eca.discovery_incomplete is False
+    assert result.incomplete is False
 
 
 def test_partition_eof_can_confirm_committed_end_without_data_position():
@@ -757,7 +757,7 @@ def test_partition_eof_can_confirm_committed_end_without_data_position():
     eca, consumer = _make_eca([FakeMessage(None, 3, error=EndOfPartition("end"))])
     consumer._highs[0] = 3
 
-    assert eca.discover() == []
+    assert eca.discover().contexts == []
     assert consumer.commits == []
     assert eca.last_discovery_stats["consumed"] == 0
 
@@ -779,7 +779,7 @@ def test_timezone_lookup_os_error_skips_event(monkeypatch, error):
     bad["data"]["timezone"] = "America"
     eca, consumer = _make_eca(_structured([bad, _events()[1]]))
 
-    assert [ctx["id"] for ctx in eca.discover()] == ["job-b7"]
+    assert [ctx["id"] for ctx in eca.discover().contexts] == ["job-b7"]
     assert consumer.commits == [{0: 2}]
     assert eca.last_discovery_stats["malformed"] == 1
 
@@ -807,7 +807,7 @@ def test_revoke_after_successful_discover_does_not_move_commit_backwards():
     # batch's first offset there would make the next run reprocess it.
     eca, consumer = _make_eca(_structured(_events(), first_offset=4))
 
-    assert len(eca.discover()) == 2
+    assert len(eca.discover().contexts) == 2
     consumer.on_revoke(consumer, [TP(TOPIC, 0)])
     assert consumer.commits == [{0: 6}]
 
@@ -824,7 +824,6 @@ def test_unexpected_client_bug_is_reraised_instead_of_treated_as_kafka_failure(o
     with pytest.raises(AttributeError) as caught:
         eca.discover()
     assert caught.value is bug
-    assert eca.discovery_incomplete is True
     assert consumer.commits == []
     assert consumer.closed
 
@@ -883,8 +882,9 @@ def test_native_commit_failure_keeps_successful_partition():
         return commit(offsets=offsets, asynchronous=asynchronous)
 
     consumer.commit = fail_one_partition
-    assert [ctx["id"] for ctx in eca.discover()] == ["job-a1"]
-    assert eca.discovery_incomplete is True
+    result = eca.discover()
+    assert [ctx["id"] for ctx in result.contexts] == ["job-a1"]
+    assert result.incomplete is True
     assert consumer.closed
 
 
@@ -904,7 +904,7 @@ def test_correlation_metadata_is_preserved(encoding, cluster):
     if cluster is not None:
         event["data"]["cluster"] = cluster
     eca, consumer = _make_eca(_structured([event]) if encoding == "structured" else [_binary(event)])
-    [context] = eca.discover()
+    [context] = eca.discover().contexts
     assert context["event_subject"] == event["subject"]
     assert context.get("cluster") == cluster
     assert consumer.closed
@@ -918,7 +918,7 @@ def test_invalid_pod_nodes_is_skipped_without_coercion(value):
     event = _events()[0]
     event["data"]["pod_nodes"] = value
     eca, consumer = _make_eca(_structured([event, _events()[1]]))
-    assert [ctx["id"] for ctx in eca.discover()] == ["job-b7"]
+    assert [ctx["id"] for ctx in eca.discover().contexts] == ["job-b7"]
     assert eca.last_discovery_stats["malformed"] == 1
     assert consumer.commits == [{0: 2}]
 
@@ -931,7 +931,7 @@ def test_missing_or_unusable_subject_is_treated_as_absent(subject):
     else:
         event["subject"] = subject
     eca, _ = _make_eca(_structured([event]))
-    [context] = eca.discover()
+    [context] = eca.discover().contexts
     assert "event_subject" not in context
     assert eca.last_discovery_stats["malformed"] == 0
 
@@ -940,7 +940,7 @@ def test_valueless_binary_subject_header_is_treated_as_absent():
     message = _binary(_events()[0])
     message._headers = [(key, None if key == "ce_subject" else value) for key, value in message._headers]
     eca, _ = _make_eca([message])
-    [context] = eca.discover()
+    [context] = eca.discover().contexts
     assert "event_subject" not in context
 
 
@@ -948,8 +948,7 @@ def test_filtered_only_batch_succeeds_and_closes():
     event = _events()[0]
     event["type"] = "com.example.job.started.v1"
     eca, consumer = _make_eca(_structured([event]))
-    assert eca.discover() == []
-    assert eca.discovery_incomplete is False
+    assert eca.discover() == DiscoveryResult([])
     assert eca.last_unmatched_event_types == {event["type"]: 1}
     assert consumer.commits == [{0: 1}]
     assert consumer.closed
@@ -964,10 +963,11 @@ def test_close_failure_preserves_committed_contexts():
         raise KafkaConsumerError("injected close failure")
 
     eca.close = failed_close
-    assert [ctx["id"] for ctx in eca.discover()] == ["job-a1", "job-b7"]
+    result = eca.discover()
+    assert [ctx["id"] for ctx in result.contexts] == ["job-a1", "job-b7"]
     assert consumer.commits == [{0: 2}]
     assert consumer.closed
-    assert eca.discovery_incomplete is True
+    assert result.incomplete is True
 
 
 def test_uncommitted_resend_cannot_supersede_a_committed_event():
@@ -980,10 +980,11 @@ def test_uncommitted_resend_cannot_supersede_a_committed_event():
         commit_errors={1},
     )
 
-    [context] = eca.discover()
+    result = eca.discover()
 
+    [context] = result.contexts
     assert context["event_id"] == first["id"]
-    assert eca.discovery_incomplete is True
+    assert result.incomplete is True
     assert eca.last_discovery_stats["superseded"] == 0
     assert eca.last_discovery_stats["redeliveries"] == 0
     assert consumer.commits == [{0: 1}, {1: 1}]

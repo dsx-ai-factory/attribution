@@ -15,6 +15,7 @@ import pytest
 from nvidia_attribution_client import ObservationV2
 
 from attribution_blueprint.connectors.attribution import AttributionConnector
+from attribution_blueprint.connectors.execution_contexts import DiscoveryResult
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 
 pytestmark = pytest.mark.integration
@@ -59,7 +60,7 @@ def _observation(source="syslog", body="NVRM: Xid (PCI:0000:01:00): 79, GPU has 
 
 def _pipeline(service_url, ctx):
     eca = Mock()
-    eca.discover.return_value = [ctx]
+    eca.discover.return_value = DiscoveryResult([ctx])
     collector = Mock(source="syslog")
     collector.collect.return_value = [_observation()]
     output = Mock()

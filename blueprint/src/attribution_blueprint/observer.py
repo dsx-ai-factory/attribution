@@ -20,11 +20,11 @@ class PassObserver(Protocol):
         """The pass started; it discovers its work next."""
         ...
 
-    def discovered(self, stats: Mapping[str, int]) -> None:
+    def discovered(self, stats: Mapping[str, int], *, incomplete: bool) -> None:
         """Discovery returned ``stats["attempted"]`` contexts; ``stats`` is the orchestrator's ``last_run_stats``.
 
-        The orchestrator keeps updating ``stats`` in place until the pass ends, so an observer can read the counts again
-        at later events.
+        ``incomplete`` is True when the discovery of any adapter did not complete. The orchestrator keeps updating
+        ``stats`` in place until the pass ends, so an observer can read the counts again at later events.
         """
         ...
 
@@ -59,7 +59,7 @@ class _NoReporting:
     def pass_started(self) -> None:
         """Do nothing."""
 
-    def discovered(self, stats: Mapping[str, int]) -> None:
+    def discovered(self, stats: Mapping[str, int], *, incomplete: bool) -> None:
         """Do nothing."""
 
     def context_started(self, ctx: ExecutionContext) -> None:
