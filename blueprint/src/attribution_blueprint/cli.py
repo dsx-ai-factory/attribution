@@ -303,11 +303,11 @@ def _run_config(
         aggregate_runs.append((stats, summaries))
     # Kafka can return committed contexts despite a later commit/close failure.
     # Process those contexts, then surface the incomplete discovery.
-    incomplete = any(adapter.discovery_incomplete for adapter in config.execution_context_adapters)
+    complete = pipeline.last_run_discovery_complete
     # With nothing discovered, the summary would claim a complete run that found no contexts.
-    if attempted > 0 or not incomplete:
+    if attempted > 0 or complete:
         _write_run_summary(stats, summaries)
-    if incomplete:
+    if not complete:
         logger.error("attribution run incomplete: execution-context discovery did not complete cleanly")
         return 1
     if attempted > 0 and succeeded == 0:

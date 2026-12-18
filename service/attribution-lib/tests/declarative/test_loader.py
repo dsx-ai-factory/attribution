@@ -8,6 +8,7 @@ import pytest
 import attribution_lib.declarative.loader as declarative_loader
 from attribution_lib.declarative import load_toml_rules
 from attribution_lib.declarative.errors import FinalizeError, RegistrationError, UnknownKeyError
+from attribution_lib.exceptions import RuleIngestionError
 from attribution_lib.observation.inbound import Source as ObsSource
 from attribution_lib.resources.resource_set import AllJobResources
 from attribution_lib.rule_types.definitions import ExtractorRule, RuleContext
@@ -103,14 +104,14 @@ tags = ["oom"]
 
 [[extractor]]
 name = "Disjoint"
-match_re = "x"
+match_re = "disjoint"
 emit = { type = "bad_node", symptom = "y" }
 untested = "validation"
 tags = ["external"]
 
 [[extractor]]
 name = "Overlapping"
-match_re = "z"
+match_re = "overlapping"
 emit = { type = "bad_node", symptom = "y" }
 untested = "validation"
 tags = ["oom", "external"]
@@ -125,12 +126,28 @@ def test_untagged_stanza_in_an_untagged_file_has_no_tags(tmp_path):
 sources = ["SYSLOG"]
 [[extractor]]
 name = "R"
-match_re = "x"
+match_re = "untagged"
 emit = { type = "bad_node", symptom = "y" }
 untested = "validation"
 """
     added = load_toml_rules(RuleLoader(), _write(tmp_path, toml))
     assert added["R"].tags == ()
+
+
+@pytest.mark.parametrize("match_re", [r"rc=\d+", r"timeout|\d+ ms"], ids=["short-literal", "branch-without-literal"])
+def test_match_re_without_a_four_character_literal_in_every_match_is_rejected(tmp_path, match_re):
+    toml = f"""
+sources = ["SYSLOG"]
+[[extractor]]
+name = "R"
+match_re = '{match_re}'
+emit = {{ type = "bad_node", symptom = "y" }}
+untested = "validation"
+"""
+    loader = RuleLoader()
+    with pytest.raises(RuleIngestionError):
+        load_toml_rules(loader, _write(tmp_path, toml))
+    assert "R" not in loader.rules
 
 
 def test_loaded_rule_processor_emits(tmp_path, dummy_ctx):

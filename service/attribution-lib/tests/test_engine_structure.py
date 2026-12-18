@@ -432,9 +432,9 @@ def test_extractor_loader_rejects_a_duplicate_across_both_stores():
 
 def test_extractor_hash_contribution_tracks_rule_identity():
     a = ExtractorLoader()
-    a.register(_extractor_rule("E1", match_re=r"one"))
+    a.register(_extractor_rule("E1", match_re=r"first"))
     b = ExtractorLoader()
-    b.register(_extractor_rule("E1", match_re=r"two"))
+    b.register(_extractor_rule("E1", match_re=r"second"))
     assert a.build().extractor_hash_contribution() != b.build().extractor_hash_contribution()
 
 

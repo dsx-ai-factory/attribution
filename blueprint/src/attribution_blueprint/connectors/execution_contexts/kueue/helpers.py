@@ -9,6 +9,7 @@ from attribution_blueprint.kubernetes.daemon.models import ResourceIdentity
 
 POD_OWNER_LABEL = "batch.kubernetes.io/controller-uid"
 POD_JOBSET_LABEL = "jobset.sigs.k8s.io/jobset-name"
+POD_GROUP_LABEL = "kueue.x-k8s.io/pod-group-name"
 WORKLOAD_ANNOTATION = "kueue.x-k8s.io/workload"
 WORKLOAD_OWNER_UID_LABEL = "kueue.x-k8s.io/job-uid"
 

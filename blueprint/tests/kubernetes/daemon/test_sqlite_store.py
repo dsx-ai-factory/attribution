@@ -1112,6 +1112,47 @@ def test_controller_history_recursively_includes_descendant_resources(tmp_path):
     ) == [jobset, job, pod]
 
 
+def test_controller_history_returns_both_owner_pods_before_and_after_workload_drops_one_owner(tmp_path):
+    store = SQLitePlacementStore(str(tmp_path / "placements.db"))
+    first_owner, second_owner = (
+        OwnerReference(api_version="v1", kind="Pod", name=name, uid=uid, controller=False)
+        for name, uid in (("group-0", "pod-uid-0"), ("group-1", "pod-uid-1"))
+    )
+    first_pod = _history_snapshot(kind="Pod", name="group-0", uid="pod-uid-0", observed_at="2026-01-01T00:00:00Z")
+    second_pod = _history_snapshot(kind="Pod", name="group-1", uid="pod-uid-1", observed_at="2026-01-01T00:00:00Z")
+    workload = _history_snapshot(
+        kind="Workload",
+        name="group",
+        uid="workload-uid",
+        observed_at="2026-01-01T00:00:01Z",
+        owners=(first_owner, second_owner),
+    )
+    workload_after_delete = replace(
+        workload,
+        resource_version="2",
+        observed_at="2026-01-01T00:00:02Z",
+        owner_references=(second_owner,),
+    )
+    for snapshot in (first_pod, second_pod, workload):
+        _capture(store, snapshot)
+
+    assert store.list_history_controller_uids("cluster-a", "team-a", "Workload") == ["workload-uid"]
+    assert store.list_snapshots_for_controller(
+        "cluster-a",
+        "team-a",
+        "workload-uid",
+    ) == [first_pod, second_pod, workload]
+
+    _capture(store, workload_after_delete)
+
+    assert store.list_history_controller_uids("cluster-a", "team-a", "Workload") == ["pod-uid-1"]
+    assert store.list_snapshots_for_controller(
+        "cluster-a",
+        "team-a",
+        "pod-uid-1",
+    ) == [first_pod, second_pod, workload, workload_after_delete]
+
+
 def test_snapshot_journal_does_not_change_placement_view(tmp_path):
     store = SQLitePlacementStore(str(tmp_path / "placements.db"))
 

@@ -401,7 +401,7 @@ class TestFilterPriorityOrdering:
                 name="Shared",
                 author="test",
                 location=RuleLocation("first.py", 7),
-                match_re=r"x",
+                match_re=r"shared",
                 processor=lambda groups, hostname, source, context: [],
             )
         )

@@ -94,7 +94,7 @@ def _attribute(adapter, service_url, evidence, database, monkeypatch):
         gpus_per_node=8,
     )
     results = pipeline.analyze()
-    assert pipeline.last_run_stats == {"attempted": 1, "succeeded": 1, "conflicted": 0}
+    assert pipeline.last_run_stats == dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0)
     assert len(results) == 1
     assert len(sent_workloads) == 1
     return results[0], sent_workloads[0]

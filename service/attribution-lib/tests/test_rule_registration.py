@@ -3,7 +3,10 @@
 
 from typing import Any
 
+import pytest
+
 from attribution_lib.declarative.context import _using_module_globals
+from attribution_lib.exceptions import RuleIngestionError
 from attribution_lib.observation.inbound import Source as ObservationSource
 from attribution_lib.rule_types.definitions import (
     CollectorRule,
@@ -124,3 +127,21 @@ def test_rule_decorators_share_registration_metadata_and_return_the_decorated_ob
         "refiner-event",
         "collector-event",
     }
+
+
+def test_accumulator_trigger_without_a_four_character_literal_is_rejected():
+    class Accumulator(ExtractorAccumulator):
+        def process_line(self, source: Source) -> None:
+            pass
+
+        @property
+        def is_consuming(self) -> bool:
+            return False
+
+        def finalize(self) -> list[EventTriple]:
+            return []
+
+    with _using_module_globals({"rule_author": "Module Author"}), RuleLoader() as loader:
+        with pytest.raises(RuleIngestionError):
+            extractor_accumulator_def("Accumulator", match_re=r"rc=\d+")(Accumulator)
+    assert "Accumulator" not in loader.rules

@@ -10,8 +10,10 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 import time
 import uuid
+from collections.abc import Mapping
 from functools import partial
 from io import FileIO
 from pathlib import Path
@@ -23,12 +25,14 @@ from loguru import logger
 from attribution_blueprint import cli, observer, reporting
 from attribution_blueprint.connectors.attribution import AttributorConflictError
 from attribution_blueprint.connectors.execution_contexts.slurm import SlurmExecutionContextAdapter
+from attribution_blueprint.kubernetes.client import KubernetesClientError
 from attribution_blueprint.mca import build_config
 from attribution_blueprint.operations import OperationalRecord
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.reporting import RecordLog, RecordLogs
 from attribution_blueprint.types import Source
 
+from .test_metrics_push import _run_cli
 from .test_operations_credentials import PASSWORD
 from .test_operations_records import TOKEN
 from .test_orchestrator import _make_attribution_mock, _make_ctx, _make_obs
@@ -66,9 +70,12 @@ NO_INSTALLATION_ID = "reporting.installation_id is required when any reporting s
 BAD_INSTALLATION_ID = f"reporting.installation_id must be {LABEL_RULE}"
 BAD_PATH = f"reporting.path must be {LABEL_RULE}"
 BAD_LOG_FILE = "reporting.log_file must be a non-empty file path; leave it out to report to stderr"
+WINDOW = '[eca.slurm]\nstart_time = "2026-05-01T00:00:00Z"\nend_time = "2026-05-01T01:00:00Z"\n'
+IDS = '[eca.slurm]\nids = "1,2,3,4"\n'
 REPORTING = '[reporting]\ninstallation_id = "site-a"'
 RECORDS = f'{REPORTING}\nlog_file = "records.jsonl"'  # in the directory the CLI runs in
 UNWRITABLE = f'{REPORTING}\nlog_file = "missing-dir/records.jsonl"'
+END_FIELDS = ("status", "stage", "reason", "counts")
 # logger.add, but no LOGURU_* variable in the shell changes what a sink keeps once the caller gives level and filter
 _add_sink = partial(
     logger.add, format="{message}", colorize=False, serialize=False, backtrace=True, diagnose=True, enqueue=False
@@ -444,6 +451,16 @@ def _records(path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
+def _of_kind(path, kind: str) -> list[dict]:
+    return [record for record in _records(path) if record["kind"] == kind]
+
+
+def _pass_end(path) -> dict:
+    """Return the fields that say how the one pass in the log file at ``path`` ended."""
+    [finished] = _of_kind(path, "pass_finished")
+    return {key: value for key, value in finished.items() if key in END_FIELDS}
+
+
 def test_the_mca_help_lists_reporting_and_its_settings(cli_env, capsys):
     assert cli.main(["--connector", "help"]) == 0
     assert "  - reporting\n" in capsys.readouterr().out
@@ -475,7 +492,7 @@ def test_an_invalid_setting_stops_the_cli_with_exit_2_unquoted_after_closing_the
 ):
     configs = tmp_path / "configs"
     configs.mkdir()
-    (configs / "a.toml").write_text(_reporting_section(tmp_path / "missing-dir" / "records.jsonl"))  # drops a record
+    (configs / "a.toml").write_text(_reporting_section(tmp_path / "missing-dir" / "records.jsonl"))  # drops 2 records
     (configs / "b.toml").write_text(f"[reporting]\n{section}\n")
 
     with pytest.raises(SystemExit) as raised:
@@ -485,7 +502,7 @@ def test_an_invalid_setting_stops_the_cli_with_exit_2_unquoted_after_closing_the
     assert raised.value.code == 2
     assert f"error: {problem}\n" in error
     assert TOKEN not in error
-    assert cli_env.warnings[-1] == "operational reporting dropped records: 1 (config: a)"
+    assert cli_env.warnings[-1] == "operational reporting dropped records: 2 (config: a)"
     assert not cli_env.mention(TOKEN)
 
 
@@ -515,7 +532,7 @@ def test_each_setting_comes_from_the_cli_then_the_environment_then_the_toml_file
 
     assert cli.main(["--config", "hourly.toml", *arguments]) == 0
 
-    [record] = _records(tmp_path / log_file)
+    [record] = _of_kind(tmp_path / log_file, "pass_started")
     assert (record["installation_id"], record["path"]) == identity
 
 
@@ -560,8 +577,8 @@ def test_each_pass_reports_its_start_with_its_own_identity_before_it_discovers_w
 
     assert cli.main(["--config", "daily.toml", "--config", "hourly.toml"]) == 0
 
-    daily, hourly = _records(log_file)
-    assert lines_at_discovery == [1, 2]
+    daily, hourly = _of_kind(log_file, "pass_started")
+    assert lines_at_discovery == [1, 3]
     assert (daily["kind"], daily["installation_id"], daily["component"]) == ("pass_started", "site-a", "blueprint")
     assert (daily["path"], daily["seq"], daily["config"]) == ("test", 0, "daily")
     assert (hourly["seq"], hourly["config"], "path" in hourly) == (0, "hourly", False)
@@ -574,7 +591,7 @@ def test_a_configuration_file_name_that_does_not_end_in_toml_is_kept_whole_as_co
 
     assert cli.main(["--config", "hourly.conf"]) == 0
 
-    [record] = _records(tmp_path / "records.jsonl")
+    [record] = _of_kind(tmp_path / "records.jsonl", "pass_started")
     assert record["config"] == "hourly.conf"
 
 
@@ -595,10 +612,10 @@ def test_a_pass_without_a_label_for_its_configuration_reports_no_config_and_warn
 
     assert cli.main(arguments) == 0
 
-    [line] = [line for line in capsys.readouterr().err.splitlines() if line.startswith('{"schema_version":')]
-    record = json.loads(line)
-    assert (record["kind"], "config" in record) == ("pass_started", False)
-    assert TOKEN not in line
+    lines = [line for line in capsys.readouterr().err.splitlines() if line.startswith('{"schema_version":')]
+    records = [(record["kind"], "config" in record) for record in map(json.loads, lines)]
+    assert records == [("pass_started", False), ("pass_finished", False)]
+    assert TOKEN not in "".join(lines)
     assert cli_env.warnings == warnings
     assert not cli_env.mention(TOKEN)
 
@@ -628,7 +645,7 @@ def test_a_record_that_fails_to_build_is_warned_once_by_its_class_and_counted_wh
 
     assert cli_env.warnings == [
         FIRST_DROP + "RuntimeError (config: none)",
-        "operational reporting dropped records: 1 (config: none)",
+        "operational reporting dropped records: 2 (config: none)",
     ]
     assert not cli_env.mention("reporting bug")
 
@@ -640,41 +657,45 @@ def test_the_drop_warnings_of_each_log_name_the_configs_of_its_passes_so_far_onc
     shared.mkdir()
     for name, log_dir in [("a", shared), ("b", missing), ("c", shared), (TOKEN, missing)]:
         (tmp_path / f"{name}.toml").write_text(_reporting_section(log_dir / "records.jsonl"))
-    # each pass removes the shared log's directory after its record, so only the first record to that log is written
+    # each pass removes the shared log's directory while it runs, so only the first record to that log is written
     discover = mocker.patch.object(SlurmExecutionContextAdapter, "discover", return_value=[])
     discover.side_effect = lambda: shutil.rmtree(shared, ignore_errors=True) or DEFAULT
 
     assert cli.main([f"--config={name}.toml" for name in ["a", "b", "c", TOKEN, "a"]]) == 0
 
     assert cli_env.warnings == [
+        FIRST_DROP + "FileNotFoundError (No such file or directory) (config: a)",
         FIRST_DROP + "FileNotFoundError (No such file or directory) (config: b)",
-        FIRST_DROP + "FileNotFoundError (No such file or directory) (config: a, c)",
         NO_CONFIG_WARNING,
-        "operational reporting dropped records: 2 (config: a, c)",
-        "operational reporting dropped records: 2 (config: b, none)",
+        "operational reporting dropped records: 5 (config: a, c)",
+        "operational reporting dropped records: 4 (config: b, none)",
     ]
     assert not cli_env.mention(TOKEN)
 
 
 class _StubbedRun:
-    """One CLI run of the configuration ``config`` on the real orchestrator, with stub connectors.
+    """One CLI run of ``configs`` on the real orchestrator, with stub connectors.
 
-    ``config`` holds ``section`` and selects four jobs, with the outcomes of ``_mixed_outcomes``. Each connector is a
-    child of one mock, so ``mock_calls`` keeps every call to a connector in order. The configuration's ``reporting``
-    and the CLI's check for incomplete discovery stay real.
+    Each connector is a child of one mock, so ``mock_calls`` keeps every call to a connector in order. The
+    configuration's ``reporting`` and the orchestrator's check for incomplete discovery stay real.
     """
 
-    def __init__(self, mocker, config: Path, section: str) -> None:
-        config.write_text(f'{section}\n[eca.slurm]\nids = "1,2,3,4"\n')
-        self.argv = ["--config", str(config)]
+    def __init__(
+        self, mocker, directory: Path, configs: Mapping[str, str], section: str, settings: Mapping[str, object]
+    ) -> None:
+        directory.mkdir()
+        for name, body in configs.items():
+            (directory / f"{name}.toml").write_text(f"{section}\n{body}")
+        self.argv = ["--configs", str(directory)]
         self.stubs = MagicMock()
         self.stubs.attach_mock(_make_attribution_mock(), "attribution")
         self.stubs.configure_mock(
             **{
                 "eca.discovery_incomplete": False,
+                "eca.discover_by_time_range.return_value": [_make_ctx("1")],
                 "collector.source": Source.APPLOG,
                 "collector.collect.return_value": [_make_obs(Source.APPLOG)],
-                **_mixed_outcomes(),
+                **settings,
             }
         )
         self.passes: list[AttributionOrchestrator] = []
@@ -705,6 +726,27 @@ def _break_reporting(mocker) -> None:
     mocker.patch.object(reporting, "new_record", side_effect=RuntimeError("reporting bug"))
 
 
+def _slurm_pass(tmp_path, sacct: str | None, *, ids: str | None = "4242", section: str, mode: int = 0o755) -> int:
+    """Run the CLI on ``p.toml``: ``section``, then a Slurm section with a stand-in ``sacct``; return its exit code.
+
+    ``sacct`` is the body of a stand-in ``sacct`` script with ``mode``, or None for a program that does not exist.
+    ``ids`` None selects no jobs, as the demo path does.
+    """
+    program = tmp_path / "sacct"
+    if sacct is not None:
+        program.write_text(f"#!/bin/sh\n{sacct}\n")
+        program.chmod(mode)
+    selection = "" if ids is None else f'ids = "{ids}"\n'
+    config = tmp_path / "p.toml"
+    config.write_text(f'{section}\n[eca.slurm]\nsacct_path = "{program}"\ncluster_tz = "UTC"\n{selection}')
+    return cli.main(["--config", str(config)])
+
+
+def _stubbed_pass(mocker, tmp_path, settings: Mapping[str, object], selection: str = WINDOW) -> int:
+    """Run one pass of ``selection`` on stub connectors, reporting to ``records.jsonl``; return the CLI's exit code."""
+    return cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": selection}, RECORDS, settings).argv)
+
+
 def _mixed_outcomes() -> dict[str, object]:
     """Four executions: delivered, without a verdict, with a verdict that no output accepted, and conflicted."""
     return {
@@ -715,6 +757,226 @@ def _mixed_outcomes() -> dict[str, object]:
     }
 
 
+def test_the_end_record_of_a_pass_has_the_identity_of_its_start_and_the_next_seq(cli_env, tmp_path):
+    (tmp_path / "hourly.toml").write_text(_reporting_section(tmp_path / "records.jsonl", 'path = "test"'))
+
+    assert cli.main(["--config", "hourly.toml"]) == 0
+
+    started, finished = _records(tmp_path / "records.jsonl")
+    identity = ("pass_id", "installation_id", "component", "path", "config")
+    assert (started["kind"], started["seq"]) == ("pass_started", 0)
+    assert (finished["kind"], finished["seq"]) == ("pass_finished", 1)
+    assert {key: finished[key] for key in identity} == {key: started[key] for key in identity}
+
+
+def test_a_dropped_start_record_still_takes_seq_0_so_the_end_record_shows_the_gap(cli_env, tmp_path, mocker):
+    mocker.patch.object(reporting, "new_record", wraps=reporting.new_record, side_effect=[RuntimeError(), DEFAULT])
+    (tmp_path / "hourly.toml").write_text(_reporting_section(tmp_path / "records.jsonl"))
+
+    assert cli.main(["--config", "hourly.toml"]) == 0
+
+    [finished] = _records(tmp_path / "records.jsonl")
+    assert (finished["kind"], finished["seq"]) == ("pass_finished", 1)
+    assert cli_env.warnings[-1] == "operational reporting dropped records: 1 (config: hourly)"
+
+
+def test_duration_ms_is_the_monotonic_time_from_the_pass_started_record_to_the_end_not_from_making_the_reporter(
+    tmp_path, mocker
+):
+    clock = mocker.patch.object(reporting, "monotonic_ns", return_value=10**9)
+    log = RecordLog(str(tmp_path / "records.jsonl"))
+    reporter = reporting.PassReporter(reporting.ReportingSettings(installation_id="site-a"), log, "hourly")
+
+    stats = dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
+    clock.return_value = 5 * 10**9
+    reporter.pass_started()
+    clock.return_value = 5 * 10**9 + 1_500 * 10**6
+    reporter.pass_finished(stats, discovery_complete=True)
+    log.close()
+
+    [finished] = _of_kind(tmp_path / "records.jsonl", "pass_finished")
+    assert finished["duration_ms"] == 1500
+
+
+@pytest.mark.parametrize(
+    ("stats", "outcome"),
+    [
+        (dict(started=2, attributed=1, succeeded=1, failed=0, conflicted=1), ("succeeded", None)),
+        (dict(started=2, attributed=2, succeeded=1, failed=0, conflicted=0), ("partial", "no_output_accepted")),
+        (dict(started=2, attributed=1, succeeded=0, failed=1, conflicted=0), ("failed", "contexts_failed")),
+        (dict(started=1, attributed=1, succeeded=0, failed=0, conflicted=0), ("failed", "no_output_accepted")),
+        (dict(started=1, attributed=0, succeeded=0, failed=0, conflicted=1), ("failed", "session_conflict")),
+    ],
+    ids=[
+        "conflict-alone-keeps-succeeded",
+        "partial-no-output-accepted",
+        "failed-contexts-failed",
+        "failed-no-output-accepted",
+        "failed-session-conflict",
+    ],
+)
+def test_pass_outcome_gives_the_status_and_reason_of_a_pass_whose_discovery_completed(stats, outcome):
+    assert reporting.pass_outcome(stats) == outcome
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        pytest.param(TimeoutError(), "timeout", id="timeout-error"),
+        pytest.param(subprocess.TimeoutExpired("sacct", 60), "timeout", id="sacct-timeout"),
+        pytest.param(KubernetesClientError("forbidden", status=403), "exception", id="kubernetes-api-error"),
+    ],
+)
+def test_an_error_that_ends_a_pass_gets_the_code_of_its_kind(error, code):
+    assert reporting.error_code(error) == code
+
+
+def test_a_pass_that_attributes_failed_training_jobs_ends_succeeded_with_its_counts(cli_env, tmp_path, mocker):
+    failed_jobs = [{**_make_ctx("1"), "state": "FAILED"}, {**_make_ctx("2"), "state": "FAILED"}]
+
+    assert _stubbed_pass(mocker, tmp_path, {"eca.discover_by_time_range.return_value": failed_jobs}) == 0
+
+    assert _pass_end(tmp_path / "records.jsonl") == {
+        "status": "succeeded",
+        "counts": {"discovered": 2, "started": 2, "attributed": 2, "succeeded": 2, "failed": 0, "conflicted": 0},
+    }
+
+
+@pytest.mark.parametrize(
+    ("ids", "sacct"),
+    [
+        pytest.param("4242", "exit 0", id="no-matching-jobs"),
+        pytest.param(None, "exit 1", id="no-selection-runs-no-sacct"),  # a sacct that fails if it runs
+    ],
+)
+def test_a_pass_whose_discovery_returns_nothing_ends_no_work_and_exits_0(cli_env, tmp_path, ids, sacct):
+    assert _slurm_pass(tmp_path, sacct, ids=ids, section=RECORDS) == 0
+
+    assert _pass_end(tmp_path / "records.jsonl") == {
+        "status": "no_work",
+        "counts": {"discovered": 0, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
+    }
+
+
+@pytest.mark.parametrize(
+    ("sacct", "mode", "code", "error_type"),
+    [
+        pytest.param(None, 0o755, "missing_file", "FileNotFoundError", id="missing-sacct"),
+        pytest.param("exit 0", 0o644, "permission_denied", "PermissionError", id="sacct-not-executable"),
+    ],
+)
+def test_a_pass_whose_discovery_raises_ends_failed_at_discover_with_the_kind_of_error_and_exits_1(
+    cli_env, tmp_path, sacct, mode, code, error_type
+):
+    assert _slurm_pass(tmp_path, sacct, section=RECORDS, mode=mode) == 1
+
+    assert _pass_end(tmp_path / "records.jsonl") == {
+        "status": "failed",
+        "stage": "discover",
+        "reason": {"code": code, "details": {"error_type": error_type}},
+        "counts": {"discovered": None, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
+    }
+
+
+def test_a_pass_with_incomplete_discovery_ends_failed_at_discover_with_discovered_null_and_exits_1(
+    cli_env, tmp_path, mocker
+):
+    assert _stubbed_pass(mocker, tmp_path, {"eca.discovery_incomplete": True}) == 1
+
+    assert _pass_end(tmp_path / "records.jsonl") == {
+        "status": "failed",
+        "stage": "discover",
+        "reason": {"code": "discovery_incomplete"},
+        "counts": {"discovered": None, "started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0},
+    }
+
+
+def test_an_adapter_without_discovery_incomplete_fails_its_pass_before_any_verdict_and_stops_the_later_configurations(
+    cli_env, tmp_path, mocker
+):
+    run = _StubbedRun(mocker, tmp_path / "configs", {"a": WINDOW, "b": WINDOW}, RECORDS, {})
+    del run.stubs.eca.discovery_incomplete
+
+    assert cli.main(run.argv) == 1
+
+    run.stubs.output.write.assert_not_called()
+    assert len(run.passes) == 1  # the second configuration never ran
+    assert _pass_end(tmp_path / "records.jsonl") == {
+        "status": "failed",
+        "stage": "discover",
+        "reason": {"code": "exception", "details": {"error_type": "AttributeError"}},
+        "counts": {"discovered": None, "started": 0, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
+    }
+
+
+def test_a_pass_counts_each_started_execution_once_by_how_it_ended(cli_env, tmp_path, mocker):
+    assert _stubbed_pass(mocker, tmp_path, _mixed_outcomes(), IDS) == 0
+
+    assert _pass_end(tmp_path / "records.jsonl") == {
+        "status": "partial",
+        "reason": {"code": "contexts_failed"},
+        "counts": {"discovered": 4, "started": 4, "attributed": 2, "succeeded": 1, "failed": 1, "conflicted": 1},
+    }
+
+
+@pytest.mark.parametrize(
+    ("stage", "interrupted", "incomplete", "discovered", "started", "delivered"),
+    [
+        pytest.param("collect", "collector.collect.side_effect", False, 2, 1, 0, id="collect"),
+        pytest.param("attribute", "attribution.create_attributor.side_effect", False, 2, 1, 0, id="attribute"),
+        pytest.param("output", "output.write.side_effect", False, 2, 1, 0, id="output"),
+        pytest.param("collect", "collector.collect.side_effect", True, None, 1, 0, id="after-incomplete-discovery"),
+        pytest.param("output", "output.close.side_effect", False, 2, 2, 2, id="closing-outputs"),
+    ],
+)
+def test_an_interrupted_pass_ends_interrupted_at_the_stage_it_reached_and_the_interrupt_propagates(
+    cli_env, tmp_path, mocker, stage, interrupted, incomplete, discovered, started, delivered
+):
+    two_contexts = [_make_ctx("1"), _make_ctx("2")]
+    settings = {"eca.discover_by_time_range.return_value": two_contexts, "eca.discovery_incomplete": incomplete}
+
+    with pytest.raises(KeyboardInterrupt):
+        _stubbed_pass(mocker, tmp_path, {**settings, interrupted: KeyboardInterrupt()})
+
+    assert _pass_end(tmp_path / "records.jsonl") == {
+        "status": "interrupted",
+        "stage": stage,
+        "counts": dict(
+            discovered=discovered, started=started, attributed=delivered, succeeded=delivered, failed=0, conflicted=0
+        ),
+    }
+
+
+def test_a_system_exit_after_incomplete_discovery_ends_the_pass_failed_with_its_class_and_the_command_with_its_code(
+    cli_env, tmp_path, mocker
+):
+    settings = {"eca.discovery_incomplete": True, "collector.collect.side_effect": SystemExit(3)}
+
+    with pytest.raises(SystemExit) as exited:
+        _stubbed_pass(mocker, tmp_path, settings)
+
+    assert (exited.value.code, _pass_end(tmp_path / "records.jsonl")) == (
+        3,
+        {
+            "status": "failed",
+            "stage": "collect",
+            "reason": {"code": "exception", "details": {"error_type": "SystemExit"}},
+            "counts": {"discovered": None, "started": 1, "attributed": 0, "succeeded": 0, "failed": 0, "conflicted": 0},
+        },
+    )
+
+
+def test_sigterm_ends_the_process_during_a_pass_with_its_start_record_whole_and_no_end_record(tmp_path):
+    reporting_on = {"NVAB_REPORTING_INSTALLATION_ID": "site-a", "NVAB_REPORTING_LOG_FILE": "records.jsonl"}
+
+    # The stand-in sacct sends SIGTERM to the CLI that runs it, while discovery waits for it.
+    result = _run_cli(tmp_path, "kill -TERM $PPID; sleep 5", reporting_on)
+
+    assert result.returncode == -signal.SIGTERM, result.stderr
+    assert (tmp_path / "records.jsonl").read_text().endswith("\n")
+    assert [record["kind"] for record in _records(tmp_path / "records.jsonl")] == ["pass_started"]
+
+
 @pytest.mark.parametrize(
     ("section", "break_reporting", "proof"),
     [
@@ -723,17 +985,43 @@ def _mixed_outcomes() -> dict[str, object]:
         pytest.param(RECORDS, _break_reporting, FIRST_DROP + "RuntimeError", id="reporting-raises"),
     ],
 )
+@pytest.mark.parametrize(
+    ("configs", "settings", "exit_code", "pass_stats"),
+    [
+        pytest.param(
+            {"p": IDS},
+            _mixed_outcomes,
+            0,
+            [dict(attempted=4, started=4, attributed=2, succeeded=1, failed=1, conflicted=1)],
+            id="mixed-outcomes",
+        ),
+        pytest.param(
+            {"p": WINDOW},
+            lambda: {"eca.discover_by_time_range.side_effect": RuntimeError("sacct failed")},
+            1,
+            [dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)],
+            id="discovery-raises",
+        ),
+        pytest.param(
+            {"p": WINDOW},
+            lambda: {"eca.discovery_incomplete": True},
+            1,
+            [dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0)],
+            id="discovery-incomplete",
+        ),
+    ],
+)
 def test_selected_jobs_verdicts_outputs_counters_and_the_exit_code_are_the_same_with_reporting_on_or_off(
-    cli_env, tmp_path, mocker, capsys, section, break_reporting, proof
+    cli_env, tmp_path, mocker, capsys, configs, settings, exit_code, pass_stats, section, break_reporting, proof
 ):
-    off = _StubbedRun(mocker, tmp_path / "off.toml", "")
+    off = _StubbedRun(mocker, tmp_path / "off", configs, "", settings())
     off_code = cli.main(off.argv)
     break_reporting(mocker)
-    on = _StubbedRun(mocker, tmp_path / "on.toml", section)
+    on = _StubbedRun(mocker, tmp_path / "on", configs, section, settings())
 
     assert (cli.main(on.argv), on.seen()) == (off_code, off.seen())
-    assert [stats for stats, _ in off.seen()[1]] == [{"attempted": 4, "succeeded": 1, "conflicted": 1}]
-    assert (off_code, proof in capsys.readouterr().err + "".join(cli_env.texts)) == (0, True)
+    assert [stats for stats, _ in off.seen()[1]] == pass_stats
+    assert (off_code, proof in capsys.readouterr().err + "".join(cli_env.texts)) == (exit_code, True)
 
 
 def test_the_logs_close_before_the_final_metrics_push(cli_env, mocker):
