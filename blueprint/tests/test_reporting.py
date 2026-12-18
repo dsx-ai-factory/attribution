@@ -27,12 +27,13 @@ from attribution_blueprint.connectors.attribution import AttributorConflictError
 from attribution_blueprint.connectors.execution_contexts.slurm import SlurmExecutionContextAdapter
 from attribution_blueprint.kubernetes.client import KubernetesClientError
 from attribution_blueprint.mca import build_config
+from attribution_blueprint.operational_metrics import RetainedGauge
 from attribution_blueprint.operations import OperationalRecord
 from attribution_blueprint.orchestrator import AttributionOrchestrator
 from attribution_blueprint.reporting import RecordLog, RecordLogs
 from attribution_blueprint.types import Source
 
-from .test_metrics_push import _run_cli
+from .test_metrics_push import LAST_FINISHED, LAST_STARTED, PASS_UNITS, PASSES, _run_cli
 from .test_operations_credentials import PASSWORD
 from .test_operations_records import TOKEN
 from .test_orchestrator import _make_attribution_mock, _make_ctx, _make_obs
@@ -74,8 +75,10 @@ WINDOW = '[eca.slurm]\nstart_time = "2026-05-01T00:00:00Z"\nend_time = "2026-05-
 IDS = '[eca.slurm]\nids = "1,2,3,4"\n'
 REPORTING = '[reporting]\ninstallation_id = "site-a"'
 RECORDS = f'{REPORTING}\nlog_file = "records.jsonl"'  # in the directory the CLI runs in
-UNWRITABLE = f'{REPORTING}\nlog_file = "missing-dir/records.jsonl"'
+UNWRITABLE_LOG = 'log_file = "missing-dir/records.jsonl"'
+UNWRITABLE = f"{REPORTING}\n{UNWRITABLE_LOG}"
 END_FIELDS = ("status", "stage", "reason", "counts")
+SACCT_SECONDS = 0.1  # how long the stand-in sacct of a pass runs
 # logger.add, but no LOGURU_* variable in the shell changes what a sink keeps once the caller gives level and filter
 _add_sink = partial(
     logger.add, format="{message}", colorize=False, serialize=False, backtrace=True, diagnose=True, enqueue=False
@@ -94,7 +97,8 @@ def warnings_logged():
     logger.remove(sink)
 
 
-def _points(reader, name):
+def _points(reader, name, **labels):
+    """Return the data points of metric ``name`` whose attributes include ``labels``."""
     data = reader.get_metrics_data()
     if data is None:
         return []
@@ -105,6 +109,7 @@ def _points(reader, name):
         for metric in scope.metrics
         if metric.name == name
         for point in metric.data.data_points
+        if labels.items() <= point.attributes.items()
     ]
 
 
@@ -327,7 +332,7 @@ def test_a_record_goes_unchanged_to_the_opened_file_when_rotation_replaces_the_p
         assert original.read() == LINE.encode()
 
 
-def test_each_drop_adds_to_the_counter_and_sets_the_time_of_the_last_drop(reader, tmp_path):
+def test_each_drop_adds_to_the_counter_and_sets_the_time_of_the_last_drop_without_labels(reader, tmp_path):
     counted = sum(point.value for point in _points(reader, "attribution.reporting.dropped"))
     before = time.time()
     log = RecordLog(str(tmp_path / "missing" / "records.jsonl"))
@@ -338,10 +343,11 @@ def test_each_drop_adds_to_the_counter_and_sets_the_time_of_the_last_drop(reader
     (last_drop,) = _points(reader, "attribution.reporting.last_dropped.timestamp")
     assert sum(point.value for point in _points(reader, "attribution.reporting.dropped")) == counted + 2
     assert before <= last_drop.value <= time.time()
+    assert last_drop.attributes == {}
 
 
-def test_the_last_drop_gauge_has_no_sample_before_the_first_drop():
-    assert reporting._LastDrop().observe(None) == []
+def test_a_retained_gauge_has_no_point_before_a_value_is_set():
+    assert RetainedGauge("test.retained", unit="1", description="Test.")._observe(None) == []
 
 
 @pytest.mark.parametrize(
@@ -443,8 +449,12 @@ def cli_env(monkeypatch, tmp_path, mocker):
             logger.remove(sink)
 
 
+def _reporting(installation: str, *lines: str) -> str:
+    return "\n".join(["[reporting]", f'installation_id = "{installation}"', *lines])
+
+
 def _reporting_section(log_file, *lines: str) -> str:
-    return "\n".join(["[reporting]", 'installation_id = "site-a"', f'log_file = "{log_file}"', *lines])
+    return _reporting("site-a", f'log_file = "{log_file}"', *lines)
 
 
 def _records(path) -> list[dict]:
@@ -1011,6 +1021,7 @@ def test_sigterm_ends_the_process_during_a_pass_with_its_start_record_whole_and_
         ),
     ],
 )
+@pytest.mark.usefixtures("reader")  # so the on column records metrics through the SDK in every test order
 def test_selected_jobs_verdicts_outputs_counters_and_the_exit_code_are_the_same_with_reporting_on_or_off(
     cli_env, tmp_path, mocker, capsys, configs, settings, exit_code, pass_stats, section, break_reporting, proof
 ):
@@ -1032,3 +1043,105 @@ def test_the_logs_close_before_the_final_metrics_push(cli_env, mocker):
     assert cli.main([]) == 0
 
     push.shutdown.assert_called_once()
+
+
+# Pass metrics. The session reader keeps the points of every test, so each test has its own installation.
+
+
+@pytest.mark.parametrize(
+    ("configs", "settings", "installation", "ended"),
+    [
+        pytest.param(
+            {"p": WINDOW},
+            lambda: {"eca.discover_by_time_range.return_value": []},
+            "no-work",
+            {"status": "no_work", "reason": "", "stage": ""},
+            id="no-matching-jobs",
+        ),
+        pytest.param(
+            {"p": WINDOW},
+            lambda: {"eca.discover_by_time_range.side_effect": FileNotFoundError("sacct")},
+            "no-sacct",
+            {"status": "failed", "reason": "missing_file", "stage": "discover"},
+            id="sacct-missing",
+        ),
+        pytest.param(
+            {"p": WINDOW},
+            lambda: {"eca.discovery_incomplete": True},
+            "incomplete",
+            {"status": "failed", "reason": "discovery_incomplete", "stage": "discover"},
+            id="discovery-incomplete",
+        ),
+        pytest.param(
+            {"p": IDS},
+            _mixed_outcomes,
+            "mixed",
+            {"status": "partial", "reason": "contexts_failed", "stage": ""},
+            id="mixed-outcomes",
+        ),
+    ],
+)
+def test_each_way_a_pass_ends_is_counted_once_under_the_status_reason_and_stage_of_its_pass_record(
+    cli_env, reader, tmp_path, mocker, configs, settings, installation, ended
+):
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", configs, _reporting(installation), settings()).argv)
+
+    assert [point.value for point in _points(reader, PASSES, installation=installation, config="p", **ended)] == [1]
+
+
+def test_a_pass_sets_its_start_time_before_discovery_and_its_end_time_after_it(cli_env, reader, tmp_path):
+    before = time.time()
+    _slurm_pass(tmp_path, f"sleep {SACCT_SECONDS}", section=_reporting("times"))
+    after = time.time()
+
+    [started] = _points(reader, LAST_STARTED, installation="times")
+    [finished] = _points(reader, LAST_FINISHED, installation="times")
+    assert before <= started.value
+    assert started.value + SACCT_SECONDS <= finished.value <= after  # the start is set before discovery, the end after
+
+
+def test_pass_metrics_carry_only_bounded_labels_and_no_identifier_or_unlabelled_configuration_name(
+    cli_env, reader, tmp_path, mocker
+):
+    section = _reporting("labels", 'path = "test"')
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"nightly run": WINDOW}, section, {}).argv)
+
+    pass_labels = {"installation": "labels", "config": ""}  # the records of the pass have no config
+    assert [point.attributes for name in PASS_UNITS for point in _points(reader, name, installation="labels")] == [
+        {**pass_labels, "status": "succeeded", "reason": "", "stage": ""},
+        pass_labels,
+        {**pass_labels, "status": "succeeded"},
+    ]
+
+
+def test_a_pass_whose_records_cannot_be_built_sets_no_pass_metric(cli_env, reader, tmp_path, mocker):
+    _break_reporting(mocker)
+    discovery_raises = {"eca.discover_by_time_range.side_effect": RuntimeError("sacct failed")}
+
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, _reporting("unbuilt"), discovery_raises).argv)
+
+    assert [point for name in PASS_UNITS for point in _points(reader, name, installation="unbuilt")] == []
+
+
+def test_a_pass_whose_records_are_built_but_cannot_be_written_still_sets_its_pass_metrics(
+    cli_env, reader, tmp_path, mocker
+):
+    section = _reporting("unwritten", UNWRITABLE_LOG)
+    cli.main(_StubbedRun(mocker, tmp_path / "configs", {"p": WINDOW}, section, {}).argv)
+
+    assert cli_env.warnings[-1] == "operational reporting dropped records: 2 (config: p)"
+    assert [len(_points(reader, name, installation="unwritten")) for name in PASS_UNITS] == [1, 1, 1]
+
+
+def test_two_passes_with_different_statuses_keep_the_end_time_of_each_status_and_the_start_time_of_the_second(
+    cli_env, reader, tmp_path, mocker
+):
+    section = _reporting("two-passes")
+    cli.main(_StubbedRun(mocker, tmp_path / "first", {"p": WINDOW}, section, {}).argv)
+    between = time.time()
+    cli.main(_StubbedRun(mocker, tmp_path / "second", {"p": WINDOW}, section, {"eca.discovery_incomplete": True}).argv)
+
+    [started] = _points(reader, LAST_STARTED, installation="two-passes")
+    [succeeded] = _points(reader, LAST_FINISHED, installation="two-passes", status="succeeded")
+    [failed] = _points(reader, LAST_FINISHED, installation="two-passes", status="failed")
+    assert succeeded.value <= between <= started.value <= failed.value
