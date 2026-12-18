@@ -9,6 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
+from loguru import logger
 
 from attribution_blueprint.connectors.execution_contexts.kafka import (
     KafkaExecutionContextAdapter,
@@ -948,6 +949,78 @@ def test_correlation_metadata_is_preserved(encoding, cluster):
     assert consumer.closed
 
 
+def test_undeclared_event_fields_are_kept_unchanged():
+    event = _events()[0]
+    extra = {
+        "scheduling_domain": "domain-a",
+        "reason": "restart-limit",
+        "termination": "",
+        "incarnation": 3,
+        "labels": {"team": "a"},
+    }
+    event["data"] |= extra | {"absent": None}
+    eca, _ = _make_eca(_structured([event]))
+    [context] = eca.discover()
+    assert {key: context[key] for key in extra} == extra
+    assert "absent" not in context
+
+
+def test_event_fields_never_replace_declared_context_fields():
+    event = _events()[0]
+    event["data"] |= {"event_id": "from-data", "run_id": "run-x", "time_limit": 0, "name": ""}
+    eca, _ = _make_eca(_structured([event]))
+    [context] = eca.discover()
+    assert context["event_id"] == event["id"]
+    assert {"run_id", "time_limit", "name"}.isdisjoint(context)
+
+
+def test_undeclared_fields_cannot_supply_gpu_counts_or_hours():
+    event = _events()[0]
+    del event["data"]["gpu_count"]
+    reserved = {
+        "gpus_per_node": 8,
+        "d_gpu_hours": 10,
+        "gpuCount": 11,
+        "gpus": 12,
+        "ngpus": 13,
+        "num_gpus": 14,
+        "allocated_gpus": 15,
+        "requested_gpus": 16,
+        "alloc_tres": "gres/gpu=17",
+    }
+    event["data"] |= reserved
+    eca, _ = _make_eca(_structured([event]))
+    [context] = eca.discover()
+    assert reserved.keys().isdisjoint(context)
+    assert "gpu_count" not in context
+    assert eca.last_discovery_stats["dropped_fields"] == 0
+
+
+def test_event_fields_that_strict_json_cannot_hold_are_left_out():
+    event = _events()[0]
+    event["data"] |= {"nan": float("nan"), "metrics": {"loss": float("inf")}, "kept": [1.5]}
+    eca, _ = _make_eca(_structured([event]))
+    [context] = eca.discover()
+    assert {"nan", "metrics"}.isdisjoint(context)
+    assert context["kept"] == [1.5]
+    json.dumps(context, default=str, allow_nan=False)
+
+
+def test_left_out_event_fields_are_counted_and_logged():
+    event = _events()[0]
+    event["data"] |= {"nan": float("nan"), "metrics": {"loss": float("inf")}}
+    eca, _ = _make_eca(_structured([event]))
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
+    try:
+        eca.discover()
+    finally:
+        logger.remove(sink)
+    assert eca.last_discovery_stats["dropped_fields"] == 2
+    assert eca.last_discovery_stats["accepted"] == 1
+    assert sum("left out event fields ['nan', 'metrics']" in line for line in logged) == 1
+
+
 @pytest.mark.parametrize(
     "value",
     [[], "", False, {"worker": None}, {"worker": 2}, {"worker": ""}, {"worker": " "}, {"": "node"}, {" ": "node"}],
@@ -1047,12 +1120,14 @@ def test_flat_and_allocation_events_share_one_consumer():
 
 def test_allocations_replace_flat_placement_fields():
     event = _events()[0]
-    event["data"]["cluster"] = "cluster-z"
+    event["data"].update(cluster="cluster-z", gpus=99, reason="finished")
     event["data"]["allocations"] = [{"node": "cpu-n07", "cluster": "cluster-a", "gpus": 0, "replicas": None}]
     eca, _ = _make_eca(_structured([event]))
 
     [ctx] = eca.discover()
 
+    assert ctx["reason"] == "finished"
+    assert "gpus" not in ctx
     assert ctx["nodes"] == ["cpu-n07"]
     assert ctx["cluster"] == "cluster-a"
     assert ctx["allocations"][0]["replicas"] == []

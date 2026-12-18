@@ -5,6 +5,10 @@ from datetime import datetime
 from enum import Enum
 from typing import Literal, NotRequired, TypedDict
 
+# The web UI reads these scheduler aliases when gpu_count is absent. Kafka
+# reserves the same names so arbitrary metadata cannot supply a GPU count.
+GPU_COUNT_ALIASES = ("gpuCount", "gpus", "ngpus", "num_gpus", "allocated_gpus", "requested_gpus")
+
 
 class ExecutionContext(TypedDict):
     """Wire-format shape adapters produce and the orchestrator consumes.

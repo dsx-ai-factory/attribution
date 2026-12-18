@@ -155,6 +155,18 @@ def test_raw_delivery_counts_original_records_without_accepting_decoded_contexts
     assert by_partition(reader, "unacknowledged", group) == {0: 0}
 
 
+def test_poll_counts_event_fields_left_out_of_an_accepted_record(reader, stream):
+    """A record that loses fields is still accepted, and each lost field is counted."""
+    group = "dropped-fields"
+    event = _events()[0]
+    event["data"] |= {"nan": float("nan"), "metrics": {"loss": float("inf")}}
+    adapter, _ = stream(_structured([event]), group_id=group)
+    adapter.poll(1, 0)
+    assert by_partition(reader, "accepted", group) == {0: 1}
+    assert by_partition(reader, "fields.dropped", group) == {0: 2}
+    assert points(reader, "skipped", group) == []
+
+
 def test_discovery_counts_records_and_commits(reader):
     """Count bounded discovery reads with the same instruments as streaming.
 
@@ -371,6 +383,7 @@ consumer.group_offset(key, 5)
 consumer.accepted(key)
 consumer.raw_delivered(key)
 consumer.skipped(key, SkipReason.MALFORMED)
+consumer.fields_dropped(key, 1)
 consumer.acknowledged(key)
 consumer.committed(key, 6)
 consumer.commit_failed(key, "KafkaException")
@@ -390,6 +403,7 @@ with urlopen(f"http://127.0.0.1:{port}/metrics", timeout=5) as response:
         "attribution_kafka_consumer_accepted_total",
         "attribution_kafka_consumer_raw_delivered_total",
         "attribution_kafka_consumer_skipped_total",
+        "attribution_kafka_consumer_fields_dropped_total",
         "attribution_kafka_consumer_acknowledged_total",
         "attribution_kafka_consumer_commits_total",
         "attribution_kafka_consumer_commit_errors_total",

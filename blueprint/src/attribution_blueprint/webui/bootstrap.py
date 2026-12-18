@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from attribution_blueprint.taxonomy import taxonomy_for_service_value
+from attribution_blueprint.types import GPU_COUNT_ALIASES
 from attribution_blueprint.webui.attribution_detail import attribution_detail, decision_graph_section
 from attribution_blueprint.webui.diagnose import diagnose_card
 
@@ -296,7 +297,7 @@ def _gpu_count(run) -> int:
         the scheduler JSON does not carry a job-level count.
     """
     raw_scheduler = run.raw_scheduler if run.raw_scheduler is not None else {}
-    for key in ("gpu_count", "gpuCount", "gpus", "ngpus", "num_gpus", "allocated_gpus", "requested_gpus"):
+    for key in ("gpu_count", *GPU_COUNT_ALIASES):
         value = _non_negative_int(raw_scheduler.get(key))
         if value is not None:
             return value

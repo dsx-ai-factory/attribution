@@ -561,8 +561,8 @@ with Kafka tooling to replay. Long-lived callers can instead use the
 
 Malformed, filtered, and within-batch duplicate events are intentional skips
 and their offsets commit too. Each call logs counts in `last_discovery_stats`
-(`consumed`, `accepted`, `filtered`, `malformed`, `redeliveries`, `superseded`, `returned`,
-`commit_failed_partitions`, `dropped_partitions`). Filtered event types and their
+(`consumed`, `accepted`, `filtered`, `malformed`, `dropped_fields`, `redeliveries`, `superseded`,
+`returned`, `commit_failed_partitions`, `dropped_partitions`). Filtered event types and their
 counts appear in `last_unmatched_event_types`. A filtered-only batch succeeds
 with zero contexts. The CLI exits 1 on operational or commit failure, including
 when it processes a committed subset. A close failure is logged and marks the
@@ -578,6 +578,15 @@ are required; `job_id`, `attempt_id`, `scheduler`, `state`, `name`, `user_name`,
 is absent or empty; otherwise, the lexicographically first entry in
 `failed_nodes` supplies `failed_node`. A `time_limit` of 0 means no limit, and
 the context omits it.
+
+The connector copies undeclared top-level `data` fields under their own names.
+It skips nulls and reserves the GPU accounting fields `gpus_per_node`,
+`d_gpu_hours`, `gpuCount`, `gpus`, `ngpus`, `num_gpus`, `allocated_gpus`,
+`requested_gpus`, and `alloc_tres`. Use `gpu_count` or `allocations[].gpus`
+for GPU counts. If a field cannot be copied as strict JSON (for example,
+it contains NaN), the connector logs a warning, increments `dropped_fields`,
+and keeps the rest of the event.
+
 CloudEvent `subject`, when it is a non-empty string, is retained as
 `event_subject`; any other value is ignored without skipping the event. `cluster`
 is retained unchanged; the VictoriaLogs and PromQL connectors query it when
@@ -1781,6 +1790,7 @@ run reads to the end of its partitions and closes, so it has no ongoing lag.
 | `attribution.kafka.consumer.accepted` | Counter | `{record}` | `topic`, `partition`, `consumer_group` | Valid records returned by `poll()` or added to a `discover()` batch |
 | `attribution.kafka.consumer.raw.delivered` | Counter | `{record}` | `topic`, `partition`, `consumer_group` | Undecoded records returned by `poll_raw()`, including malformed payloads and tombstones |
 | `attribution.kafka.consumer.skipped` | Counter | `{record}` | `topic`, `partition`, `consumer_group`, `reason` | Records skipped as `filtered` or `malformed` |
+| `attribution.kafka.consumer.fields.dropped` | Counter | `{field}` | `topic`, `partition`, `consumer_group` | Event `data` fields left out of an accepted record's context because strict JSON cannot hold them, such as NaN |
 | `attribution.kafka.consumer.acknowledged` | Counter | `{record}` | `topic`, `partition`, `consumer_group` | Receipts acknowledged for the first time |
 | `attribution.kafka.consumer.commits` | Counter | `{commit}` | `topic`, `partition`, `consumer_group` | Offset commits that the broker confirmed |
 | `attribution.kafka.consumer.commit.errors` | Counter | `{commit}` | `topic`, `partition`, `consumer_group`, `error.type` | Offset commits that failed or have an uncertain outcome |
@@ -1824,6 +1834,7 @@ The built-in scrape endpoint renders these names:
 | `attribution.kafka.consumer.accepted` | `attribution_kafka_consumer_accepted_total` |
 | `attribution.kafka.consumer.raw.delivered` | `attribution_kafka_consumer_raw_delivered_total` |
 | `attribution.kafka.consumer.skipped` | `attribution_kafka_consumer_skipped_total` |
+| `attribution.kafka.consumer.fields.dropped` | `attribution_kafka_consumer_fields_dropped_total` |
 | `attribution.kafka.consumer.acknowledged` | `attribution_kafka_consumer_acknowledged_total` |
 | `attribution.kafka.consumer.commits` | `attribution_kafka_consumer_commits_total` |
 | `attribution.kafka.consumer.commit.errors` | `attribution_kafka_consumer_commit_errors_total` |

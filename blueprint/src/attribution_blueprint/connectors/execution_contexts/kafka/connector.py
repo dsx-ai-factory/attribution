@@ -408,6 +408,7 @@ class KafkaExecutionContextAdapter:
                 "raw_delivered",
                 "filtered",
                 "malformed",
+                "dropped_fields",
                 "redeliveries",
                 "superseded",
                 "returned",
@@ -516,7 +517,7 @@ class KafkaExecutionContextAdapter:
                 self._metrics.skipped(key, SkipReason.FILTERED)
                 self._record_filtered_type(event_type)
                 return
-            context = _context_from_data(
+            context, dropped = _context_from_data(
                 data,
                 event_id=event_id,
                 event_source=source,
@@ -529,6 +530,12 @@ class KafkaExecutionContextAdapter:
             self._metrics.skipped(key, SkipReason.MALFORMED)
             logger.warning(f"kafka ECA: skipping {key}@{message.offset()}: {exc}")
             return
+        if dropped:
+            self.last_discovery_stats["dropped_fields"] += len(dropped)
+            self._metrics.fields_dropped(key, len(dropped))
+            logger.warning(
+                f"kafka ECA: {key}@{message.offset()}: left out event fields {dropped}; strict JSON cannot hold them"
+            )
         self.last_discovery_stats["accepted"] += 1
         self._metrics.accepted(key)
         return context, event
