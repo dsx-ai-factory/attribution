@@ -55,11 +55,14 @@ class _ActiveAccumulator:
 class ObservationProcessor:
     """Stateful per-observation processor created by RuleEngine.
 
-    Owns extractor-accumulator state. Single public method ``process_line()`` does:
+    Owns extractor-accumulator state. Normal extraction via ``process_line()`` does:
     1. Feed line to active extractor-accumulators + clean up finished ones
     2. Single Aho-Corasick pass → unified candidate loop dispatching to
        extractors OR spawning extractor-accumulators
     3. Emit events via the event adder
+
+    ``process_accumulator_line()`` restricts otherwise filtered continuations to
+    named active accumulators without running matchers or starting new ones.
 
     Safeguards:
     - Soft line limit: warns once per extractor-accumulator exceeding threshold
@@ -108,12 +111,14 @@ class ObservationProcessor:
         else:
             self._emit_events(new_acc)
 
-    def _feed_active(self, source: Source) -> None:
+    def _feed_active(self, source: Source, rule_names: frozenset[str] | None = None) -> None:
         """Feed a line to every active extractor-accumulator, then finalize any that finished."""
         if len(self._active) == 0:
             return
         finished: list[RuleId] = []
         for rid, active in self._active.items():
+            if rule_names is not None and rid not in rule_names:
+                continue
             active.instance.process_line(source)
             active.lines_fed += 1
             if not active.warned_line_limit and active.lines_fed >= _SOFT_LINE_LIMIT:
@@ -133,6 +138,14 @@ class ObservationProcessor:
             logger.warning(f"High extractor-accumulator count: {active_count} active")
 
     # -- Main entry points --
+
+    def has_active_accumulators(self, rule_names: frozenset[str]) -> bool:
+        """Whether any named accumulator can receive a continuation."""
+        return any(name in self._active for name in rule_names)
+
+    def process_accumulator_line(self, source: Source, rule_names: frozenset[str]) -> None:
+        """Feed an otherwise filtered entry only to named, already-active accumulators."""
+        self._feed_active(source, rule_names)
 
     def process_line(self, source: Source) -> None:
         """Process a single line through extractors and extractor-accumulators."""

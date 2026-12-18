@@ -23,8 +23,6 @@ exclude = [
     "truncated because CLIP",
     "Token indices sequence length is longer",
     "Operation: list objects - Attempt",
-    "\\n",
-    "\\'",
     "<|eot_id|>",
     "<|start_header_id|>",
     "Preparing custom initialization in the MoE-MLP layer",
