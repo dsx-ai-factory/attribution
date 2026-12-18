@@ -170,12 +170,15 @@ _REFINER_ORDER = [
     "ExtractJobMetadataFallback",
     "_reserved_final_1",
     "Xid149AndNvlinkFiltering",
-    "Gb200PriorityRootCause",
     "_reserved_final_2",
     # After every pre-outcome cleanup, so it sees each cascade symptom's final sources.
     "CudaOomTeardownCascade",
-    # DAG cascade pruning operates on the refined set, not the original
+    # DAG cascade pruning operates on the refined set, not the original.
     "DagCascadePruning",
+    # Filter by GB200 priority only if its trigger survived DAG pruning. Filtering
+    # first can remove a root cause from symptoms while its node evidence prunes
+    # the GB200 trigger, leaving neither symptom available for outcome selection.
+    "Gb200PriorityRootCause",
     # Reads the refined symptoms and changes drops bad pairs. It must run before
     # get_clean_bad_nodes removes IB symptoms from the per-node sets.
     "DropOrphanBadPairs",
@@ -2883,7 +2886,14 @@ def xid149_and_nvlink_filtering(context: RefinerContext):
     name="Gb200PriorityRootCause", author="NVIDIA Attribution team", priority=_priority("Gb200PriorityRootCause")
 )
 def gb200_priority_root_cause(context: RefinerContext):
-    """Priority-based root cause symptom filtering for GB200."""
+    """Filter job symptoms using GB200 triggers that survived DAG pruning.
+
+    Args:
+        context: Refiner context containing the job symptoms after DAG pruning.
+
+    Returns:
+        None. Non-GB200 job symptoms are discarded when a GB200 trigger remains.
+    """
     symptoms = context.symptoms
     if symptoms is None:
         return
@@ -2911,7 +2921,7 @@ def gb200_priority_root_cause(context: RefinerContext):
                 symptoms.discard(sym)
 
 
-# DAG cascade pruning — runs last, on the already-refined symptoms and my_bad_nodes
+# DAG cascade pruning runs before GB200 priority filtering and lifecycle fallbacks.
 
 
 @refiner_def(name="DagCascadePruning", author="NVIDIA Attribution team", priority=_priority("DagCascadePruning"))
