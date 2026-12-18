@@ -4,6 +4,14 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 
 # Repository-specific review guidance for NVIDIA Attribution.
+knowledge_base:
+  code_guidelines:
+    filePatterns:
+      - files: "docs/repo-conventions.md"
+        applyTo: "**"
+      - files: "docs/style-guide.md"
+        applyTo: "**/*.py"
+
 reviews:
   profile: assertive
   auto_review:
@@ -12,6 +20,8 @@ reviews:
   path_instructions:
     - path: "**"
       instructions: |
+        - Review against the R rules in docs/repo-conventions.md. A breach is a real finding; cite the rule ID, for example R3.
+        - Check Python against the S and T rules in docs/style-guide.md, but post every style finding of a review as one low-priority comment that lists each finding with its file, line and rule ID. Do not post one comment per style finding.
         - Newly added, manually maintained first-party source and configuration files that support comments must include the repository-standard NVIDIA SPDX copyright and Apache-2.0 license header.
         - For generated files, ensure the generator or template emits the header instead of recommending manual edits to generated output.
         - Do not require source-code headers on vendored files, lockfiles, fixtures, sample data, binaries, or file formats that cannot carry comments.
