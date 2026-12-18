@@ -9,9 +9,10 @@ from unittest.mock import Mock
 import pytest
 
 from attribution_blueprint.connectors.execution_contexts.skypilot import SkyPilotExecutionContextAdapter
+from attribution_blueprint.connectors.execution_contexts.skypilot.client import SkyPilotError
 
 WORKSPACES = {"ws-a": {"name": "research"}, "ws-b": {"name": "research-other"}}
-TASK = {"job_id": 42, "task_id": 0, "workspace": "ws-a", "region": "test", "end_at": None}
+TASK = {"job_id": 42, "task_id": 0, "workspace": "ws-a", "region": "test", "cloud": "Kubernetes", "end_at": None}
 EVENTS = [
     {"timestamp": 1001, "new_status": "FAILED", "task_id": 0, "code": "USER_JOB_FAILURE"},
     {"timestamp": 1000, "new_status": "RUNNING", "task_id": 0},
@@ -76,11 +77,11 @@ def test_empty_or_unsupported_selectors_never_scan_the_queue():
     request = Mock()
     source = adapter(request)
     assert source.discover() == source.discover_by_ids([]) == []
-    with pytest.raises(ValueError):
+    with pytest.raises(SkyPilotError):
         source.discover_by_ids(["bad"])
-    with pytest.raises(ValueError):
+    with pytest.raises(SkyPilotError):
         source.discover_by_time_range(END, START)
-    with pytest.raises(ValueError):
+    with pytest.raises(SkyPilotError):
         source.discover_by_time_range(START, END, ["node"])
     request.assert_not_called()
 
@@ -90,3 +91,15 @@ def test_leading_recovery_flags_possible_history_loss_and_keeps_later_run():
     (run,) = source.discover_by_ids(["42"])
     assert run["state"] == "FAILED"
     assert source.discovery_incomplete
+
+
+@pytest.mark.parametrize("state", ["CANCELLED", "FAILED_CONTROLLER"])
+def test_job_terminal_reaches_active_task(state: str) -> None:
+    """Retain job termination through both discovery and reconstruction."""
+    terminal = dict(EVENTS[0], new_status=state, task_id=None, code=None)
+    source = adapter(Mock(side_effect=[WORKSPACES, ([TASK], 1), [terminal, EVENTS[1]]]))
+    (run,) = source.discover_by_ids(["42"])
+    assert run["state"] == state
+    assert run["task_id"] == "0"
+    assert run["end_time"] == END
+    assert not source.discovery_incomplete

@@ -3,12 +3,12 @@
 
 """Reconstruct task execution intervals from retained SkyPilot status changes."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 
-from .client import numeric_id, utc_time
+from .client import Row, SkyPilotError, numeric_id, utc_time
 
 
 @dataclass(frozen=True)
@@ -36,38 +36,47 @@ class History:
     unmatched_ends: int = 0
     missing_prefix: bool = False
 
+    def close_run(self, task: int, when: datetime, state: str, code: str | None) -> None:
+        """Pair an end marker with an open execution of the same task."""
+        start = self.open_runs.pop(task, None)
+        if start is None:
+            self.unmatched_ends += 1
+            return
+        if when <= start:
+            raise SkyPilotError("Ambiguous SkyPilot execution interval")
+        self.attempts.append(Attempt(task, start, when, state, code))
 
-def reconstruct(events: Iterable[Mapping]) -> History:
+
+def reconstruct(events: Iterable[Row]) -> History:
     """Pair RUNNING with the first recovery or terminal state for each task.
 
-    RUNNING is the managed lifecycle marker and can include setup.
-    The API returns newest first. Reverse before sorting to preserve transition
-    order for equal timestamps. Job-level markers cannot identify a task.
+    Managed RUNNING can include setup. SkyPilot may finalize all outstanding
+    tasks with a single job-level cancellation or controller failure.
     """
     history = History()
     seen: set[int] = set()
-    rows = [row for row in events if row["task_id"] is not None]
-    for row in sorted(reversed(rows), key=lambda event: utc_time(event["timestamp"])):
-        task = numeric_id(row["task_id"])
+    # The API returns newest first. Reverse to break timestamp ties in transition order.
+    for row in sorted(reversed(list(events)), key=lambda event: utc_time(event["timestamp"])):
         when = utc_time(row["timestamp"])
         status = row["new_status"]
         state = status.value if isinstance(status, Enum) else str(status).removeprefix("ManagedJobStatus.")
-        # A leading end can indicate a RUNNING event lost to retention.
-        # Later recovery markers can also occur during provisioning.
-        ends_run = state in {"RECOVERING", "SUCCEEDED", "CANCELLED", "FAILED"} or state.startswith("FAILED_")
-        if ends_run and task not in seen:
-            history.missing_prefix = True
-        seen.add(task)
+        code = row.get("code")
+        if code is not None and not isinstance(code, str):
+            raise SkyPilotError("Expected a SkyPilot status code string")
+        if row["task_id"] is None:
+            if state in {"CANCELLED", "FAILED_CONTROLLER"}:
+                for task in list(history.open_runs):
+                    history.close_run(task, when, state, code)
+            continue
+
+        task = numeric_id(row["task_id"])
         if state == "RUNNING":
             history.open_runs.setdefault(task, when)
-            continue
-        if not ends_run:
-            continue
-        start = history.open_runs.pop(task, None)
-        if start is None:
-            history.unmatched_ends += 1
-            continue
-        if when <= start:
-            raise ValueError("Ambiguous SkyPilot execution interval")
-        history.attempts.append(Attempt(task, start, when, state, row.get("code")))
+        elif state in {"RECOVERING", "SUCCEEDED", "CANCELLED", "FAILED"} or state.startswith("FAILED_"):
+            # A leading end can indicate a RUNNING event lost to retention.
+            # Later recovery markers can also occur during provisioning.
+            if task not in seen:
+                history.missing_prefix = True
+            history.close_run(task, when, state, code)
+        seen.add(task)
     return history

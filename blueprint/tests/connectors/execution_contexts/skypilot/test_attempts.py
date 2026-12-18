@@ -9,6 +9,7 @@ from enum import Enum
 import pytest
 
 from attribution_blueprint.connectors.execution_contexts.skypilot.attempts import Attempt, reconstruct
+from attribution_blueprint.connectors.execution_contexts.skypilot.client import SkyPilotError
 
 
 def event(when, status, task=0, code=None):
@@ -94,5 +95,50 @@ def test_enum_and_offset_timestamp_preserve_code_and_utc_microseconds():
     ids=["naive", "missing-time", "negative-task", "boolean-task"],
 )
 def test_invalid_events_raise(row):
-    with pytest.raises(ValueError):
+    with pytest.raises(SkyPilotError):
         reconstruct([row])
+
+
+@pytest.mark.parametrize("state", ["CANCELLED", "FAILED_CONTROLLER"])
+def test_job_end_only_closes_still_running_tasks(state: str) -> None:
+    """A job-wide terminal preserves completed tasks and never starts a pending task."""
+    history = reconstruct(
+        [
+            event(6, state, None),
+            event(5, "CANCELLING", None),
+            event(4, "SUCCEEDED", 0),
+            event(3, "PENDING", 3),
+            event(2, "RUNNING", 2),
+            event(1, "RUNNING", 1),
+            event(1, "RUNNING", 0),
+        ]
+    )
+    assert [(a.task_id, a.state) for a in history.attempts] == [(0, "SUCCEEDED"), (1, state), (2, state)]
+    assert history.open_runs == {}
+    assert not history.missing_prefix
+
+
+def test_cancelling_and_unscoped_recovery_do_not_close_a_run() -> None:
+    """Only final job-wide events can end a task without a task ID."""
+    history = reconstruct([event(3, "CANCELLING", None), event(2, "RECOVERING", None), event(1, "RUNNING")])
+    assert history.attempts == []
+    assert history.open_runs == {0: datetime.fromtimestamp(1, UTC)}
+
+
+def test_job_terminal_without_a_run_does_not_invent_an_attempt() -> None:
+    """A provisioning failure needs separate evidence before it becomes eligible."""
+    history = reconstruct([event(2, "FAILED_CONTROLLER", None), event(1, "PENDING")])
+    assert history.attempts == []
+    assert history.open_runs == {}
+
+
+def test_invalid_status_code_is_rejected() -> None:
+    """Reject a malformed reason before it can be published."""
+    with pytest.raises(SkyPilotError, match="status code"):
+        reconstruct([event(2, "FAILED", code=42), event(1, "RUNNING")])
+
+
+def test_ambiguous_interval_cannot_be_published() -> None:
+    """A single instant does not establish an execution interval."""
+    with pytest.raises(SkyPilotError, match="Ambiguous"):
+        reconstruct([event(1, "CANCELLED", None), event(1, "RUNNING")])
