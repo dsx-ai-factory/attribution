@@ -3,14 +3,13 @@
 
 """Discover ended attempts in one SkyPilot workspace and Kubernetes context."""
 
-from collections.abc import Callable
 from datetime import datetime
 from typing import NotRequired
 
 from attribution_blueprint.types import ExecutionContext
 
 from .attempts import Attempt, reconstruct
-from .client import SkyPilotClient, _request
+from .client import Request, SkyPilotClient, SkyPilotError, _request, utc_window
 
 
 class SkyPilotContext(ExecutionContext):
@@ -35,11 +34,11 @@ class SkyPilotExecutionContextAdapter:
         source: str,
         workspace: str,
         region: str,
-        request: Callable = _request,
+        request: Request = _request,
     ) -> None:
         """Configure a scope without contacting the control plane."""
         if not source.strip():
-            raise ValueError("SkyPilot source is required")
+            raise SkyPilotError("SkyPilot source is required")
         self.source = source
         self.client = SkyPilotClient(workspace=workspace, region=region, request=request)
         self.discovery_incomplete = False
@@ -64,8 +63,8 @@ class SkyPilotExecutionContextAdapter:
         minutes before start. This assumes bounded queue/event timestamp skew.
         """
         if nodelist:
-            raise ValueError("SkyPilot node filtering requires historical placement")
-        return self._discover(window=(start, end))
+            raise SkyPilotError("SkyPilot node filtering requires historical placement")
+        return self._discover(window=utc_window((start, end)))
 
     def _discover(
         self, *, ids: list[str] | None = None, window: tuple[datetime, datetime] | None = None
