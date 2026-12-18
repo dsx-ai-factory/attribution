@@ -142,3 +142,22 @@ def test_ambiguous_interval_cannot_be_published() -> None:
     """A single instant does not establish an execution interval."""
     with pytest.raises(SkyPilotError, match="Ambiguous"):
         reconstruct([event(1, "CANCELLED", None), event(1, "RUNNING")])
+
+
+@pytest.mark.parametrize("state", ["CANCELLED", "FAILED_CONTROLLER"])
+def test_job_terminal_does_not_mask_missing_task_history(state: str) -> None:
+    """Only scoped task events establish coverage. Job markers close active tasks."""
+    history = reconstruct(
+        [event(4, state, None), event(3, "RUNNING", 2), event(2, "RUNNING", 0)],
+        task_ids={0, 1},
+    )
+    assert [(a.task_id, a.state) for a in history.attempts] == [(0, state)]
+    assert history.missing_tasks == {1}
+    assert history.incomplete
+
+
+def test_equal_timestamp_transitions_keep_server_order() -> None:
+    """An immediate restart at the previous recovery time creates a distinct attempt."""
+    history = reconstruct([event(3, "SUCCEEDED"), event(2, "RUNNING"), event(2, "RECOVERING"), event(1, "RUNNING")])
+    assert [a.state for a in history.attempts] == ["RECOVERING", "SUCCEEDED"]
+    assert history.attempts[0].end == history.attempts[1].start

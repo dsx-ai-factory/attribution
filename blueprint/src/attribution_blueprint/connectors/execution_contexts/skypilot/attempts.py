@@ -3,7 +3,7 @@
 
 """Reconstruct task execution intervals from retained SkyPilot status changes."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Set
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -35,6 +35,12 @@ class History:
     open_runs: dict[int, datetime] = field(default_factory=dict)
     unmatched_ends: int = 0
     missing_prefix: bool = False
+    missing_tasks: set[int] = field(default_factory=set)
+
+    @property
+    def incomplete(self) -> bool:
+        """Flag missing task evidence or a possible gap at the retention boundary."""
+        return bool(self.missing_tasks) or self.missing_prefix
 
     def close_run(self, task: int, when: datetime, state: str, code: str | None) -> None:
         """Pair an end marker with an open execution of the same task."""
@@ -47,7 +53,20 @@ class History:
         self.attempts.append(Attempt(task, start, when, state, code))
 
 
-def reconstruct(events: Iterable[Row]) -> History:
+def _timeline(events: Iterable[Row], task_ids: Set[int] | None) -> list[tuple[datetime, int | None, Row]]:
+    """Keep job-wide markers and selected tasks, oldest first even for tied timestamps."""
+    timeline = []
+    for row in events:
+        task = None if row["task_id"] is None else numeric_id(row["task_id"])
+        if task is None or task_ids is None or task in task_ids:
+            timeline.append((utc_time(row["timestamp"]), task, row))
+    # SkyPilot returns newest first. Preserve the transition order for ties.
+    timeline.reverse()
+    timeline.sort(key=lambda item: item[0])
+    return timeline
+
+
+def reconstruct(events: Iterable[Row], *, task_ids: Set[int] | None = None) -> History:
     """Pair RUNNING with the first recovery or terminal state for each task.
 
     Managed RUNNING can include setup. SkyPilot may finalize all outstanding
@@ -55,21 +74,18 @@ def reconstruct(events: Iterable[Row]) -> History:
     """
     history = History()
     seen: set[int] = set()
-    # The API returns newest first. Reverse to break timestamp ties in transition order.
-    for row in sorted(reversed(list(events)), key=lambda event: utc_time(event["timestamp"])):
-        when = utc_time(row["timestamp"])
+    for when, task, row in _timeline(events, task_ids):
         status = row["new_status"]
         state = status.value if isinstance(status, Enum) else str(status).removeprefix("ManagedJobStatus.")
         code = row.get("code")
         if code is not None and not isinstance(code, str):
             raise SkyPilotError("Expected a SkyPilot status code string")
-        if row["task_id"] is None:
+        if task is None:
             if state in {"CANCELLED", "FAILED_CONTROLLER"}:
-                for task in list(history.open_runs):
-                    history.close_run(task, when, state, code)
+                for active in list(history.open_runs):
+                    history.close_run(active, when, state, code)
             continue
 
-        task = numeric_id(row["task_id"])
         if state == "RUNNING":
             history.open_runs.setdefault(task, when)
         elif state in {"RECOVERING", "SUCCEEDED", "CANCELLED", "FAILED"} or state.startswith("FAILED_"):
@@ -79,4 +95,6 @@ def reconstruct(events: Iterable[Row]) -> History:
                 history.missing_prefix = True
             history.close_run(task, when, state, code)
         seen.add(task)
+    if task_ids is not None:
+        history.missing_tasks = set(task_ids) - seen
     return history
