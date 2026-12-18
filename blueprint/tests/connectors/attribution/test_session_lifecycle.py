@@ -87,7 +87,9 @@ def test_duplicate_run_preserves_active_session_and_evidence(service_url, ctx):
 
         assert pipeline.analyze() == []
 
-        assert pipeline.last_run_stats == {"attempted": 1, "succeeded": 0, "conflicted": 1}
+        assert pipeline.last_run_stats == dict(
+            attempted=1, started=1, attributed=0, succeeded=0, failed=0, conflicted=1
+        )
         assert pipeline.last_run_summaries == [
             {
                 "context_id": ctx["id"],
@@ -117,7 +119,7 @@ def test_duplicate_run_preserves_active_session_and_evidence(service_url, ctx):
     for _ in range(2):
         retry, retry_output = _pipeline(service_url, ctx)
         assert len(retry.analyze()) == 1
-        assert retry.last_run_stats == {"attempted": 1, "succeeded": 1, "conflicted": 0}
+        assert retry.last_run_stats == dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0)
         retry_output.write.assert_called_once()
 
 
@@ -163,8 +165,8 @@ def test_overlapping_blueprint_runs_preserve_the_first_runs_evidence(service_url
     assert len(results) == 1
     assert results[0]["observation_context"] == before["observation_context"]
     assert results[0]["symptoms"][_XID_SYMPTOM][0]["source"] == before["symptoms"][_XID_SYMPTOM][0]["source"]
-    assert first.last_run_stats == {"attempted": 1, "succeeded": 1, "conflicted": 0}
-    assert second.last_run_stats == {"attempted": 1, "succeeded": 0, "conflicted": 1}
+    assert first.last_run_stats == dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0)
+    assert second.last_run_stats == dict(attempted=1, started=1, attributed=0, succeeded=0, failed=0, conflicted=1)
     first_output.write.assert_called_once()
     second_output.write.assert_not_called()
 

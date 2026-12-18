@@ -713,10 +713,13 @@ For `nodes = ["node-a", "node-b"]`, the service v2 payload contains
 
 ### `[reporting]`
 
-Optional. With `installation_id` set, Blueprint writes a `pass_started`
-[operational status record](./operational_status.md) at the start of each
-pass, as one JSON line, for a log collector to read. The record identifies the
-installation, the pass and its configuration, as
+Optional. With `installation_id` set, Blueprint writes
+[operational status records](./operational_status.md), each as one JSON line,
+for a log collector to read: a `pass_started` record at the start of each pass
+and a `pass_finished` record when the pass ends, as
+[How Blueprint ends a pass](./operational_status.md#how-blueprint-ends-a-pass)
+describes. The records identify the installation, the pass and its
+configuration, as
 [How a record identifies what it describes](./operational_status.md#how-a-record-identifies-what-it-describes)
 explains. When neither the TOML file, the environment nor the CLI sets a
 reporting value, Blueprint writes no records and logs nothing about
@@ -758,9 +761,9 @@ An invalid value stops Blueprint with exit code 2 before the pass of that
 configuration starts. The message names the setting and does not repeat the
 value.
 
-The record carries the configuration file name without `.toml` as `config`,
+The records carry the configuration file name without `.toml` as `config`,
 such as `hourly` for `hourly.toml`. The name follows the label rules. When it
-does not, such as for `nightly run.toml`, the record leaves `config` out and
+does not, such as for `nightly run.toml`, the records leave `config` out and
 Blueprint logs a warning at the start of the pass. Rename the file to tell
 the passes of different configurations apart.
 
