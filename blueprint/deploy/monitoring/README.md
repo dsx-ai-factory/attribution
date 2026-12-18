@@ -157,6 +157,17 @@ Limits of the conversion:
   `max_stale`, this does not reset its total. Prometheus keeps the stored
   samples, so a run's totals remain queryable at their own timestamps without
   looking freshly reported.
+- A push 30 to 35 seconds after the previous one can reach the Collector just
+  before the scrape at which the Collector stops showing the series, and the
+  Collector's 1-second batch holds it until after that scrape. Prometheus marks
+  the series stale at that scrape and by default rejects a sample older than
+  the marker, so [`prometheus.yaml`](prometheus.yaml) sets
+  [`storage.tsdb.out_of_order_time_window`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#tsdb)
+  to `1m`; set the same on your own Prometheus. The sample is then stored,
+  but a query for the value now can still return nothing; window queries such
+  as `last_over_time` return it. A window that is set but too short for the
+  time the Collector shows a pushed sample makes Prometheus fail whole
+  Collector scrapes.
 
 ## Collect Service logs
 

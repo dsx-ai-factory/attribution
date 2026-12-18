@@ -14,3 +14,8 @@ scrape_configs:
     track_timestamps_staleness: true
     static_configs:
       - targets: [collector:8889]
+
+storage:
+  tsdb:
+    # A late push can be older than its series' stale marker (README.md).
+    out_of_order_time_window: 1m

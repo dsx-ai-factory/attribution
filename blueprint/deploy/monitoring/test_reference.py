@@ -342,6 +342,11 @@ def test_configurations_are_connected_and_keep_exposure_local():
     assert datasource["url"] == "http://prometheus:9090"
 
 
+def test_reference_prometheus_stores_late_pushes_up_to_one_minute_old():
+    prometheus = yaml.safe_load((ROOT / "prometheus.yaml").read_text())
+    assert prometheus["storage"]["tsdb"]["out_of_order_time_window"] == "1m"
+
+
 def test_blueprint_pushes_are_converted_to_bounded_cumulative_totals_in_their_own_pipeline():
     collector = yaml.safe_load((ROOT / "collector.yaml").read_text())
     assert collector["receivers"]["otlp"]["protocols"]["http"] == {"endpoint": "0.0.0.0:4318"}
