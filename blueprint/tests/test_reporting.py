@@ -47,7 +47,7 @@ from .test_metrics_push import (
 )
 from .test_operations_credentials import PASSWORD
 from .test_operations_records import TOKEN
-from .test_orchestrator import _make_attribution_mock, _make_ctx, _make_obs
+from .test_orchestrator import ZERO_STATS, _make_attribution_mock, _make_ctx, _make_obs
 
 RECORD: OperationalRecord = {
     "schema_version": "1",
@@ -821,11 +821,10 @@ def test_duration_ms_is_the_monotonic_time_from_the_pass_started_record_to_the_e
     log = RecordLog(str(tmp_path / "records.jsonl"))
     reporter = reporting.PassReporter(reporting.ReportingSettings(installation_id="site-a"), log, "hourly")
 
-    stats = dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)
     clock.return_value = 5 * 10**9
     reporter.pass_started()
     clock.return_value = 5 * 10**9 + 1_500 * 10**6
-    reporter.pass_finished(stats, discovery_complete=True)
+    reporter.pass_finished(ZERO_STATS, discovery_complete=True)
     log.close()
 
     [finished] = _of_kind(tmp_path / "records.jsonl", "pass_finished")
@@ -1023,6 +1022,13 @@ def test_sigterm_ends_the_process_during_a_pass_with_its_start_record_whole_and_
     ("configs", "settings", "exit_code", "pass_stats"),
     [
         pytest.param(
+            {"p": WINDOW},
+            lambda: {"eca.discover_by_time_range.return_value": []},
+            0,
+            [ZERO_STATS],
+            id="no-work-in-window",
+        ),
+        pytest.param(
             {"p": IDS},
             _mixed_outcomes,
             0,
@@ -1033,7 +1039,7 @@ def test_sigterm_ends_the_process_during_a_pass_with_its_start_record_whole_and_
             {"p": WINDOW},
             lambda: {"eca.discover_by_time_range.side_effect": RuntimeError("sacct failed")},
             1,
-            [dict(attempted=0, started=0, attributed=0, succeeded=0, failed=0, conflicted=0)],
+            [ZERO_STATS],
             id="discovery-raises",
         ),
         pytest.param(
@@ -1042,6 +1048,13 @@ def test_sigterm_ends_the_process_during_a_pass_with_its_start_record_whole_and_
             1,
             [dict(attempted=1, started=1, attributed=1, succeeded=1, failed=0, conflicted=0)],
             id="discovery-incomplete",
+        ),
+        pytest.param(
+            {"p": WINDOW},
+            lambda: {"attribution.get_attribution.side_effect": RuntimeError("no verdict")},
+            1,
+            [dict(attempted=1, started=1, attributed=0, succeeded=0, failed=1, conflicted=0)],
+            id="every-execution-fails",
         ),
     ],
 )
@@ -1088,13 +1101,6 @@ def test_the_logs_close_before_the_final_metrics_push(cli_env, mocker):
             "no-sacct",
             {"status": "failed", "reason": "missing_file", "stage": "discover"},
             id="sacct-missing",
-        ),
-        pytest.param(
-            {"p": WINDOW},
-            lambda: {"eca.discovery_incomplete": True},
-            "incomplete",
-            {"status": "failed", "reason": "discovery_incomplete", "stage": "discover"},
-            id="discovery-incomplete",
         ),
         pytest.param(
             {"p": IDS},

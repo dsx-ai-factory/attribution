@@ -315,9 +315,13 @@ statistics of the pass. What ends the pass gives its row of
 Reporting does not change how the command ends: the exception or interrupt
 still reaches it, and the exit code follows the
 [CLI exit rules](../../docs/ARCHITECTURE.md#end-to-end-flow-for-one-workload),
-not the status. Without job IDs or a time window, the Slurm, Kueue and KAI
-adapters query nothing, so their pass is `no_work` whatever the jobs of the
-cluster.
+not the status. Nor does it change attribution when `log_file` names none of
+the files that Blueprint reads or writes: with reporting on or off, and when
+its records cannot be built or written, Blueprint selects the same jobs,
+sends the same requests to the Attribution Service and writes the same
+results to its outputs. Without job IDs or a time window, the Slurm, Kueue
+and KAI adapters query nothing, so their pass is `no_work` whatever the jobs
+of the cluster.
 
 The `skipped` status is defined, but Blueprint does not write it yet.
 
