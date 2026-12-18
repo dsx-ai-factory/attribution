@@ -10,7 +10,7 @@ from attribution_blueprint.connectors.metrics.promql.connector import (
     DEFAULT_NODE_LABEL,
     PromQLMetricsConnector,
 )
-from attribution_blueprint.connectors.metrics.promql.templates import TEMPLATES
+from attribution_blueprint.connectors.metrics.promql.templates import TEMPLATES, bundled_templates
 from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.mca_registry import _PARAM
 from attribution_blueprint.types import Source
@@ -34,22 +34,29 @@ def _build(spec: dict, ctx: dict) -> PromQLMetricsConnector:
         spec.get("cluster_from_context", False),
         f"metrics.{source.name.lower()}.promql.cluster_from_context",
     )
+    filter_by_cluster = _coerce_bool(
+        spec.get("filter_by_cluster", True),
+        f"metrics.{source.name.lower()}.promql.filter_by_cluster",
+    )
     auth_spec = spec.get("auth")
     auth = _build_auth(auth_spec) if auth_spec is not None else None
     timeout = _coerce_float(spec.get("timeout_seconds", 60.0), "timeout_seconds")
     step = _coerce_int(spec.get("step_seconds", 60), "step_seconds")
     queries = spec.get("queries") or {}
-    if queries:
-        templates = {**TEMPLATES, source: {**TEMPLATES.get(source, {}), **queries}}
-    else:
-        templates = TEMPLATES
+    templates = (
+        {source: {**(bundled_templates(source, filter_by_cluster=filter_by_cluster) or {}), **queries}}
+        if queries
+        else None
+    )
     kwargs: dict[str, Any] = dict(
         endpoint=endpoint,
         auth=auth,
         cluster=cluster,
         cluster_from_context=cluster_from_context,
+        filter_by_cluster=filter_by_cluster,
         node_label=spec.get("node_label", DEFAULT_NODE_LABEL),
         cluster_label=spec.get("cluster_label", DEFAULT_CLUSTER_LABEL),
+        exclude_devices=spec.get("exclude_devices"),
         source=source,
         templates=templates,
         timeout_seconds=timeout,
@@ -65,8 +72,10 @@ _registry.register_component(
         "endpoint": _PARAM,
         "cluster": _PARAM,
         "cluster_from_context": _PARAM,
+        "filter_by_cluster": _PARAM,
         "node_label": _PARAM,
         "cluster_label": _PARAM,
+        "exclude_devices": _PARAM,
         "timeout_seconds": _PARAM,
         "step_seconds": _PARAM,
         "auth": {

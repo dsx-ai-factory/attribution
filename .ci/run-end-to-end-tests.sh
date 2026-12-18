@@ -153,6 +153,7 @@ PY
 ATTRIBUTION_TEST_SERVICE_URL="http://127.0.0.1:${service_port}" \
 uv run --project blueprint --frozen --extra dev pytest \
     blueprint/tests/connectors/attribution/test_session_lifecycle.py \
+    blueprint/tests/connectors/metrics/promql/test_link_state.py \
     blueprint/tests/test_metrics_push_integration.py -q
 
 uv run --project blueprint --frozen nvidia-attribution-blueprint \

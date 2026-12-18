@@ -10,6 +10,7 @@ import pytest
 
 from attribution_blueprint.config import load_config
 from attribution_blueprint.connectors.metrics.promql import PromQLMetricsConnector
+from attribution_blueprint.connectors.metrics.promql.link_state import CARRIER_DOWN_METRIC, INFINIBAND_LINK_DOWN_METRIC
 from attribution_blueprint.connectors.metrics.promql.templates import TEMPLATES
 from attribution_blueprint.exceptions import MCAError
 from attribution_blueprint.mca import (
@@ -61,8 +62,12 @@ def _context(replay):
     }
 
 
-def _response(replay, name, node_label, cluster_label):
-    payload = deepcopy(replay["responses"][name])
+def _response(replay, name, node_label, cluster_label, *, raw=False):
+    if raw:
+        series = [item for item in replay["series"] if item["metric"]["__name__"] == name]
+        payload = {"status": "success", "data": {"resultType": "matrix", "result": deepcopy(series)}}
+    else:
+        payload = deepcopy(replay["responses"][name])
     for series in payload["data"]["result"]:
         labels = series["metric"]
         labels[node_label] = labels.pop("net_host_name")
@@ -71,10 +76,16 @@ def _response(replay, name, node_label, cluster_label):
     return payload
 
 
-def _mock_responses(mocker, replay, node_label, cluster_label):
+def _mock_responses(mocker, replay, node_label, cluster_label, *, range_overrides=()):
     responses = []
     for name in TEMPLATES[Source.NODE_METRICS]:
-        payload = _response(replay, name, node_label, cluster_label)
+        payload = _response(
+            replay,
+            name,
+            node_label,
+            cluster_label,
+            raw=name in (INFINIBAND_LINK_DOWN_METRIC, CARRIER_DOWN_METRIC) and name not in range_overrides,
+        )
         response = mocker.Mock()
         response.json.return_value = payload
         responses.append(response)
@@ -83,7 +94,7 @@ def _mock_responses(mocker, replay, node_label, cluster_label):
 
 def _expected_entries(replay, node_label, cluster_label):
     expected = []
-    for name in TEMPLATES[Source.NODE_METRICS]:
+    for name in ("ib_roce_adp_retrans", "up"):
         payload = _response(replay, name, node_label, cluster_label)
         for series in payload["data"]["result"]:
             labels = series["metric"]
@@ -119,21 +130,21 @@ def test_bundled_query_range_replay(mocker, replay, node_label, cluster_label):
         "time_interval": {"start": context["start_time"], "end": context["end_time"]},
     }
     assert json.loads(observations[0]["body"]) == expected
-    assert len(expected) == 24
+    # The raw link-state fixture only changes before the run.
+    assert len(expected) == 12
     selector = f'{{{cluster_label}="example-cluster", {node_label}=~`node-01|node-02`}}'
     queries = [
-        f"changes(node_infiniband_link_downed_total{selector}[10m]) > 0",
-        f"changes(node_network_carrier_down_changes_total{selector}[10m]) > 0",
-        f"increase(ib_roce_adp_retrans{selector}[10m]) > 50",
-        f"max by ({node_label}) (up{selector}) == 0",
+        ("query", {"query": f"{INFINIBAND_LINK_DOWN_METRIC}{selector}[1381s]", "time": replay["end"]}),
+        ("query", {"query": f"{CARRIER_DOWN_METRIC}{selector}[1381s]", "time": replay["end"]}),
+        ("query_range", {"query": f"increase(ib_roce_adp_retrans{selector}[10m]) > 50"}),
+        ("query_range", {"query": f"max by ({node_label}) (up{selector}) == 0"}),
     ]
     assert post.call_count == 4
-    for call, query, response in zip(post.call_args_list, queries, responses, strict=True):
-        assert call.args == ("http://localhost:8428/api/v1/query_range",)
-        assert call.kwargs == {
-            "data": {"query": query, "start": replay["start"], "end": replay["end"], "step": 60},
-            "timeout": 60.0,
-        }
+    for call, (operation, data), response in zip(post.call_args_list, queries, responses, strict=True):
+        assert call.args == (f"http://localhost:8428/api/v1/{operation}",)
+        if operation == "query_range":
+            data.update(start=replay["start"], end=replay["end"], step=60)
+        assert call.kwargs == {"data": data, "timeout": 60.0}
         response.raise_for_status.assert_called_once_with()
     assert "Authorization" not in connector._session.headers
     assert "X-Scope-OrgID" not in connector._session.headers
@@ -215,6 +226,32 @@ def test_custom_queries_support_new_and_existing_placeholders(mocker, replay, te
         'custom_counter{cluster="example-cluster", hostname=~"node-01|node-02"}'
     )
     assert any("metric_name: custom_counter," in e["body"] for e in json.loads(observations[0]["body"]))
+
+
+def test_link_state_query_override_still_uses_query_range(mocker, replay):
+    settings = load_toml(EXAMPLE)
+    override = "changes({name}{{{node_label}=~`{nodes}`}}[10m]) > 0"
+    settings["metrics"]["node_metrics"]["promql"]["queries"] = {CARRIER_DOWN_METRIC: override}
+    connector = build_config(settings).metrics_connectors[0]
+    responses = _mock_responses(mocker, replay, "hostname", "cluster", range_overrides=(CARRIER_DOWN_METRIC,))
+    post = mocker.patch("requests.Session.post", side_effect=responses)
+
+    (observation,) = connector.collect(_context(replay))
+
+    ib, carrier, *_ = post.call_args_list
+    assert ib.args[0].endswith("/api/v1/query")
+    assert carrier.args[0].endswith("/api/v1/query_range")
+    assert carrier.kwargs["data"] == {
+        "query": "changes(node_network_carrier_down_changes_total{hostname=~`node-01|node-02`}[10m]) > 0",
+        "start": replay["start"],
+        "end": replay["end"],
+        "step": 60,
+    }
+    points = [
+        entry for entry in json.loads(observation["body"]) if f"metric_name: {CARRIER_DOWN_METRIC}," in entry["body"]
+    ]
+    assert len(points) == 6
+    assert all("metric_value: 1," in entry["body"] for entry in points)
 
 
 def test_example_loads_without_auth():

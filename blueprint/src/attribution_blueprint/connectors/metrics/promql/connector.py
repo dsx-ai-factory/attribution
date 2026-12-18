@@ -3,6 +3,9 @@
 
 import json
 import re
+from collections.abc import Mapping
+from datetime import datetime
+from math import ceil
 from typing import NotRequired, TypedDict
 
 from loguru import logger
@@ -16,7 +19,8 @@ from attribution_blueprint.connectors.metrics.promql.client import (
     PromQLStatusError,
     re2_escape,
 )
-from attribution_blueprint.connectors.metrics.promql.templates import TEMPLATES
+from attribution_blueprint.connectors.metrics.promql.raw_samples import RawSampleProcessor, RawSampleTemplate
+from attribution_blueprint.connectors.metrics.promql.templates import bundled_templates
 from attribution_blueprint.exceptions import MCAError, PartialCollectionError
 from attribution_blueprint.types import (
     ExecutionContext,
@@ -103,21 +107,36 @@ class PromQLMetricsConnector:
         endpoint: str,
         cluster: str,
         cluster_from_context: bool = False,
+        filter_by_cluster: bool = True,
         auth: Auth | None = None,
         source: Source = Source.NODE_METRICS,
-        templates: dict[Source, dict[str, str]] = TEMPLATES,
+        templates: Mapping[Source, Mapping[str, str | RawSampleTemplate]] | None = None,
         timeout_seconds: float = 60.0,
         step_seconds: int = DEFAULT_STEP_SECONDS,
         node_label: str = DEFAULT_NODE_LABEL,
         cluster_label: str = DEFAULT_CLUSTER_LABEL,
+        exclude_devices: str | None = None,
     ):
-        if source not in templates:
+        source_templates = (
+            bundled_templates(source, filter_by_cluster=filter_by_cluster)
+            if templates is None
+            else templates.get(source)
+        )
+        if source_templates is None:
             raise ValueError(f"no templates registered for source {source}")
         for setting, label in (("node_label", node_label), ("cluster_label", cluster_label)):
             if not isinstance(label, str) or not _LABEL_IDENTIFIER.fullmatch(label):
                 raise MCAError(f"promql.{setting}={label!r} must match [a-zA-Z_][a-zA-Z0-9_]*")
+        self._exclude_devices: re.Pattern[str] | None = None
+        if exclude_devices is not None and exclude_devices != "":
+            if not isinstance(exclude_devices, str):
+                raise MCAError(f"promql.exclude_devices={exclude_devices!r} must be a regex string")
+            try:
+                self._exclude_devices = re.compile(exclude_devices)
+            except re.error as e:
+                raise MCAError(f"promql.exclude_devices={exclude_devices!r} is not a valid regex: {e}") from e
         self._source = source
-        self._templates = templates[source]
+        self._templates = source_templates
         self._endpoint = endpoint.rstrip("/")
         self._cluster = cluster
         self._cluster_from_context = cluster_from_context
@@ -168,7 +187,7 @@ class PromQLMetricsConnector:
         skipped_templates = 0
         for name, tmpl in self._templates.items():
             try:
-                query = tmpl.format(
+                query = (tmpl.query if isinstance(tmpl, RawSampleTemplate) else tmpl).format(
                     name=name,
                     cluster=cluster,
                     nodes=nodes_regex,
@@ -182,7 +201,14 @@ class PromQLMetricsConnector:
                 continue
             # One failed query leaves the others' evidence usable; the collection is then partial, not ok.
             try:
-                samples.extend(self._query_range(name, query, start_s, end_s, cluster))
+                if isinstance(tmpl, RawSampleTemplate):
+                    samples.extend(
+                        self._query_raw_samples(
+                            name, query, processor=tmpl.processor, start=start, end=end, cluster=cluster
+                        )
+                    )
+                else:
+                    samples.extend(self._query_range(name, query, start_s, end_s, cluster))
             except (RequestException, PromQLStatusError) as e:
                 reason = request_failure_reason(e) if isinstance(e, RequestException) else e.reason
                 detail = f": {e.detail}" if isinstance(e, PromQLStatusError) and e.detail else ""
@@ -214,6 +240,38 @@ class PromQLMetricsConnector:
             }
         ]
 
+    def _is_excluded_device(self, labels: Mapping[str, str]) -> bool:
+        if self._exclude_devices is None:
+            return False
+        device = labels.get(DEFAULT_COMPONENT_LABEL)
+        return isinstance(device, str) and self._exclude_devices.fullmatch(device) is not None
+
+    def _query_raw_samples(
+        self, name: str, query: str, *, processor: RawSampleProcessor, start: datetime, end: datetime, cluster: str
+    ) -> list[PrometheusMetricEntry]:
+        """Fetch a raw range vector and format the processor's selected points."""
+        end_s = end.timestamp()
+        # Include the last partial second; the processor receives the exact job bounds.
+        result = self._client.query(name=name, query=query, timestamp=ceil(end_s), raise_on_status=True)
+        return [
+            {
+                "timestamp": int(time_s),
+                "value": str(value),
+                "metric": name,
+                "labels": labels,
+                "node": node,
+                "cluster": labels.get(self._cluster_label) or cluster,
+            }
+            for labels, time_s, value in processor(
+                result,
+                start_s=start.timestamp(),
+                end_s=end_s,
+                node_label=self._node_label,
+                cluster_label=self._cluster_label,
+            )
+            if (node := labels.get(self._node_label)) and not self._is_excluded_device(labels)
+        ]
+
     def _query_range(
         self, name: str, query: str, start_s: int, end_s: int, queried_cluster: str
     ) -> list[PrometheusMetricEntry]:
@@ -240,6 +298,8 @@ class PromQLMetricsConnector:
                 # parses one out of a metric body. Aggregations that drop
                 # the node label are unattributable; skip rather than emit
                 # unscoped points.
+                continue
+            if self._is_excluded_device(labels):
                 continue
             # Templates that aggregate (e.g. `max by (<node label>) (...)`)
             # drop the cluster label, so fall back to the queried

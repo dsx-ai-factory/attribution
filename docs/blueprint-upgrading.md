@@ -499,3 +499,17 @@ This change affects scripts and log searches that match the text of these
 
 A token that is not a key and has no `=` is still quoted, so that a mistyped key
 shows in the error.
+
+## PromQL link-state metrics
+
+The two built-in link-down checks read raw samples using `/api/v1/query`.
+The connector reports the counter increase as `metric_value` and
+uses the scrape time for the 13-minute end-of-job cutoff. It does not carry
+older changes forward to a later query tick. Emitted timestamps still use
+whole seconds. Set `exclude_devices` in cluster configuration to skip
+interfaces such as SR-IOV virtual functions by `device` label.
+
+Existing `queries` overrides still use `/api/v1/query_range`. Remove the
+link-down overrides to use the new checks. In Python, the two `TEMPLATES`
+entries now pair a raw query with its processor. Pass the entries intact;
+do not copy their query text into `queries`.
