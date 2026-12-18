@@ -23,6 +23,7 @@ from loguru import logger
 
 from attribution_lib.attr_types import JobNodeAttributions
 from attribution_lib.event_helpers import query_events_with_source
+from attribution_lib.event_ops import operation
 from attribution_lib.events import BAD_PAIR_EVENT_TYPES, EventStream, sql_placeholders
 from attribution_lib.failed_node_provenance import FailedNodeResolution
 from common.megatron import get_pytorch_timeout_minutes
@@ -1208,12 +1209,11 @@ def _bad_source_lines(groups: Iterable[SymptomSet]) -> set[tuple[int, int | None
     }
 
 
-def _deactivate_bad_pairs(es: EventStream, rule_name: str, kept_lines: set[tuple[int, int | None]]) -> None:
+def _deactivate_bad_pairs(es: EventStream, kept_lines: set[tuple[int, int | None]]) -> None:
     """Deactivate each active bad pair whose log line is not in kept_lines.
 
     Args:
         es: The event stream that holds the bad-pair events.
-        rule_name: The rule to record as the cause of the change.
         kept_lines: The (observation context id, line number) of each line to keep.
     """
     type_ids = es.mgr.types.get_ids(BAD_PAIR_EVENT_TYPES)
@@ -1225,10 +1225,8 @@ def _deactivate_bad_pairs(es: EventStream, rule_name: str, kept_lines: set[tuple
     orphan_ids = [event_id for event_id, obs_id, line_num in rows if (obs_id, line_num) not in kept_lines]
     if len(orphan_ids) == 0:
         return
-    es.execute(
-        f"UPDATE events SET status=0, source_rule=? WHERE context_id=? AND id IN ({sql_placeholders(len(orphan_ids))})",
-        [es.mgr.rules.get_id(rule_name), es.ctx_id] + orphan_ids,
-    )
+    with operation(es, "retire") as op:
+        op.retire(f"id IN ({sql_placeholders(len(orphan_ids))})", orphan_ids)
 
 
 @refiner_def(
@@ -1251,7 +1249,7 @@ def drop_orphan_bad_pairs(context: RefinerContext):
     if symptoms is None or my_bad_nodes is None or es is None:
         return
     node_lines = _bad_source_lines(group for node, group in my_bad_nodes.symptom_groups() if node is not None)
-    _deactivate_bad_pairs(es, "DropOrphanBadPairs", _bad_source_lines([symptoms]) & node_lines)
+    _deactivate_bad_pairs(es, _bad_source_lines([symptoms]) & node_lines)
 
 
 @refiner_def(
@@ -1270,7 +1268,7 @@ def drop_orphan_bad_pairs_final(context: RefinerContext):
     es = context.event_stream
     if symptoms is None or es is None:
         return
-    _deactivate_bad_pairs(es, "DropOrphanBadPairsFinal", _bad_source_lines([symptoms]))
+    _deactivate_bad_pairs(es, _bad_source_lines([symptoms]))
 
 
 @refiner_def(
@@ -2187,7 +2185,7 @@ def ib_symptom_cleanup(context: RefinerContext):
                     _discard_ib_cascade(errors)
                     # A fabric outage explains every pair, including pairs whose
                     # symptom survives the cascade cleanup.
-                    _deactivate_bad_pairs(es, "IBSymptomCleanup", set())
+                    _deactivate_bad_pairs(es, set())
                     break
     elif "link down(east-west)" in symptoms:
         _handle_link_down_time_proximity(symptoms, my_bad_nodes, es)
