@@ -9,7 +9,7 @@ payload format but has no consumer, offset, or rebalance state.
 data must supply id, nodes, and timezone-aware start_time/end_time. job_id
 falls back to id; attempt_id to "0"; scheduler to the configured default;
 state to UNKNOWN. Other supported fields retain their ExecutionContext names.
-Other fields are copied under their own names (see _copy_undeclared_fields).
+Eligible extra fields keep their own names (see _copy_undeclared_fields).
 CloudEvent id and source are retained as event_id and event_source. Kubernetes
 namespace, pod_names, and pod_nodes remain extensions, as in the Kueue adapter.
 failed_nodes keeps the full list and supplies the lexicographically first
@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from loguru import logger
 
 from attribution_blueprint.orchestrator import _service_timezone_name
-from attribution_blueprint.types import ExecutionContext
+from attribution_blueprint.types import GPU_COUNT_ALIASES, ExecutionContext
 
 _OPTIONAL_STR_FIELDS = (
     "name",
@@ -79,13 +79,14 @@ class KafkaExecutionContext(ExecutionContext):
     allocations: NotRequired[list[NodeAllocation]]
 
 
-# The connector validates or derives every field the context declares, and may
-# drop one on purpose, such as a zero time_limit. The orchestrator and the web UI
-# trust two undeclared fields when a context has them: gpus_per_node sizes fleet
-# capacity, and d_gpu_hours replaces the GPU-hours computed from the run. Only
-# other `data` fields pass through, so an event field never overrides either.
+# Never restore a declared field omitted during validation (e.g. a zero
+# time_limit). The orchestrator and web UI also trust undeclared scheduler
+# fields for GPU counts, fleet capacity and GPU-hours. Reserve them only at
+# the top level so allocations still supply their validated per-node counts.
 _NOT_COPIED = (
-    KafkaExecutionContext.__required_keys__ | KafkaExecutionContext.__optional_keys__ | {"gpus_per_node", "d_gpu_hours"}
+    KafkaExecutionContext.__required_keys__
+    | KafkaExecutionContext.__optional_keys__
+    | {*GPU_COUNT_ALIASES, "alloc_tres", "gpus_per_node", "d_gpu_hours"}
 )
 
 

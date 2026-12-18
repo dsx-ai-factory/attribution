@@ -974,12 +974,26 @@ def test_event_fields_never_replace_declared_context_fields():
     assert {"run_id", "time_limit", "name"}.isdisjoint(context)
 
 
-def test_event_fields_never_set_the_gpu_fields_that_fleet_totals_trust():
+def test_undeclared_fields_cannot_supply_gpu_counts_or_hours():
     event = _events()[0]
-    event["data"] |= {"gpus_per_node": 8, "d_gpu_hours": "unavailable"}
+    del event["data"]["gpu_count"]
+    reserved = {
+        "gpus_per_node": 8,
+        "d_gpu_hours": 10,
+        "gpuCount": 11,
+        "gpus": 12,
+        "ngpus": 13,
+        "num_gpus": 14,
+        "allocated_gpus": 15,
+        "requested_gpus": 16,
+        "alloc_tres": "gres/gpu=17",
+    }
+    event["data"] |= reserved
     eca, _ = _make_eca(_structured([event]))
     [context] = eca.discover()
-    assert {"gpus_per_node", "d_gpu_hours"}.isdisjoint(context)
+    assert reserved.keys().isdisjoint(context)
+    assert "gpu_count" not in context
+    assert eca.last_discovery_stats["dropped_fields"] == 0
 
 
 def test_event_fields_that_strict_json_cannot_hold_are_left_out():
@@ -1106,12 +1120,14 @@ def test_flat_and_allocation_events_share_one_consumer():
 
 def test_allocations_replace_flat_placement_fields():
     event = _events()[0]
-    event["data"]["cluster"] = "cluster-z"
+    event["data"].update(cluster="cluster-z", gpus=99, reason="finished")
     event["data"]["allocations"] = [{"node": "cpu-n07", "cluster": "cluster-a", "gpus": 0, "replicas": None}]
     eca, _ = _make_eca(_structured([event]))
 
     [ctx] = eca.discover()
 
+    assert ctx["reason"] == "finished"
+    assert "gpus" not in ctx
     assert ctx["nodes"] == ["cpu-n07"]
     assert ctx["cluster"] == "cluster-a"
     assert ctx["allocations"][0]["replicas"] == []

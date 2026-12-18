@@ -577,8 +577,16 @@ are required; `job_id`, `attempt_id`, `scheduler`, `state`, `name`, `user_name`,
 `pod_nodes`, and `cluster` are optional. `failed_node` is used when `failed_nodes`
 is absent or empty; otherwise, the lexicographically first entry in
 `failed_nodes` supplies `failed_node`. A `time_limit` of 0 means no limit, and
-the context omits it. Other `data` fields are copied into the context under
-their own names.
+the context omits it.
+
+The connector copies undeclared top-level `data` fields under their own names.
+It skips nulls and reserves the GPU accounting fields `gpus_per_node`,
+`d_gpu_hours`, `gpuCount`, `gpus`, `ngpus`, `num_gpus`, `allocated_gpus`,
+`requested_gpus`, and `alloc_tres`. Use `gpu_count` or `allocations[].gpus`
+for GPU counts. If a field cannot be copied as strict JSON (for example,
+it contains NaN), the connector logs a warning, increments `dropped_fields`,
+and keeps the rest of the event.
+
 CloudEvent `subject`, when it is a non-empty string, is retained as
 `event_subject`; any other value is ignored without skipping the event. `cluster`
 is retained unchanged; the VictoriaLogs and PromQL connectors query it when
