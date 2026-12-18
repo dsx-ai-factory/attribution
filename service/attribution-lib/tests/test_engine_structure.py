@@ -412,6 +412,7 @@ def test_extractor_loader_routes_accumulators_to_their_own_store():
             location=RuleLocation("f.py", 1),
             match_re=r"start",
             factory=lambda: None,
+            body_patterns=("stop",),
         )
     )
     assert set(loader.extra_rules()) == {"A1"}

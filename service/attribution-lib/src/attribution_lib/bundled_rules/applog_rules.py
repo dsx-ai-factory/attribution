@@ -20,9 +20,15 @@ from typing import Dict, List, Literal, Optional
 
 from common.hca import command_failure_events, command_source_node, parse_command_errno
 from common.nccl_helpers import get_status_name
-from common.nccl_watchdog import NcclWatchdogData, NcclWatchdogParseState
+from common.nccl_watchdog import (
+    STACK_TRACE_HEADER_PATTERN,
+    STACK_TRACE_LINE_PATTERN,
+    WATCHDOG_PATTERN,
+    NcclWatchdogData,
+    NcclWatchdogParseState,
+)
 from common.rankpulse import RankpulseParseState
-from common.rankpulse_all_common import RankpulseData, format_rankpulse_all_for_display
+from common.rankpulse_all_common import RANKPULSE_LINE_PATTERN, RankpulseData, format_rankpulse_all_for_display
 from loguru import logger as _logger
 
 import attribution_lib
@@ -881,6 +887,7 @@ def megatron_runtime_args(groups: Dict[str, str], node: str, source: Source, ctx
 @extractor_accumulator_def(
     name="NcclWatchdog",
     match_re=r"\[rank\d+\].*Stack trace of the failed collective:|Watchdog caught collective operation timeout:",
+    body_patterns=(STACK_TRACE_HEADER_PATTERN.pattern, STACK_TRACE_LINE_PATTERN.pattern, WATCHDOG_PATTERN.pattern),
     source_filters={ObsSource.APPLOG},
     derived_rules=["Initial line for NCCLWatchdog"],
     derived_event_types=["Application.NCCLWatchdog.report"],
@@ -917,6 +924,7 @@ class NcclWatchdogAccumulator(ExtractorAccumulator):
 @extractor_accumulator_def(
     name="RankPulse",
     match_re=r"\[RANK \d+\] rankpulse - INFO:",
+    body_patterns=(RANKPULSE_LINE_PATTERN.pattern,),
     source_filters={ObsSource.APPLOG},
     derived_rules=["Initial line for Rankpulse"],
     derived_event_types=["Application.RankPulse.report"],

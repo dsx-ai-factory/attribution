@@ -211,6 +211,7 @@ def filter_def(
 def extractor_accumulator_def(
     name: RuleId,
     match_re: str,
+    body_patterns: Sequence[str],
     source_filters: Optional[set[ObservationSource]] = None,
     author: Optional[str] = None,
     derived_rules: Sequence[str] = (),
@@ -223,6 +224,9 @@ def extractor_accumulator_def(
     unless the accumulator's is_consuming property returns True.
 
     Args:
+        body_patterns: One regex per kind of line the accumulator reads after
+            match_re fires. Each needs a literal of at least four characters
+            in every branch, the same as match_re.
         derived_rules: Rule names produced by source.derived(rule=...) inside
             this rule's processor. Declaring them here registers them automatically.
         derived_event_types: Event type names emitted by this rule's processor.
@@ -238,6 +242,7 @@ def extractor_accumulator_def(
             name=name,
             match_re=match_re,
             factory=cls,
+            body_patterns=tuple(body_patterns),
             source_filters=frozenset(final_source_filters),
             author=registration.resolve_author(mod_globals),
             location=registration.location,

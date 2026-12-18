@@ -288,6 +288,7 @@ class ExtractorAccumulatorRule(Rule):
 
     match_re: str
     factory: Callable[[], ExtractorAccumulator]
+    body_patterns: tuple[str, ...]
     source_filters: frozenset[ObservationSource] = field(default_factory=frozenset)
 
     def process(self) -> ExtractorAccumulator:
