@@ -4,5 +4,6 @@
 """Read-only SkyPilot managed job discovery for programmatic callers."""
 
 from .client import SkyPilotClient
+from .connector import SkyPilotExecutionContextAdapter
 
-__all__ = ["SkyPilotClient"]
+__all__ = ["SkyPilotClient", "SkyPilotExecutionContextAdapter"]
