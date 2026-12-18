@@ -17,8 +17,11 @@ docker run --rm --network none -e MONITORING_SERVICE_TARGET \
     -v "${monitoring_dir}/collector.yaml:/config.yaml:ro" \
     "${collector_image}" validate --config=/config.yaml
 docker run --rm --network none --entrypoint promtool \
-    -v "${monitoring_dir}/prometheus.yaml:/prometheus.yaml:ro" \
+    -v "${monitoring_dir}/prometheus.yaml:/prometheus.yaml:ro" -v "${monitoring_dir}/rules:/rules:ro" \
     "${prometheus_image}" check config /prometheus.yaml
+docker run --rm --network none --entrypoint promtool \
+    -v "${monitoring_dir}/rules:/rules:ro" \
+    "${prometheus_image}" test rules /rules/blueprint-passes.test.yaml
 docker run --rm --network none --entrypoint promtool \
     -v "${monitoring_dir}/scrape-service.yaml:/prometheus.yaml:ro" \
     "${prometheus_image}" check config /prometheus.yaml

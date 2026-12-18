@@ -41,7 +41,8 @@ with a NetworkPolicy on shared clusters.
 The Collector runs one replica on purpose: totals live in its memory, so a
 restart starts them again, and replicas would split them. Refer to
 [the reference setup](../monitoring/README.md#collect-blueprint-metrics) for
-what the conversion can lose, and for the signals and their meaning. Jobs
+what the conversion can lose, and for the signals, their meaning and the
+[alerts](../monitoring/README.md#alert-on-blueprint-passes). Jobs
 `attribution-service` and `attribution-collector` match that setup; the
 daemon's is `kubernetes-daemon`.
 

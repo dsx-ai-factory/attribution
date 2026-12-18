@@ -288,6 +288,10 @@ def run_blueprint(service: str, otlp: str, namespace: str, database: Path) -> fl
             "sqlite",
             "path",
             str(database),
+            "--connector",
+            "reporting",
+            "installation_id",
+            namespace,
         ],
         cwd=REPOSITORY,
         env=environment,
@@ -299,6 +303,24 @@ def run_blueprint(service: str, otlp: str, namespace: str, database: Path) -> fl
     assert result.returncode == 0, result.stderr[-2000:]
     assert "1/1 execution contexts succeeded" in result.stderr
     return time.monotonic() - started
+
+
+def test_real_blueprint_pass_metrics_reach_prometheus_under_the_job_and_installation_of_the_run(compose, tmp_path):
+    """The pass metrics of a short run reach Prometheus after it exits, with how its pass ended and its counts."""
+    url = start(compose, service=True)
+    service = "http://" + compose("port", "attribution-service", "8000")
+    otlp = "http://" + compose("port", "collector", "4318")
+    namespace = f"otlp-test-pass-{uuid.uuid4().hex[:8]}"
+    run_blueprint(service, otlp, namespace, tmp_path / "run.db")
+    selector = f'job="{namespace}/attribution-blueprint",installation="{namespace}",config="workload-0001"'
+
+    def pass_reported() -> None:
+        # A series has no current value 30 s after its push, so read the latest sample in a window.
+        ended = smoke.query(url, f"last_over_time(attribution_pass_last_finished_timestamp_seconds{{{selector}}}[5m])")
+        started = smoke.query(url, f"last_over_time(attribution_contexts_started{{{selector}}}[5m])")
+        assert ([row.labels["status"] for row in ended], [row.value for row in started]) == (["succeeded"], [1])
+
+    wait_for(pass_reported)
 
 
 def test_real_blueprint_totals_stay_per_installation_survive_an_outage_reset_on_restart_and_expire(compose, tmp_path):

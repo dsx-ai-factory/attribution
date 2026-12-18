@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Alerts on the pass metrics of Blueprint. The windows, and what to do when each alert fires:
+# https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/deploy/monitoring/README.md#alert-on-blueprint-passes
+groups:
+  - name: blueprint-passes
+    rules:
+      - alert: BlueprintPassFailed
+        expr: >-
+          max by (job, installation, config, status) (last_over_time(attribution_pass_last_finished_timestamp_seconds{status=~"failed|partial"}[1d]))
+          >= on (job, installation, config) group_left
+          max by (job, installation, config) (last_over_time(attribution_pass_last_finished_timestamp_seconds[1d]))
+        labels:
+          severity: warning
+        annotations:
+          summary: The latest pass of the configuration ended failed or partial.
+          runbook_url: https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/deploy/monitoring/README.md#blueprintpassfailed
+      - alert: BlueprintPassStale
+        expr: >-
+          (
+            max by (job, installation, config) (last_over_time(attribution_pass_last_started_timestamp_seconds[1d]))
+            unless
+            max by (job, installation, config) (last_over_time(attribution_pass_last_started_timestamp_seconds[1d]))
+            <= max by (job, installation, config) (last_over_time(attribution_pass_last_finished_timestamp_seconds[1d]))
+          )
+          unless on (job, installation, config) present_over_time(attribution_pass_last_started_timestamp_seconds[3m])
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: A pass of the configuration has not ended, and its run has stopped pushing metrics.
+          runbook_url: https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/deploy/monitoring/README.md#blueprintpassstale
