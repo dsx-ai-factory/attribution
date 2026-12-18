@@ -54,6 +54,18 @@ def test_defaults_scrape_the_service_and_run_one_collector_without_logs():
 
 
 @needs_helm
+def test_a_replaced_collector_pod_keeps_the_target_labels_of_its_series():
+    monitor = next(
+        doc for doc in render() if doc["kind"] == "ServiceMonitor" and doc["metadata"]["name"] == "rel-collector"
+    )
+    assert monitor["spec"]["endpoints"][0]["relabelings"] == [
+        {"targetLabel": "job", "replacement": "attribution-collector"},
+        {"targetLabel": "instance", "replacement": "attribution-collector"},
+        {"action": "labeldrop", "regex": "pod"},
+    ]
+
+
+@needs_helm
 def test_the_collector_converts_blueprint_metrics_as_the_compose_reference_does():
     chart = collector_config(render())
     compose = yaml.safe_load(COMPOSE_COLLECTOR.read_text())

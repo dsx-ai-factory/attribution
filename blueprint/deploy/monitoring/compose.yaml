@@ -79,6 +79,8 @@ services:
       GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true"
     volumes:
       - ./grafana/datasources.yaml:/etc/grafana/provisioning/datasources/attribution.yaml:ro
+      - ./grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/attribution.yaml:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
       - grafana-data:/var/lib/grafana
     ports:
       - "127.0.0.1:${MONITORING_GRAFANA_PORT:-13000}:3000"
