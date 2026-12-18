@@ -3037,6 +3037,76 @@ class TestSimpleSymptomCascades:
         assert "pyxis: cannot find container file" in symptoms
         assert "error: pyxis" not in symptoms
 
+    @pytest.mark.parametrize(
+        "primary",
+        ["ext4 filesystem corruption", "Node failure reported by slurm", "pyxis: couldn't start container"],
+    )
+    def test_primary_failure_discards_pyxis_and_preserves_evidence_and_nodes(self, stream, obs_ctx, job_info, primary):
+        """Preserve the primary failure and its attribution when Pyxis also fails."""
+        symptoms = _make_symptoms(obs_ctx, primary, "error: pyxis")
+        bad_nodes = _make_bad_nodes(obs_ctx, {"node01": [primary, "error: pyxis"]})
+        primary_sources = set(symptoms[primary])
+        node_sources = set(bad_nodes["node01"].attributions[primary])
+
+        _run(stream, job_info, symptoms, bad_nodes)
+
+        assert primary in symptoms
+        assert "error: pyxis" not in symptoms
+        assert set(symptoms[primary]) == primary_sources
+        assert symptoms["error: pyxis"].has_interesting()
+        assert set(bad_nodes) == {"node01"}
+        assert set(bad_nodes["node01"].symptoms()) == {primary}
+        assert set(bad_nodes["node01"].attributions[primary]) == node_sources
+        assert bad_nodes["node01"].attributions["error: pyxis"].has_interesting()
+
+    def test_pyxis_discarded_on_multiple_nodes_with_different_primary_failures(self, stream, obs_ctx, job_info):
+        """Demote the wrapper on every node while each node keeps its primary failure."""
+        symptoms = _make_symptoms(
+            obs_ctx, "ext4 filesystem corruption", "pyxis: couldn't start container", "error: pyxis"
+        )
+        bad_nodes = _make_bad_nodes(
+            obs_ctx,
+            {
+                "node01": ["ext4 filesystem corruption", "error: pyxis"],
+                "node02": ["pyxis: couldn't start container", "error: pyxis"],
+            },
+        )
+
+        _run(stream, job_info, symptoms, bad_nodes)
+
+        assert "error: pyxis" not in symptoms
+        assert set(bad_nodes["node01"].symptoms()) == {"ext4 filesystem corruption"}
+        assert set(bad_nodes["node02"].symptoms()) == {"pyxis: couldn't start container"}
+        assert bad_nodes["node01"].attributions["error: pyxis"].has_interesting()
+        assert bad_nodes["node02"].attributions["error: pyxis"].has_interesting()
+
+    @pytest.mark.parametrize(
+        "primary",
+        ["ext4 filesystem corruption", "Node failure reported by slurm", "pyxis: couldn't start container"],
+    )
+    def test_teardown_primary_preserves_earlier_pyxis_failure(self, stream, obs_ctx, primary):
+        """Keep an earlier Pyxis failure when its apparent cause is only teardown evidence."""
+        ji = _slurm_job_info(state="PREEMPTED", job_end_time=_DEFAULT_END)
+        earlier_time = _DEFAULT_END - timedelta(minutes=5)
+        symptoms = _make_symptoms(obs_ctx, "error: pyxis", source_time=earlier_time)
+        symptoms.update(_make_symptoms(obs_ctx, primary, source_time=_DEFAULT_END))
+        bad_nodes = _make_bad_nodes(obs_ctx, {"node01": ["error: pyxis"]}, source_time=earlier_time)
+        bad_nodes.add(["node01"], symptoms[primary])
+
+        _run(stream, ji, symptoms, bad_nodes)
+
+        assert "error: pyxis" in symptoms
+        assert "error: pyxis" in bad_nodes["node01"].attributions
+        assert primary not in symptoms
+        assert primary not in bad_nodes["node01"].attributions
+        assert calculate_outcome(symptoms).value().outcome == "Fail User"
+
+    def test_pyxis_preserved_without_primary_failure(self, stream, obs_ctx, job_info):
+        """Keep the generic Pyxis failure when no primary failure explains it."""
+        symptoms = _make_symptoms(obs_ctx, "error: pyxis")
+        _run(stream, job_info, symptoms)
+        assert "error: pyxis" in symptoms
+
     def test_pyxis_mount_path_not_found_discards_generic(self, stream, obs_ctx, job_info):
         symptoms = _make_symptoms(
             obs_ctx,
@@ -3917,12 +3987,16 @@ class TestNodeFailureNfsCleanup:
         assert "Stopping nvidia-imex.service" not in symptoms
 
     def test_nfs_with_node_failure_becomes_nfs_server_failure(self, stream, obs_ctx, job_info):
-        bad_nodes = _make_bad_nodes(obs_ctx, {"node01": ["nfs not responding"]})
-        symptoms = _make_symptoms(obs_ctx, "Node failure reported by slurm", "nfs not responding")
+        bad_nodes = _make_bad_nodes(obs_ctx, {"node01": ["nfs not responding", "error: pyxis"]})
+        symptoms = _make_symptoms(obs_ctx, "Node failure reported by slurm", "nfs not responding", "error: pyxis")
         _run(stream, job_info, symptoms, bad_nodes)
         assert "nfs server failure" in symptoms
         assert "nfs not responding" not in symptoms
         assert "Node failure reported by slurm" not in symptoms
+        assert "error: pyxis" not in symptoms
+        assert "error: pyxis" not in bad_nodes["node01"].attributions
+        assert symptoms["error: pyxis"].has_interesting()
+        assert bad_nodes["node01"].attributions["error: pyxis"].has_interesting()
 
     def test_nfs_alone_discarded(self, stream, obs_ctx, job_info):
         symptoms = _make_symptoms(obs_ctx, "nfs not responding")
