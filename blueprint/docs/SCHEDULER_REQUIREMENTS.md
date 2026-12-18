@@ -27,7 +27,7 @@ If SLURM is configured with private accounting data, the blueprint can only see 
 
 ### SLURM Version And SLUID
 
-The current SLURM adapter requires SLURM 25.11 or later. This is a hard floor: `SLUID` and the required `sacct` format fields are not available in earlier versions. Rows without `SLUID` are skipped.
+The current SLURM adapter requires SLURM 25.11 or later. This is a hard floor: `SLUID` and the required `sacct` format fields are not available in earlier versions. A row with no `SLUID` cannot be read; refer to [Some `sacct` rows cannot be read](#some-sacct-rows-cannot-be-read).
 
 Check support with:
 
@@ -208,9 +208,17 @@ Use this checklist before the first production run:
 
 Run the `sacct` command manually for the same job ID. If it returns no rows, the blueprint has no execution contexts to send to the service.
 
-#### Rows are skipped because `SLUID` is empty
+#### Some `sacct` rows cannot be read
 
-The adapter requires `SLUID`. Confirm that both the SLURM server and the `sacct` client support it.
+The warning `sacct: skipped <n> row(s) that could not be read` gives the number of skipped rows for each reason:
+
+- `fewer than 14 fields` and `a JobID that does not start with a digit`: run the `sacct` command from [What The Blueprint Runs](#what-the-blueprint-runs) and check that each row has the 14 requested fields. A newline in `StdOut`, `StdErr` or `JobName` splits a row across lines, and the adapter joins them back unless a `|` in those fields keeps the lines from fitting. The lines are then read as rows of their own, except a blank line, which is skipped, so a `JobName` line that looks like a full row is read as such a row: it can be attributed as a context of its own or skipped like a pending job, neither of which marks discovery incomplete, or counted under one of the reasons in this list. A line with no `|` after a full row is read as the rest of `JobName`, even when it is the start of a row that was cut short, so it does not mark discovery incomplete. `sacct --json` would show where each row ends, but its job records have no `SLUID` before Slurm 26.05.
+- `a Start or End that cannot be parsed`: the adapter reads ISO 8601 times such as `2026-05-25T00:00:00`, the format `sacct` uses by default. `SLURM_TIME_FORMAT` changes that format, so unset it, or set it to `standard`, in the environment that runs the blueprint. A line of a multi-line job name read as a row, as described above, can also be counted here.
+- `no SLUID (needs Slurm 25.11 or later)`: the adapter requires `SLUID`. Confirm that both the SLURM server and the `sacct` client support it.
+
+After the change, rerun the blueprint command that logged the warning and check that the warning no longer appears. If rows still cannot be read, give the warning and the `sacct` output to your cluster administrator.
+
+These rows mark discovery incomplete, so the command attributes the rows it could read and then exits with code 1, also when a time-range run filters by `nodelist`. A row with no `Start`, or with no `End` in a state other than `RUNNING`, such as a pending job's, is not yet work to attribute. It is skipped with the warning `sacct row has no Start or End` and does not mark discovery incomplete, unless its other time cannot be parsed.
 
 #### Time-range run finds the wrong jobs
 
