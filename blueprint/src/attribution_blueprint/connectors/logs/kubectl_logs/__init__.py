@@ -30,6 +30,7 @@ from datetime import timezone
 
 from loguru import logger
 
+from attribution_blueprint.connectors import without_tracebacks
 from attribution_blueprint.connectors.logs import entries_from_text, log_observation
 from attribution_blueprint.connectors.logs.syslog import syslog_entries_from_text
 from attribution_blueprint.exceptions import BlueprintComponentError, MCAError, PartialCollectionError
@@ -200,6 +201,8 @@ class KubectlLogsConnector:
         self._max_bytes = _parse_size(max_bytes_per_pod) if max_bytes_per_pod is not None else None
         self._source = source
         self._timeout_seconds = timeout_seconds
+        self.not_queried, self.truncated = False, False
+        self.first_failure: Exception | None = None
 
     @property
     def source(self) -> Source:
@@ -209,6 +212,11 @@ class KubectlLogsConnector:
 
     def collect(self, context: ExecutionContext) -> list[Observation]:
         """Read each pod's logs into one observation.
+
+        Each call first resets ``not_queried``, ``truncated`` and ``first_failure``. It then sets
+        ``not_queried`` when the context has no pods or no namespace, so no pod is read; ``truncated``
+        when it cuts a log to `max_bytes_per_pod`; and ``first_failure`` to the error of the first pod
+        read that failed when another pod's read succeeded.
 
         Raises:
             PartialCollectionError: When a pod's output exceeds `max_bytes_per_pod`,
@@ -222,6 +230,7 @@ class KubectlLogsConnector:
             KubectlLogsRuntimeError: When every pod's read fails for another cause, such as a deleted
                 pod, or when the pods fail with causes of different types above.
         """
+        self.not_queried, self.truncated, self.first_failure = False, False, None
         # Naive datetimes would break --since-time rendering, and the
         # service rejects naive observations anyway. Fail at the
         # boundary, same discipline as the local_file connector.
@@ -231,18 +240,21 @@ class KubectlLogsConnector:
         pod_names = context.get("pod_names") or []
         namespace = context.get("namespace") or ""
         if not pod_names:
+            self.not_queried = True
             return []
         if not namespace:
             logger.warning(
                 f"kubectl_logs: context {context.get('id')} has no namespace; "
                 f"refusing to issue `kubectl logs` without -n (would target the default namespace)"
             )
+            self.not_queried = True
             return []
 
         pod_nodes: dict[str, str] = context.get("pod_nodes") or {}
         observations: list[Observation] = []
         issues: Counter[str] = Counter()
         failure_types: set[type[Exception]] = set()
+        first_error: Exception | None = None
         pods_read = 0
         for pod in pod_names:
             try:
@@ -250,6 +262,7 @@ class KubectlLogsConnector:
             except _READ_ERRORS as error:
                 issues[str(error)] += 1
                 failure_types.add(type(error))
+                first_error = first_error or error
                 continue
             pods_read += 1
             if not body:
@@ -257,6 +270,7 @@ class KubectlLogsConnector:
             if self._max_bytes is not None and len(body.encode("utf-8")) > self._max_bytes:
                 body = _tail_bytes(body, self._max_bytes)
                 issues[f"kept the last {self._max_bytes} bytes (max_bytes_per_pod)"] += 1
+                self.truncated = True
 
             entries = _ENTRIES_FOR_SOURCE[self._source](body, context, pod_nodes.get(pod))
             obs = log_observation(source=self._source, entries=entries, context=context)
@@ -270,6 +284,7 @@ class KubectlLogsConnector:
             # Not chained to one pod's error: the reason counts every pod's cause.
             error_type = failure_types.pop() if len(failure_types) == 1 else KubectlLogsRuntimeError
             raise error_type(reason)
+        self.first_failure = without_tracebacks(first_error)
         raise PartialCollectionError(reason, observations)
 
     # --- private kubectl plumbing -----------------------------------------

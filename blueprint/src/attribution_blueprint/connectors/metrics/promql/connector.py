@@ -8,7 +8,7 @@ from typing import NotRequired, TypedDict
 from loguru import logger
 from requests import RequestException
 
-from attribution_blueprint.connectors import request_failure_reason
+from attribution_blueprint.connectors import request_failure_reason, without_tracebacks
 from attribution_blueprint.connectors.auth import Auth
 from attribution_blueprint.connectors.cluster import query_cluster
 from attribution_blueprint.connectors.metrics.promql.client import (
@@ -133,6 +133,9 @@ class PromQLMetricsConnector:
         )
         # Kept as an alias for callers that inspect the configured session.
         self._session = self._client.session
+        # collect() reads each query's whole result, so truncated stays False.
+        self.not_queried, self.truncated = False, False
+        self.first_failure: Exception | None = None
 
     @property
     def source(self) -> Source:
@@ -145,7 +148,11 @@ class PromQLMetricsConnector:
         skipped. When every rendered query fails with RequestException or PromQLStatusError, the first failure
         propagates; otherwise such a failure or a skipped template raises PartialCollectionError with the
         observations. Time-validation, context-cluster and sample-conversion exceptions propagate.
+
+        Each call first resets ``first_failure``, and keeps ``not_queried`` True until it sends a query. It then sets
+        ``first_failure`` to the error of the first query that failed while another query answered.
         """
+        self.not_queried, self.first_failure = True, None
         # Drop empty strings: `re.escape("")` is `""`, which would render the
         # selector as `net_host_name=~""` and match every series in the cluster.
         nodes = [n for n in (context.get("nodes") or []) if n]
@@ -180,6 +187,7 @@ class PromQLMetricsConnector:
                 issues.append(f"template {name!r} is missing {e}")
                 skipped_templates += 1
                 continue
+            self.not_queried = False
             # One failed query leaves the others' evidence usable; the collection is then partial, not ok.
             try:
                 samples.extend(self._query_range(name, query, start_s, end_s, cluster))
@@ -196,6 +204,7 @@ class PromQLMetricsConnector:
             raise MCAError(f"no promql query template rendered: {'; '.join(issues)}")
         if first_error is not None and answered == 0:
             raise first_error
+        self.first_failure = without_tracebacks(first_error)
         observations = self._observations(context, samples)
         if issues:
             raise PartialCollectionError("; ".join(issues), observations)

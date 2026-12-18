@@ -43,8 +43,10 @@ def test_status_error_of_every_query_fails_the_collection(mocker):
         source=Source.NODE_METRICS,
         templates={Source.NODE_METRICS: {"m": "{name}", "skipped": "{missing}"}},
     )
+    conn.not_queried, conn.first_failure = True, RuntimeError("earlier")
     with pytest.raises(PromQLStatusError):
         conn.collect(_ctx())
+    assert (conn.not_queried, conn.first_failure) == (False, None)
 
 
 def test_one_failed_query_makes_the_collection_partial_and_keeps_the_rest(mocker):
@@ -63,9 +65,12 @@ def test_one_failed_query_makes_the_collection_partial_and_keeps_the_rest(mocker
         source=Source.NODE_METRICS,
         templates={Source.NODE_METRICS: {"a": "{name}", "b": "{name}"}},
     )
+    conn.not_queried = True
     with pytest.raises(PartialCollectionError, match="query 'b': returned status='error'") as error:
         conn.collect(_ctx(nodes=("n1",)))
     assert len(error.value.observations) == 1
+    assert (conn.not_queried, type(conn.first_failure)) == (False, PromQLStatusError)
+    assert conn.first_failure.__traceback__ is None
 
 
 def test_substitutes_name_cluster_and_nodes(mocker):
@@ -142,10 +147,12 @@ def test_returns_empty_when_no_nodes_in_context(mocker):
         source=Source.NODE_METRICS,
         templates={Source.NODE_METRICS: {"m": "{name}"}},
     )
+    conn.first_failure = RuntimeError("earlier")
     ctx = _ctx()
     ctx["nodes"] = []
     assert conn.collect(ctx) == []
     assert post.call_count == 0
+    assert (conn.not_queried, conn.first_failure) == (True, None)
 
 
 def test_returns_empty_when_backend_has_no_data(mocker):
@@ -477,12 +484,14 @@ def test_only_a_query_set_whose_every_template_is_skipped_is_a_configuration_err
         MCAError, match="^no promql query template rendered: template 'a' is missing 'x'; template 'b' is missing 'y'$"
     ):
         conn.collect(_ctx())
+    assert conn.not_queried
 
 
 def test_an_empty_query_set_runs_no_query_and_returns_no_observations(mocker):
     mocker.patch("requests.Session.post", side_effect=[])
     conn = PromQLMetricsConnector(endpoint="https://prom.example", cluster="c", templates={Source.NODE_METRICS: {}})
     assert conn.collect(_ctx()) == []
+    assert conn.not_queried
 
 
 _NO_RESULT = "returned success without a result list"
