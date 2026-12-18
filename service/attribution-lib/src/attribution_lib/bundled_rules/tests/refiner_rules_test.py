@@ -19,6 +19,7 @@ from attribution_lib.core import (
     calculate_symptoms,
     get_bundled_rules_path,
 )
+from attribution_lib.decision_trace import build_decision_graph
 from attribution_lib.decision_trace_recorder import Action, DecisionRecorder, NodeType
 from attribution_lib.events import EventManager
 from attribution_lib.failed_node_provenance import FailedNodeResolution
@@ -4426,6 +4427,71 @@ class TestXid149AndNvlinkFiltering:
 
 
 class TestGb200PriorityRootCause:
+    @pytest.mark.parametrize("state", ["FAILED", "PREEMPTED"], ids=["failed", "preempted"])
+    @pytest.mark.parametrize(
+        ("root_cause", "shared_symptom", "expected_aggregate_sources"),
+        [
+            pytest.param(
+                "Stopping nvidia-imex.service",
+                "Connection closed",
+                {"node evidence", "job-level evidence"},
+                id="gb200-discard",
+            ),
+            pytest.param(
+                "kernel panic",
+                "Stopping nvidia-imex.service",
+                {"job-level evidence"},
+                id="dag-discard",
+            ),
+        ],
+    )
+    def test_filtered_symptom_preserves_node_and_job_level_provenance(
+        self, stream, obs_ctx, state, root_cause, shared_symptom, expected_aggregate_sources
+    ):
+        """Preserve both evidence occurrences without reactivating a filtered symptom.
+
+        Args:
+            stream: Event stream for the synthetic job.
+            obs_ctx: Observation context for the source occurrences.
+            state: Final scheduler state.
+            root_cause: Symptom that must determine the final outcome.
+            shared_symptom: Symptom reported by a node and an unlabelled job log.
+            expected_aggregate_sources: Demoted occurrences retained in the aggregate.
+
+        Returns:
+            None.
+        """
+        job_info = _job_info_with(state=state, nodes=["node01", "node02"], scheduler=Scheduler.SLURM)
+        node_source = _make_source(obs_ctx, datum="node evidence", line_num=1)._replace(
+            resources=ResourceSet([Node(hostname="node01")])
+        )
+        job_source = _make_source(obs_ctx, datum="job-level evidence", line_num=2)._replace(resources=ResourceSet([]))
+        bad_nodes = _make_bad_nodes(obs_ctx, {"node01": [root_cause]})
+        bad_nodes.add(["node01"], SourceSet(shared_symptom).add(node_source))
+        bad_nodes.job_level.add(SourceSet(shared_symptom).add(job_source))
+        recorder = DecisionRecorder(job_id=job_info.id)
+
+        result = attribute(
+            event_stream=stream,
+            job_info=job_info,
+            bad_node_result=CalcBadNodesAttributionResult(my_bad_nodes=bad_nodes),
+            extract_job_metadata_from_logfile=False,
+            recorder=recorder,
+        )
+
+        assert result.outcome_attr is not None
+        assert result.outcome_attr.value().outcome == "Fail InfraSW"
+        assert result.outcome_attr.value().root_cause_symptom == root_cause
+        assert set(result.symptoms.symptoms()) == {root_cause}
+        assert list(result.symptoms[shared_symptom]) == []
+        assert {source.datum for source in result.symptoms[shared_symptom].all_sources()} == expected_aggregate_sources
+        graph = build_decision_graph(recorder, result)
+        assert {
+            node.datum
+            for node in graph.nodes
+            if node.node_type == NodeType.EXTRACTION and node.symptom == shared_symptom
+        } == {"node evidence", "job-level evidence"}
+
     @pytest.mark.parametrize("state", ["FAILED", "PREEMPTED"], ids=["failed", "preempted"])
     @pytest.mark.parametrize(
         ("cause", "expected_outcome"),
