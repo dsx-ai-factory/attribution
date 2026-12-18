@@ -798,7 +798,7 @@ that Blueprint already has, and do not count the same thing twice:
 
 | Existing signal | What it gives | Pass records and metrics |
 | --- | --- | --- |
-| `AttributionOrchestrator.last_run_stats` | The counts of the executions of each pass, which also decide the exit code | Give these counts as `counts`, with its `attempted` as `discovered` when discovery completed |
+| `AttributionOrchestrator.last_run_stats` | The counts of the executions of each pass, which also decide the exit code | Give these counts as `counts` and in the `attribution.contexts` gauges, with its `attempted` as `discovered` when discovery completed |
 | `AttributionOrchestrator.last_run_discovery_complete` | Whether discovery completed, which the CLI also uses for its exit code | Give `discovered` as [`null`](./operational_status.md#unmeasured-counts) when it is false, and decide how the pass ends with it, as [How Blueprint ends a pass](./operational_status.md#how-blueprint-ends-a-pass) says |
 | [Connector metrics](#connector-metrics), such as `attribution.connector.requests` | Requests, successes and errors of each connector | Leave them unchanged, beside the pass metrics |
 | `attribution.reporting.dropped` and `attribution.reporting.last_dropped.timestamp` | Records that reporting dropped | Keep their names and values |
@@ -807,7 +807,8 @@ that Blueprint already has, and do not count the same thing twice:
 #### Pass metrics
 
 With reporting and [metrics](#connector-metrics) on, Blueprint also records
-when each pass started and how it ended. It updates these metrics right after
+when each pass started and how it ended, with its duration and
+[counts](./operational_status.md#counts). It updates these metrics right after
 each `pass_started` and `pass_finished` record; a record that cannot be built
 updates none. With reporting off, Blueprint records none of them. They need
 reporting because their `installation` label is the
@@ -820,10 +821,18 @@ installations that push to one receiver apart even when they share a
 | `attribution.passes` | Counter | `{pass}` | `installation`, `config`, `status`, `reason`, `stage` | Passes that ended, by how their `pass_finished` record says they ended |
 | `attribution.pass.last_started.timestamp` | Gauge | `s` | `installation`, `config` | Unix time a pass of the configuration last started |
 | `attribution.pass.last_finished.timestamp` | Gauge | `s` | `installation`, `config`, `status` | Unix time a pass of the configuration last ended with this status |
+| `attribution.pass.last_duration` | Gauge | `s` | `installation`, `config` | The `duration_ms` of the last pass of the configuration, in seconds |
+| `attribution.contexts.discovered` | Gauge | `{context}` | `installation`, `config` | The `discovered` count of the last pass of the configuration |
+| `attribution.contexts.started` | Gauge | `{context}` | `installation`, `config` | The `started` count of the last pass of the configuration |
+| `attribution.contexts.finished` | Gauge | `{context}` | `installation`, `config`, `outcome` | The count of each `outcome` of the last pass of the configuration |
+| `attribution.contexts.succeeded` | Gauge | `{context}` | `installation`, `config` | The `succeeded` count of the last pass of the configuration |
 
 On the built-in scrape endpoint they are `attribution_passes_total`,
-`attribution_pass_last_started_timestamp_seconds` and
-`attribution_pass_last_finished_timestamp_seconds`.
+`attribution_pass_last_started_timestamp_seconds`,
+`attribution_pass_last_finished_timestamp_seconds`,
+`attribution_pass_last_duration_seconds`, `attribution_contexts_discovered`,
+`attribution_contexts_started`, `attribution_contexts_finished` and
+`attribution_contexts_succeeded`.
 
 | Label | Value |
 | --- | --- |
@@ -832,6 +841,7 @@ On the built-in scrape endpoint they are `attribution_passes_total`,
 | `status` | The status of the `pass_finished` record, as [How a pass ends](./operational_status.md#how-a-pass-ends) defines it |
 | `reason` | The [reason code](./operational_status.md#reason-codes) of the `pass_finished` record |
 | `stage` | The [stage](./operational_status.md#stages) of the `pass_finished` record |
+| `outcome` | The count that `finished` gives: `attributed`, `failed` or `conflicted` |
 
 `config`, `reason` and `stage` are empty when the records have none, such as
 `reason` for a pass that succeeded. Prometheus treats an empty label as absent,
@@ -840,8 +850,9 @@ so `reason=""` selects the passes without a reason code.
 The metrics carry no `path`, pass ID or other value that changes from run to
 run; the records carry those. Each installation and configuration has one
 `last_started` series, one `last_finished` series for each status its passes
-ended with, and one `passes` series for each status, reason and stage that
-occurred together. Passes of one installation and configuration share these
+ended with, one `passes` series for each status, reason and stage that
+occurred together, one `finished` series for each outcome, and one series of
+each other gauge. Passes of one installation and configuration share these
 series whatever their `path`, and so do configurations of one installation
 whose records have no `config`, or that have the same file name.
 
@@ -852,6 +863,13 @@ To read them:
   series of the configuration with the highest value.
 - A pass that started and has not ended has a `last_started` later than every
   `last_finished` of its configuration.
+- `last_duration` and the `contexts` gauges hold the duration and counts of the
+  last pass that ended, not totals. Read the `last_finished` series first, to
+  see which pass that was and how it ended. After a pass whose `discovered`
+  count is [`null`](./operational_status.md#unmeasured-counts),
+  `attribution.contexts.discovered` has no value until a later pass sets one,
+  so a query over a time range, such as `last_over_time`, can return the value
+  of an earlier pass or run.
 - While the process runs, also while a pass hangs, the gauges it set are in
   every scrape and every push. A killed process sends nothing more, so its pass
   never ends in the metrics: the scrape target is down, or no more values are
