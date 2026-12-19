@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Check execution contexts from synthetic job histories."""
+"""Check polling broker discovery against synthetic job histories."""
 
 from datetime import UTC, datetime
 from unittest.mock import Mock, call
@@ -9,12 +9,13 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from attribution_blueprint.connectors.execution_contexts.skypilot import SkyPilotExecutionContextAdapter
+from attribution_blueprint.connectors.execution_contexts.skypilot import SkyPilotClient
 from attribution_blueprint.connectors.execution_contexts.skypilot.client import (
     Request,
     SkyPilotError,
     SkyPilotQueueError,
 )
+from attribution_blueprint.polling.skypilot import SkyPilotSourceAdapter
 
 WORKSPACES = {"ws-a": {"name": "research"}, "ws-b": {"name": "research-other"}}
 TASK = {"job_id": 42, "task_id": 0, "workspace": "ws-a", "region": "test", "cloud": "Kubernetes", "end_at": None}
@@ -28,25 +29,27 @@ START = datetime.fromtimestamp(999, UTC)
 END = datetime.fromtimestamp(1001, UTC)
 
 
-def adapter(request: Request) -> SkyPilotExecutionContextAdapter:
-    return SkyPilotExecutionContextAdapter(source="example", workspace="research", region="test", request=request)
+def adapter(request: Request) -> SkyPilotSourceAdapter:
+    client = SkyPilotClient(workspace="research", region="test", request=request)
+    return SkyPilotSourceAdapter(source="example", client=client)
 
 
-def test_recovery_and_failure_produce_distinct_contexts_without_assuming_placement():
+def test_recovery_and_failure_produce_distinct_attempts_in_the_same_scope():
     source = adapter(Mock(side_effect=[WORKSPACES, ([TASK], 1), EVENTS]))
     first, second = source.discover_by_ids(["42"])
-    assert first["state"] == "RECOVERING"
-    assert first["nodes"] == second["nodes"] == []
-    assert second["scheduler_reason"] == "USER_JOB_FAILURE"
-    assert second["id"] == "example-42-t0-s19700101T001640000000Z"
+    assert first.attempt.state == "RECOVERING"
+    assert (first.source, first.workspace, first.region) == ("example", "research", "test")
+    assert first.execution_id != second.execution_id
+    assert second.attempt.code == "USER_JOB_FAILURE"
+    assert second.execution_id == "example-42-t0-s19700101T001640000000Z"
     assert not source.discovery_incomplete
 
 
 def test_window_is_half_open_and_filters_by_attempt_end():
     request = Mock(side_effect=[WORKSPACES, ([TASK], 1), EVENTS])
     (result,) = adapter(request).discover_by_time_range(START, END)
-    assert result["end_time"] == START
-    assert result["state"] == "RECOVERING"
+    assert result.attempt.end == START
+    assert result.attempt.state == "RECOVERING"
 
 
 def test_multiple_tasks_use_one_timeline_and_distinct_identities():
@@ -58,8 +61,8 @@ def test_multiple_tasks_use_one_timeline_and_distinct_identities():
         ]
     )
     a, b = adapter(request).discover_by_ids(["42", "42"])
-    assert {a["task_id"], b["task_id"]} == {"0", "2"}
-    assert a["attempt_id"] != b["attempt_id"]
+    assert {a.attempt.task_id, b.attempt.task_id} == {0, 2}
+    assert a.attempt.attempt_id != b.attempt.attempt_id
     assert request.call_args_list[2:] == [call("/jobs/events", {"job_id": 42, "limit": None})]
 
 
@@ -78,21 +81,19 @@ def test_missing_history_is_incomplete_and_next_success_resets_flag():
     assert not source.discovery_incomplete
 
 
-def test_empty_or_unsupported_selectors_never_scan_the_queue():
+def test_empty_or_invalid_job_ids_never_scan_the_queue():
     request = Mock()
     source = adapter(request)
-    assert source.discover() == source.discover_by_ids([]) == []
+    assert source.discover_by_ids([]) == []
     with pytest.raises(SkyPilotError):
         source.discover_by_ids(["bad"])
-    with pytest.raises(SkyPilotError):
-        source.discover_by_time_range(START, END, ["node"])
     request.assert_not_called()
 
 
 def test_leading_recovery_flags_possible_history_loss_and_keeps_later_run():
     source = adapter(Mock(side_effect=[WORKSPACES, ([TASK], 1), EVENTS[:3]]))
     (run,) = source.discover_by_ids(["42"])
-    assert run["state"] == "FAILED"
+    assert run.attempt.state == "FAILED"
     assert source.discovery_incomplete
 
 
@@ -102,9 +103,9 @@ def test_job_terminal_reaches_active_task(state: str) -> None:
     terminal = dict(EVENTS[0], new_status=state, task_id=None, code=None)
     source = adapter(Mock(side_effect=[WORKSPACES, ([TASK], 1), [terminal, EVENTS[1]]]))
     (run,) = source.discover_by_ids(["42"])
-    assert run["state"] == state
-    assert run["task_id"] == "0"
-    assert run["end_time"] == END
+    assert run.attempt.state == state
+    assert run.attempt.task_id == 0
+    assert run.attempt.end == END
     assert not source.discovery_incomplete
 
 
@@ -126,7 +127,7 @@ def test_window_compares_absolute_times_during_fall_back() -> None:
     request = Mock(side_effect=[WORKSPACES, ([TASK], 1), events])
     source = adapter(request)
     (result,) = source.discover_by_time_range(start, end)
-    assert result["end_time"].timestamp() == end.timestamp() - 1
+    assert result.attempt.end.timestamp() == end.timestamp() - 1
     query = request.call_args_list[1].args[1]
     assert query["submitted_before"] == end.timestamp()
     assert "submitted_after" not in query
@@ -141,7 +142,7 @@ def test_queue_overlap_uses_elapsed_minutes_during_fall_back() -> None:
     events = [dict(EVENTS[0], timestamp=start.timestamp()), dict(EVENTS[1], timestamp=start.timestamp() - 500)]
     request = Mock(side_effect=[WORKSPACES, (rows, 2), events])
     (result,) = adapter(request).discover_by_time_range(start, datetime(2026, 11, 1, 7, tzinfo=UTC))
-    assert result["job_id"] == "43"
+    assert result.job_id == 43
     assert request.call_args_list[2:] == [call("/jobs/events", {"job_id": 43, "limit": None})]
 
 
@@ -154,7 +155,7 @@ def test_id_and_range_discovery_build_the_same_attempt() -> None:
     (by_id,) = source.discover_by_ids(["42"])
     (by_time,) = source.discover_by_time_range(START, datetime.fromtimestamp(1002, UTC))
     assert by_id == by_time
-    assert by_time["task_id"] == "0"
+    assert by_time.attempt.task_id == 0
     assert not source.discovery_incomplete
 
 
@@ -164,8 +165,8 @@ def test_one_history_per_job_including_attached_jobs(total: int) -> None:
     rows = [TASK, dict(TASK, job_id=43, root_job_id=42)]
     request = Mock(side_effect=[WORKSPACES, (rows, total), EVENTS[:2], EVENTS[:2]])
     parent, child = adapter(request).discover_by_ids(["42", "43"])
-    assert [parent["job_id"], child["job_id"]] == ["42", "43"]
-    assert parent["id"] != child["id"]
+    assert [parent.job_id, child.job_id] == [42, 43]
+    assert parent.execution_id != child.execution_id
     assert request.call_args_list[2:] == [call("/jobs/events", {"job_id": job, "limit": None}) for job in (42, 43)]
 
 
@@ -178,3 +179,22 @@ def test_incomplete_queue_does_not_fetch_partial_histories(monkeypatch: pytest.M
         source.discover_by_time_range(START, END)
     assert source.discovery_incomplete
     assert [c.args[0] for c in request.call_args_list] == ["/workspaces", "/jobs/queue/v2", "/jobs/queue/v2"]
+
+
+def test_execution_identity_is_scoped_to_the_control_plane() -> None:
+    """Identical job and task IDs on different control planes must stay distinct."""
+    request = Mock(side_effect=[WORKSPACES, ([TASK], 1), EVENTS[:2]] * 2)
+    client = SkyPilotClient(workspace="research", region="test", request=request)
+    (first,) = SkyPilotSourceAdapter(source="one", client=client).discover_by_ids(["42"])
+    (second,) = SkyPilotSourceAdapter(source="two", client=client).discover_by_ids(["42"])
+    assert first.attempt == second.attempt
+    assert first.execution_id != second.execution_id
+
+
+def test_empty_source_cannot_produce_an_ambiguous_identity() -> None:
+    """Require a control plane name before querying SkyPilot."""
+    request = Mock()
+    client = SkyPilotClient(workspace="research", region="test", request=request)
+    with pytest.raises(SkyPilotError, match="source"):
+        SkyPilotSourceAdapter(source=" ", client=client)
+    request.assert_not_called()

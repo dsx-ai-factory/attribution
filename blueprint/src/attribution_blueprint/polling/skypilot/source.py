@@ -5,68 +5,59 @@
 
 from collections import defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import NotRequired
 
-from attribution_blueprint.types import ExecutionContext
+from attribution_blueprint.connectors.execution_contexts.skypilot import SkyPilotClient
+from attribution_blueprint.connectors.execution_contexts.skypilot.client import QueueTask, SkyPilotError, utc_time
 
 from .attempts import Attempt, reconstruct
-from .client import QueueTask, Request, SkyPilotClient, SkyPilotError, utc_time
 
 # The queue end time can precede the recorded terminal event.
 _QUEUE_OVERLAP = timedelta(minutes=5)
 
 
-class SkyPilotContext(ExecutionContext):
-    """An attempt awaiting historical placement resolution before publication."""
+@dataclass(frozen=True)
+class DiscoveredAttempt:
+    """A closed task attempt and its SkyPilot scope, before placement is resolved."""
 
-    task_id: str
+    source: str
+    job_id: int
     workspace: str
     region: str
-    scheduler_reason: NotRequired[str]
+    attempt: Attempt
+
+    @property
+    def execution_id(self) -> str:
+        """Keep a stable identity across repeated polls of the same control plane."""
+        return f"{self.source}-{self.job_id}-{self.attempt.attempt_id}"
 
 
-class SkyPilotExecutionContextAdapter:
-    """Read managed job histories through the configured SkyPilot SDK session.
+class SkyPilotSourceAdapter:
+    """Discover ended attempts for the polling broker using a scoped SkyPilot client.
 
-    Use a unique source per control plane. Scope by exact workspace display
-    name and Kubernetes context. Nodes stay empty until resolved per attempt.
+    Use a unique source per control plane. Check discovery_incomplete before
+    advancing a checkpoint. A job's current node may belong to a later attempt.
     """
 
-    def __init__(
-        self,
-        *,
-        source: str,
-        workspace: str,
-        region: str,
-        request: Request | None = None,
-    ) -> None:
-        """Configure a scope without contacting the control plane."""
+    def __init__(self, *, source: str, client: SkyPilotClient) -> None:
+        """Use an existing client without contacting the control plane."""
         if not source.strip():
             raise SkyPilotError("SkyPilot source is required")
         self.source = source
-        self.client = SkyPilotClient(workspace=workspace, region=region, request=request)
+        self.client = client
         self.discovery_incomplete = False
 
-    def discover(self) -> list[ExecutionContext]:
-        """Require an explicit job selector or time range."""
-        self.discovery_incomplete = False
-        return []
-
-    def discover_by_ids(self, ids: list[str]) -> list[ExecutionContext]:
+    def discover_by_ids(self, ids: list[str]) -> list[DiscoveredAttempt]:
         """Return retained completed attempts for the selected managed jobs."""
         return self._discover(self.client.list_jobs(job_ids=ids))
 
-    def discover_by_time_range(
-        self, start: datetime, end: datetime, nodelist: list[str] | None = None
-    ) -> list[ExecutionContext]:
+    def discover_by_time_range(self, start: datetime, end: datetime) -> list[DiscoveredAttempt]:
         """Select endings in [start, end), including earlier submissions.
 
         Page the scoped queue and skip tasks marked finished more than five
         minutes before start. This assumes bounded queue/event timestamp skew.
         """
-        if nodelist:
-            raise SkyPilotError("SkyPilot node filtering requires historical placement")
         if not isinstance(start, datetime) or not isinstance(end, datetime):
             raise SkyPilotError("Expected two SkyPilot discovery timestamps")
         start, end = utc_time(start), utc_time(end)
@@ -77,7 +68,7 @@ class SkyPilotExecutionContextAdapter:
 
     def _discover(
         self, rows: Iterable[QueueTask], *, window: tuple[datetime, datetime] | None = None
-    ) -> list[ExecutionContext]:
+    ) -> list[DiscoveredAttempt]:
         """Read one history per job and filter by the reconstructed attempt end."""
         self.discovery_incomplete = True
         cutoff = window[0] - _QUEUE_OVERLAP if window else None
@@ -87,32 +78,15 @@ class SkyPilotExecutionContextAdapter:
                 continue
             tasks[row.job_id].add(row.task_id)
 
-        contexts: list[ExecutionContext] = []
+        results: list[DiscoveredAttempt] = []
         incomplete = False
         for job, task_ids in tasks.items():
             history = reconstruct(self.client.get_job_events(job), task_ids=task_ids)
             incomplete |= history.incomplete
             for attempt in history.attempts:
                 if window is None or window[0] <= attempt.end < window[1]:
-                    contexts.append(self._context(job, attempt))
+                    results.append(
+                        DiscoveredAttempt(self.source, job, self.client.workspace, self.client.region, attempt)
+                    )
         self.discovery_incomplete = incomplete
-        return contexts
-
-    def _context(self, job: int, attempt: Attempt) -> SkyPilotContext:
-        context = SkyPilotContext(
-            id=f"{self.source}-{job}-{attempt.attempt_id}",
-            scheduler="skypilot",
-            job_id=str(job),
-            task_id=str(attempt.task_id),
-            attempt_id=attempt.attempt_id,
-            workspace=self.client.workspace,
-            region=self.client.region,
-            state=attempt.state,
-            start_time=attempt.start,
-            end_time=attempt.end,
-            # A recovered task's current queue row may describe a later run.
-            nodes=[],
-        )
-        if attempt.code:
-            context["scheduler_reason"] = attempt.code
-        return context
+        return results
