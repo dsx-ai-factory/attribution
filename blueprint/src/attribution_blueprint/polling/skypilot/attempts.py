@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 
-from .client import Row, SkyPilotError, numeric_id, utc_time
+from attribution_blueprint.connectors.execution_contexts.skypilot.client import Row, SkyPilotError, numeric_id, utc_time
 
 
 @dataclass(frozen=True)

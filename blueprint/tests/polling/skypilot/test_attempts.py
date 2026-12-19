@@ -8,8 +8,8 @@ from enum import Enum
 
 import pytest
 
-from attribution_blueprint.connectors.execution_contexts.skypilot.attempts import Attempt, reconstruct
 from attribution_blueprint.connectors.execution_contexts.skypilot.client import SkyPilotError
+from attribution_blueprint.polling.skypilot.attempts import Attempt, reconstruct
 
 
 def event(when, status, task=0, code=None):
