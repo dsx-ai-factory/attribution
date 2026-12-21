@@ -9,6 +9,7 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
+
 from attribution_blueprint.connectors.attribution import AttributionConnector
 from attribution_blueprint.connectors.metrics.promql import PromQLMetricsConnector
 from attribution_blueprint.connectors.metrics.promql.link_state import CARRIER_DOWN_METRIC, INFINIBAND_LINK_DOWN_METRIC

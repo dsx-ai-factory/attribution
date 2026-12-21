@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+
 from attribution_blueprint import cli
 from attribution_blueprint.connectors.attribution import AttributionConnector
 from attribution_blueprint.connectors.outputs.sqlite import SQLiteOutput
