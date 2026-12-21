@@ -58,13 +58,13 @@
       "id": 1,
       "type": "table",
       "title": "Latest pass",
-      "description": "How the latest pass of each configuration ended, and the time since. An open pass has not ended: it runs or was killed, and its time counts from its start.",
+      "description": "How the last ended pass of each configuration ended, and the time since. Open passes lists the passes that have not ended.",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
       "targets": [
         {
           "refId": "A",
-          "expr": "time() - (label_replace((max by (job, installation, config) (last_over_time(attribution_pass_last_started_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d])) unless max by (job, installation, config) (last_over_time(attribution_pass_last_started_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d])) <= max by (job, installation, config) (last_over_time(attribution_pass_last_finished_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d]))), \"status\", \"open\", \"\", \"\") or on (job, installation, config) topk by (job, installation, config) (1, max by (job, installation, config, status) (last_over_time(attribution_pass_last_finished_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d]))))",
+          "expr": "time() - topk by (job, installation, config) (1, max by (job, installation, config, status) (last_over_time(attribution_pass_last_finished_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d])))",
           "instant": true,
           "range": false,
           "format": "table"
@@ -86,8 +86,7 @@
                       "no_work": {"color": "green", "index": 1},
                       "partial": {"color": "red", "index": 2},
                       "failed": {"color": "red", "index": 3},
-                      "interrupted": {"color": "gray", "index": 4},
-                      "open": {"color": "orange", "index": 5, "text": "open (running or killed)"}
+                      "interrupted": {"color": "gray", "index": 4}
                     }
                   }
                 ]
@@ -103,29 +102,20 @@
       "id": 2,
       "type": "table",
       "title": "Open passes",
-      "description": "Passes that have not ended, the time since they started, and whether their run pushed metrics in the last 3 minutes. A pass whose run does not push was killed or cannot push.",
+      "description": "Passes that have not ended, and the time since they started. Such a pass runs, hangs or was killed; BlueprintPassStale fires for a killed one.",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
       "targets": [
         {
           "refId": "A",
-          "expr": "time() - (label_replace((max by (job, installation, config) (last_over_time(attribution_pass_last_started_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d])) unless max by (job, installation, config) (last_over_time(attribution_pass_last_started_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d])) <= max by (job, installation, config) (last_over_time(attribution_pass_last_finished_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d]))) and on (job, installation, config) present_over_time(attribution_pass_last_started_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[3m]), \"pushing\", \"yes\", \"\", \"\") or on (job, installation, config) label_replace((max by (job, installation, config) (last_over_time(attribution_pass_last_started_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d])) unless max by (job, installation, config) (last_over_time(attribution_pass_last_started_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d])) <= max by (job, installation, config) (last_over_time(attribution_pass_last_finished_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d]))), \"pushing\", \"no\", \"\", \"\"))",
+          "expr": "time() - (max by (job, installation, config) (last_over_time(attribution_pass_last_started_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d])) unless max by (job, installation, config) (last_over_time(attribution_pass_last_started_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d])) <= max by (job, installation, config) (last_over_time(attribution_pass_last_finished_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d])))",
           "instant": true,
           "range": false,
           "format": "table"
         }
       ],
       "fieldConfig": {
-        "defaults": {"unit": "s"},
-        "overrides": [
-          {
-            "matcher": {"id": "byName", "options": "pushing"},
-            "properties": [
-              {"id": "mappings", "value": [{"type": "value", "options": {"no": {"color": "red", "index": 0}}}]},
-              {"id": "custom.cellOptions", "value": {"type": "color-text"}}
-            ]
-          }
-        ]
+        "defaults": {"unit": "s"}
       },
       "transformations": [{"id": "organize", "options": {"excludeByName": {"Time": true}, "renameByName": {"Value": "open for"}}}]
     },
@@ -150,13 +140,13 @@
       "id": 4,
       "type": "table",
       "title": "Executions in the last pass",
-      "description": "The counts of the last pass of each configuration that ended. discovered is unknown when the discovery of that pass did not complete. That needs a Collector Prometheus exporter with send_timestamps: true, as in the reference collector.yaml and the attribution-monitoring chart. [How to read them](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/CONFIGURATION.md#pass-metrics).",
+      "description": "The counts of the last pass of each configuration that ended. discovered is unknown when the discovery of that pass did not complete. [How to read them](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/CONFIGURATION.md#pass-metrics).",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "gridPos": {"x": 0, "y": 16, "w": 24, "h": 12},
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (job, installation, config) (last_over_time(attribution_contexts_discovered{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d])) and on (job, installation, config) (max by (job, installation, config) (timestamp(attribution_contexts_discovered{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}) or last_over_time(timestamp(attribution_contexts_discovered{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"})[1d:5s])) >= max by (job, installation, config) (timestamp(attribution_contexts_started{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}) or last_over_time(timestamp(attribution_contexts_started{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"})[1d:5s]))) or on (job, installation, config) (group by (job, installation, config) (last_over_time(attribution_contexts_started{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d])) * -1)",
+          "expr": "max by (job, installation, config) (last_over_time(attribution_contexts_discovered{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d]))",
           "instant": true,
           "range": false,
           "format": "table"

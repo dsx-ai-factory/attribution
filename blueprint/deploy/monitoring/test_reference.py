@@ -425,30 +425,15 @@ def test_failure_kinds_panel_keeps_its_column_order_whatever_the_selection():
 
 
 @needs_promtool
-@pytest.mark.parametrize(
-    ("eval_time", "discovered"),
-    [("10s", 8), ("66s", -1), ("75s", -1)],
-    ids=["same-push", "at-the-next-push", "after-the-next-push"],
-)
+@pytest.mark.parametrize(("eval_time", "discovered"), [("10s", 8), ("66s", -1)], ids=["first-pass", "next-pass"])
 def test_executions_panel_shows_the_discovered_count_of_the_last_pass_or_unknown(tmp_path, eval_time, discovered):
-    # a and b: a pass that discovered 8 pushes at 10 s; the next, whose discovery did not complete, pushes at 66 s,
-    # between two subquery steps. Each series ends 35 s after its push or, for b's second push, at a failed scrape 5 s
-    # after it. c discovered 0 at 10 s, and d's pass at 10 s did not complete discovery. The panel shows -1 as unknown.
+    # a: a run whose pass discovered 8 pushes at 10 s; a new run, whose discovery did not complete, pushes -1 at 66 s.
+    # b discovered 0. The panel shows -1 as unknown.
     series = {
-        'attribution_contexts_discovered{config="a"}': "_x10 8 _x34 stale",
-        'attribution_contexts_started{config="a"}': "_x10 8 _x34 stale _x20 0 _x34 stale",
-        'attribution_contexts_discovered{config="b"}': "_x10 8 _x34 stale",
-        'attribution_contexts_started{config="b"}': "_x10 8 _x34 stale _x20 0 _x4 stale",
-        'attribution_contexts_discovered{config="c"}': "_x10 0 _x34 stale",
-        'attribution_contexts_started{config="c"}': "_x10 0 _x34 stale",
-        'attribution_contexts_started{config="d"}': "_x10 0 _x34 stale",
+        'attribution_contexts_discovered{config="a"}': "_x10 8 _x34 stale _x20 -1 _x34 stale",
+        'attribution_contexts_discovered{config="b"}': "_x10 0 _x34 stale",
     }
-    samples = [
-        {"labels": '{config="a"}', "value": discovered},
-        {"labels": '{config="b"}', "value": discovered},
-        {"labels": '{config="c"}', "value": 0},
-        {"labels": '{config="d"}', "value": -1},
-    ]
+    samples = [{"labels": '{config="a"}', "value": discovered}, {"labels": '{config="b"}', "value": 0}]
     result = promtool_panel_test(tmp_path, "Executions in the last pass", series, eval_time, samples)
     assert result.returncode == 0, result.stderr
 

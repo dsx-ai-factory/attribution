@@ -121,9 +121,8 @@ only in the `otelcol-contrib` distribution; older versions name it
 totals split across load-balanced replicas. A `prometheus` exporter needs
 `send_timestamps: true`, as in `collector.yaml`: without it, every scrape until
 the exporter's `metric_expiration` stores the last push again as new samples, so
-the [dashboard](#view-blueprint-passes) counts a push more than once and can show
-an earlier pass's discovered count instead of unknown, and BlueprintPassStale
-fires up to that much later. If Prometheus scrapes the Collector,
+the [dashboard](#view-blueprint-passes) counts a push more than once, and
+BlueprintPassStale fires up to that much later. If Prometheus scrapes the Collector,
 set `honor_labels: true` so it keeps the `job` label that separates installations,
 and keep the target's labels, such as `instance`, the same when the Collector is
 replaced, so that each configuration stays one series.
@@ -177,9 +176,8 @@ and choose your Prometheus datasource.
 
 The panels read the [pass metrics](../../docs/CONFIGURATION.md#pass-metrics).
 **Failure kinds** and **Passes by outcome** read the dashboard's time range. The
-other panels use the `[1d]` window of the [alerts](#alert-on-blueprint-passes),
-and **Open passes** also the `[3m]` of BlueprintPassStale. When you change these
-windows in the rules, change them in the dashboard too.
+other panels use the `[1d]` window of the [alerts](#alert-on-blueprint-passes).
+When you change that window in the rules, change it in the dashboard too.
 
 ## Alert on Blueprint passes
 
@@ -207,7 +205,8 @@ the open pass of an earlier run no longer shows, and does not alert.
 
 No alert fires for a pass that hangs while its run still pushes, or for a
 configuration that does not run or whose run is killed before its first push;
-the dashboard's **Open passes** shows a hung pass with `pushing` set to `yes`.
+the dashboard's **Open passes** shows a hung pass, as it shows every pass that
+has not ended.
 
 ### BlueprintPassFailed
 
