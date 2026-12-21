@@ -980,6 +980,26 @@ def test_an_interrupted_pass_ends_interrupted_at_the_stage_it_reached_and_the_in
     }
 
 
+def test_a_later_batch_collection_interrupt_reports_collect_without_counting_unstarted_contexts(
+    cli_env, tmp_path, mocker
+):
+    """Report the gather stage after a prior batch already delivered a verdict."""
+    settings = {
+        "eca.discover_by_time_range.return_value": [_make_ctx("1"), _make_ctx("2")],
+        "collector.collect_batch.side_effect": [{"1": [_make_obs(Source.APPLOG)]}, KeyboardInterrupt()],
+    }
+    selection = WINDOW + '\n[collection]\nmode = "batch"\nbatch_max_contexts = 1\n'
+
+    with pytest.raises(KeyboardInterrupt):
+        _stubbed_pass(mocker, tmp_path, settings, selection)
+
+    assert _pass_end(tmp_path / "records.jsonl") == {
+        "status": "interrupted",
+        "stage": "collect",
+        "counts": {"discovered": 2, "started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0},
+    }
+
+
 def test_a_system_exit_after_incomplete_discovery_ends_the_pass_failed_with_its_class_and_the_command_with_its_code(
     cli_env, tmp_path, mocker
 ):

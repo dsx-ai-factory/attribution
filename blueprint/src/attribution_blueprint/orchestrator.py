@@ -199,6 +199,8 @@ class AttributionOrchestrator:
         self.last_run_discovery_complete = not any(eca.discovery_incomplete for eca in self.execution_context_adapters)
         try:
             for batch in self.context_batches(contexts):
+                if self.collection_mode == "batch":
+                    self.observer.entered(Stage.COLLECT)
                 precollected = self.collect_batch(batch, collectors)
                 for ctx in batch:
                     self.last_run_stats["started"] += 1
