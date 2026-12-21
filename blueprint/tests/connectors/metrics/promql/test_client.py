@@ -9,8 +9,8 @@ import requests
 from attribution_blueprint.connectors.auth import MTLSAuth, TokenAuth
 from attribution_blueprint.connectors.metrics.promql.client import (
     PrometheusClient,
-    PromQLStatusError,
     PromQLQueryClient,
+    PromQLStatusError,
     nodes_regex,
     promql_string,
     re2_escape,
