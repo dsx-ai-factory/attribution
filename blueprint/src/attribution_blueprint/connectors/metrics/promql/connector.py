@@ -20,7 +20,6 @@ from attribution_blueprint.connectors.metrics.promql.client import (
     DEFAULT_COMPONENT_LABEL,
     DEFAULT_NODE_LABEL,
     DEFAULT_STEP_SECONDS,
-    PrometheusClient,
     PrometheusMetricEntry,
     PromQLQueryClient,
     PromQLStatusError,
@@ -176,8 +175,7 @@ class PromQLMetricsConnector:
             component_label=component_label,
             session=session,
         )
-        self._raw_client = PrometheusClient(endpoint=endpoint, auth=auth, timeout_seconds=timeout_seconds)
-        self._raw_client.session = self._session = self._client._session
+        self._session = self._client._session
 
     @property
     def source(self) -> Source:
@@ -200,18 +198,14 @@ class PromQLMetricsConnector:
         start = assert_aware(context["start_time"], "start_time")
         end = assert_aware(context["end_time"], "end_time")
         cluster = query_cluster(context, self._cluster, from_context=self._cluster_from_context)
-        rendered, issues = self._render(nodes, cluster)
+        rendered, issues = self._render(nodes, cluster, self._templates)
         entries: list[PrometheusMetricEntry] = []
         first_error: Exception | None = None
         answered = 0
         for name, query in rendered:
             # One failed query leaves the others' evidence usable; the collection is then partial, not ok.
             try:
-                entries.extend(
-                    self._client.query_range(
-                        name, query, start, end, step_seconds=self._step, cluster=cluster, raise_on_status=True
-                    )
-                )
+                entries.extend(self._query_template(name, query, start, end, cluster))
             except (RequestException, PromQLStatusError) as e:
                 reason = request_failure_reason(e) if isinstance(e, RequestException) else e.reason
                 detail = f": {e.detail}" if isinstance(e, PromQLStatusError) and e.detail else ""
@@ -259,7 +253,7 @@ class PromQLMetricsConnector:
 
     def _collect_batch_for_cluster(
         self, contexts: list[ExecutionContext], cluster: str
-    ) -> tuple[dict[str, list[Observation]], bool]:
+    ) -> tuple[dict[str, list[Observation] | Exception], bool]:
         """Collect one cluster's contexts; return their observations and whether any query ran.
 
         Raises `_ClusterQueriesFailed` when every query for the cluster fails.
@@ -284,20 +278,26 @@ class PromQLMetricsConnector:
         chunks = [
             nodes[offset : offset + self._node_chunk_size] for offset in range(0, len(nodes), self._node_chunk_size)
         ]
-        queries = [(name, query) for chunk in chunks for name, query in self._render(chunk, cluster)[0]]
+        range_templates = {
+            name: tmpl for name, tmpl in self._templates.items() if not isinstance(tmpl, RawSampleTemplate)
+        }
+        raw_templates = {name: tmpl for name, tmpl in self._templates.items() if isinstance(tmpl, RawSampleTemplate)}
+        queries = [query for chunk in chunks for query in self._render(chunk, cluster, range_templates)[0]]
         entries, failures = self._query_batch(queries, start, end, cluster)
         series = len({(entry["metric"], entry["node"], tuple(sorted(entry["labels"].items()))) for entry in entries})
         logger.info(
             f"promql batch cluster={cluster!r}: jobs={len(contexts)} queries={len(queries)} "
             f"failed={len(failures)} series={series}"
         )
-        if failures and len(failures) == len(queries):
-            raise _ClusterQueriesFailed(failures[0])
-        result: dict[str, list[Observation]] = {}
+        range_answered = len(queries) > len(failures)
+        any_answered = range_answered
+        first_error = failures[0] if failures else None
+        result: dict[str, list[Observation] | Exception] = {}
         for ctx in contexts:
             ctx_id = str(ctx["id"])
             window_start, window_end = windows[ctx_id]
-            ctx_nodes = {node.lower() for node in (ctx.get("nodes") or []) if node}
+            nodes = [node for node in (ctx.get("nodes") or []) if node]
+            ctx_nodes = {node.lower() for node in nodes}
             start_s = int(window_start.timestamp())
             end_s = int(window_end.timestamp())
             selected = [
@@ -305,15 +305,38 @@ class PromQLMetricsConnector:
                 for entry in entries
                 if entry["node"].lower() in ctx_nodes and start_s <= entry["timestamp"] <= end_s
             ]
-            result[ctx_id] = self._observation(ctx, selected)
-        return result, bool(queries)
+            if not raw_templates or not nodes:
+                result[ctx_id] = self._observation(ctx, selected)
+                continue
+            # Raw processors use the exact job bounds, excluding batch lookahead.
+            raw_queries, issues = self._render(nodes, cluster, raw_templates)
+            raw_entries, raw_failures = self._query_batch(
+                raw_queries, window_start, assert_aware(ctx["end_time"], "end_time"), cluster
+            )
+            raw_answered = len(raw_queries) > len(raw_failures)
+            any_answered = any_answered or raw_answered
+            errors = [*failures, *raw_failures]
+            if errors:
+                first_error = first_error or errors[0]
+            if errors and not (raw_answered or range_answered):
+                result[ctx_id] = errors[0]
+                continue
+            observations = self._observation(ctx, [*selected, *raw_entries])
+            issues.extend(str(error) for error in errors)
+            result[ctx_id] = PartialCollectionError("; ".join(issues), observations) if issues else observations
+        if first_error is not None and not any_answered:
+            raise _ClusterQueriesFailed(first_error)
+        return result, any_answered
 
-    def _render(self, nodes: list[str], cluster: str) -> tuple[list[tuple[str, str]], list[str]]:
+    def _render(
+        self, nodes: list[str], cluster: str, templates: Mapping[str, str | RawSampleTemplate]
+    ) -> tuple[list[tuple[str, str]], list[str]]:
         """Render templates for the nodes and cluster.
 
         Args:
             nodes: Nodes to include in each query.
             cluster: Cluster to include in each query.
+            templates: Queries to render.
 
         Returns:
             Rendered queries and one issue per skipped template.
@@ -324,7 +347,7 @@ class PromQLMetricsConnector:
         rendered: list[tuple[str, str]] = []
         issues: list[str] = []
         regex = nodes_regex(nodes)
-        for name, tmpl in self._templates.items():
+        for name, tmpl in templates.items():
             try:
                 rendered.append(
                     (
@@ -354,7 +377,7 @@ class PromQLMetricsConnector:
         def run(item: tuple[str, str]) -> list[PrometheusMetricEntry]:
             name, query = item
             try:
-                return self._client.query_range(name, query, start, end, step_seconds=self._step, cluster=cluster)
+                return self._query_template(name, query, start, end, cluster)
             except Exception as exc:
                 logger.warning(f"promql batch cluster={cluster!r} query {name!r} failed: {exc}")
                 failures.append(exc)
@@ -366,6 +389,20 @@ class PromQLMetricsConnector:
             with ThreadPoolExecutor(max_workers=min(_MAX_IN_FLIGHT, len(queries))) as executor:
                 pages = list(executor.map(run, queries))
         return [entry for page in pages for entry in page], failures
+
+    def _query_template(
+        self, name: str, query: str, start: datetime, end: datetime, cluster: str
+    ) -> list[PrometheusMetricEntry]:
+        """Query one template with the API that matches its sample type."""
+        template = self._templates[name]
+        if isinstance(template, RawSampleTemplate):
+            return self._query_raw_samples(
+                name, query, processor=template.processor, start=start, end=end, cluster=cluster
+            )
+        samples = self._client.query_range(
+            name, query, start, end, step_seconds=self._step, cluster=cluster, raise_on_status=True
+        )
+        return [sample for sample in samples if not self._is_excluded_device(sample["labels"])]
 
     def _observation(self, context: ExecutionContext, entries: list[PrometheusMetricEntry]) -> list[Observation]:
         if not entries:
@@ -392,7 +429,7 @@ class PromQLMetricsConnector:
         """Fetch a raw range vector and format the processor's selected points."""
         end_s = end.timestamp()
         # Include the last partial second; the processor receives the exact job bounds.
-        result = self._raw_client.query(name=name, query=query, timestamp=ceil(end_s), raise_on_status=True)
+        result = self._client.query_raw_samples(name, query, ceil(end_s))
         return [
             {
                 "timestamp": int(time_s),
@@ -411,4 +448,3 @@ class PromQLMetricsConnector:
             )
             if (node := labels.get(self._node_label)) and not self._is_excluded_device(labels)
         ]
-

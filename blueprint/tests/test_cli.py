@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-
 from attribution_blueprint import cli
 from attribution_blueprint.connectors.attribution import AttributionConnector
 from attribution_blueprint.connectors.outputs.sqlite import SQLiteOutput
@@ -2136,16 +2135,16 @@ def test_incomplete_discovery_returns_failure_even_after_output_succeeds(patched
             True,
         ),
         (
-            "echo '4242|4242||COMPLETED|2026-05-01T12:00:00|2026-05-01T12:30:00|node001||60|cpu=8|/o|/e|alice|run-7731'\n"
-            "echo '4243|4243|sluid-4243|COMPLETED|2026-05-01T12:00:00|2026-05-01T12:30:00|node001||60|cpu=8|/o|/e|alice|run-7731'\n",
+            "echo '4242|4242||COMPLETED|2026-05-01T12:00:00|2026-05-01T12:30:00|node001||60|cpu=8|/o|/e|alice||run-7731'\n"
+            "echo '4243|4243|sluid-4243|COMPLETED|2026-05-01T12:00:00|2026-05-01T12:30:00|node001||60|cpu=8|/o|/e|alice||run-7731'\n",
             1,
             "Attribution complete: 1/1 execution contexts succeeded.",
             True,
         ),
         (
-            "printf '4242|4242|sluid-4242|PENDING|Unknown|Unknown|None assigned||60|cpu=8|/o|/e|alice|run-7731\\rv2\\nv3\\n'\n"
-            "echo '4243|4243|sluid-4243|CANCELLED by 1000|None|2026-05-01T12:10:00|None assigned||60|cpu=8|/o|/e|alice|run-7731'\n"
-            "echo '4244|4244||PENDING|||None assigned||60|cpu=8|/o|/e|alice|run-7731'\n",
+            "printf '4242|4242|sluid-4242|PENDING|Unknown|Unknown|None assigned||60|cpu=8|/o|/e|alice||run-7731\\rv2\\nv3\\n'\n"
+            "echo '4243|4243|sluid-4243|CANCELLED by 1000|None|2026-05-01T12:10:00|None assigned||60|cpu=8|/o|/e|alice||run-7731'\n"
+            "echo '4244|4244||PENDING|||None assigned||60|cpu=8|/o|/e|alice||run-7731'\n",
             0,
             "sacct row has no Start or End ('Unknown', 'Unknown'); skipping ExecutionContext 4242",
             False,
@@ -2208,9 +2207,7 @@ def test_run_summary_warns_for_incomplete_scheduler_history(mocker):
         summaries,
     )
 
-    warning.assert_called_once_with(
-        "1 of 2 verdicts may have incomplete scheduler history."
-    )
+    warning.assert_called_once_with("1 of 2 verdicts may have incomplete scheduler history.")
 
 
 # --- collection ------------------------------------------------------------

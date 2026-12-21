@@ -249,7 +249,9 @@ class AttributionOrchestrator:
         logger.info(f"collection: {len(contexts)} contexts in {len(batches)} batch(es)")
         return batches
 
-    def collect_batch(self, contexts: list[dict], collectors: list) -> dict[int, Mapping[str, list[dict] | Exception] | Exception]:
+    def collect_batch(
+        self, contexts: list[dict], collectors: list
+    ) -> dict[int, Mapping[str, list[dict] | Exception] | Exception]:
         """Run `collect_batch` once per batch-capable collector.
 
         Returns per-collector results keyed by the collector's position in
@@ -299,19 +301,20 @@ class AttributionOrchestrator:
         batches: list[tuple[ConnectorReport, list[dict]]] = []
         for index, collector in enumerate(collectors):
             batch_result = precollected.get(index) if precollected else None
-            if isinstance(batch_result, Exception):
-                connector_reports.append(_connector_report(collector, "error", str(batch_result), 0))
-                batches.append((connector_reports[-1], []))
-                continue
             if batch_result is not None:
-                collected = batch_result.get(str(ctx["id"]), [])
-                if isinstance(collected, Exception):
+                collected = (
+                    batch_result if isinstance(batch_result, Exception) else batch_result.get(str(ctx["id"]), [])
+                )
+                if isinstance(collected, PartialCollectionError):
+                    observations = collected.observations
+                    connector_reports.append(_connector_report(collector, "partial", str(collected), len(observations)))
+                elif isinstance(collected, Exception):
+                    observations = []
                     connector_reports.append(_connector_report(collector, "error", str(collected), 0))
-                    batches.append((connector_reports[-1], []))
-                    continue
-                collected = list(collected)
-                connector_reports.append(_connector_report(collector, "ok", "", len(collected)))
-                batches.append((connector_reports[-1], collected))
+                else:
+                    observations = list(collected)
+                    connector_reports.append(_connector_report(collector, "ok", "", len(observations)))
+                batches.append((connector_reports[-1], observations))
                 continue
             status, reason = "ok", ""
             try:

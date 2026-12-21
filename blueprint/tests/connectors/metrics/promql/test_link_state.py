@@ -9,7 +9,6 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
-
 from attribution_blueprint.connectors.attribution import AttributionConnector
 from attribution_blueprint.connectors.metrics.promql import PromQLMetricsConnector
 from attribution_blueprint.connectors.metrics.promql.link_state import CARRIER_DOWN_METRIC, INFINIBAND_LINK_DOWN_METRIC
@@ -318,3 +317,16 @@ def test_scrape_time_link_state_verdict(
     assert result["verdict"]["attribution_outcome"] == expected_outcome
     assert result["verdict"]["root_symptom"]["symptom"] == expected_root
     assert sorted({site["node"] for site in result["symptoms"].get(_LINK_DOWN, [])}) == expected_nodes
+
+
+def test_batch_raw_link_state_respects_each_contexts_bounds(mocker):
+    """Keep the scrape change only for the job that includes both samples."""
+    conn = _connector(mocker, [_series("port0", [(31, 1), (135, 2)])])
+    with_change = _context(start=30, end=150)
+    after_first_sample = _context(start=32, end=160)
+
+    result = conn.collect_batch([with_change, after_first_sample])
+
+    assert result[with_change["id"]] == conn.collect(with_change)
+    assert len(result[with_change["id"]]) == 1
+    assert result[after_first_sample["id"]] == []

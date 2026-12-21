@@ -85,9 +85,8 @@ def test_unreadable_sacct_rows_mark_discovery_incomplete_and_keep_the_readable_r
     short_row = "9101|9101|sluid-9101|COMPLETED|2026-05-01T15:00:00|2026-05-01T15:30:00|node001||60|cpu=8|/o|/e\n"
     # 9105 is RUNNING with End Unknown, so it is read, and its JobName stays as it is.
     running_row = "9105|9105|sluid-9105|RUNNING|2026-05-01T15:00:00|Unknown|node005||60|cpu=8|||alice||train\n"
-    split_row = (
-        "9106|9106|sluid-9106|COMPLETED|2026-05-01T15:00:00|2026-05-01T15:30:00|node001||60|cpu=8|/o\nut|/e|alice||a|b\n"
-    )
+    split_row = "9106|9106|sluid-9106|COMPLETED|2026-05-01T15:00:00|2026-05-01T15:30:00|node001||60|cpu=8|/o\nut|/e|alice||a|b\n"
+    mocker.patch("pwd.getpwuid", return_value=mocker.Mock(pw_name="example-user"))
     _mock_sacct(mocker, unreadable_rows + FIXTURE.read_text() + short_row + running_row + split_row)
     adapter = SlurmExecutionContextAdapter()
 

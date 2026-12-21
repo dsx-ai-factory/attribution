@@ -18,9 +18,10 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from functools import partial
-from typing import Any, NotRequired, TypedDict
+from typing import Any, NotRequired, TypedDict, cast
 
 from loguru import logger
+from requests import Session
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -96,7 +97,7 @@ class PromQLQueryClient:
         cluster_label: str = DEFAULT_CLUSTER_LABEL,
         component_label: str = DEFAULT_COMPONENT_LABEL,
         require_node: bool = True,
-        session: requests.Session | None = None,
+        session: Session | None = None,
     ) -> None:
         """Create a client.
 
@@ -115,7 +116,11 @@ class PromQLQueryClient:
         self._cluster_label = cluster_label
         self._component_label = component_label
         self._require_node = require_node
-        self._session = build_session(auth) if session is None else session
+        self._session = (
+            build_session(auth, session=MeteredSession("promql", ("/api/v1/query", "/api/v1/query_range")))
+            if session is None
+            else session
+        )
 
     def query_range(
         self,
@@ -160,6 +165,11 @@ class PromQLQueryClient:
         at = assert_aware(at, "at")
         payload = self._post("/api/v1/query", {"query": query, "time": int(at.timestamp())}, name)
         return self._flatten(name, payload, cluster)
+
+    def query_raw_samples(self, name: str, query: str, timestamp: int) -> list[dict[str, Any]]:
+        """Return the original range vector from a PromQL instant query."""
+        payload = self._post("/api/v1/query", {"query": query, "time": timestamp}, name, raise_on_status=True)
+        return cast("list[dict[str, Any]]", cast("Mapping[str, object]", payload["data"])["result"])
 
     def _post(
         self, path: str, data: dict[str, object], name: str, *, raise_on_status: bool = False

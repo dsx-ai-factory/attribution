@@ -1482,7 +1482,7 @@ Fields:
 | `node_chunk_size`   | No       | Batch mode: nodes per query. The union of the batch's nodes is split into chunks of this size. Defaults to `100`.       |
 | `lookahead_seconds` | No       | Batch mode: seconds after each context end included in its slice. Defaults to `300`.                                    |
 
-In batch mode (`[collection] mode = "batch"`) the connector queries the union of the batch's nodes once per template, keeps the chunks that succeed when others fail, and attaches to each context the samples from its nodes inside its window plus lookback and lookahead.
+In batch mode (`[collection] mode = "batch"`), the connector combines nodes for each range query and keeps the chunks that succeed. It attaches each context's samples inside its window plus lookback and lookahead. Raw link-state queries use the exact bounds of each context.
 
 Both `node_label` and `cluster_label` must match `^[a-zA-Z_][a-zA-Z0-9_]*$` (unquoted PromQL label names).
 
