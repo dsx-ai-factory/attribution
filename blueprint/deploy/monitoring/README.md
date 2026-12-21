@@ -175,7 +175,9 @@ panel's description says what it shows. For your own Grafana, import the file
 and choose your Prometheus datasource.
 
 The panels read the [pass metrics](../../docs/CONFIGURATION.md#pass-metrics).
-**Failure kinds** and **Passes by outcome** read the dashboard's time range. The
+**Failure kinds** and **Passes by outcome** read the dashboard's time range;
+Failure kinds steps through it every 5 seconds, so a range of weeks makes a
+heavy query. The
 other panels use the `[1d]` window of the [alerts](#alert-on-blueprint-passes).
 When you change that window in the rules, change it in the dashboard too.
 

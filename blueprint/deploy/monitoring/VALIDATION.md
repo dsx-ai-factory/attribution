@@ -23,6 +23,8 @@ Refer to [README.md](README.md#tests) for commands.
 | Configurations | Both Compose modes and native Collector/Prometheus/Loki validation, including direct scraping. Earlier live direct-scrape validation also passed. |
 | Offline contracts | Freshness, target scoping/IPv6, safe parsing/errors, retries, profile isolation, private bindings, persistence and pipeline wiring. |
 
+Results (2026-12-21): 92 offline cases and the rule tests passed; `validate.sh`
+and the Docker tests were not run (no Docker).
 Results (2026-12-18): 93 offline cases and the rule tests passed; `validate.sh`
 and the Docker tests were not run (no Docker).
 Results (2026-12-16): 73 offline cases and the rule tests passed; `validate.sh`

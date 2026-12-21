@@ -86,7 +86,8 @@
                       "no_work": {"color": "green", "index": 1},
                       "partial": {"color": "red", "index": 2},
                       "failed": {"color": "red", "index": 3},
-                      "interrupted": {"color": "gray", "index": 4}
+                      "interrupted": {"color": "gray", "index": 4},
+                      "skipped": {"color": "gray", "index": 5}
                     }
                   }
                 ]
