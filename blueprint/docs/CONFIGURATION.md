@@ -822,7 +822,7 @@ installations that push to one receiver apart even when they share a
 | `attribution.pass.last_started.timestamp` | Gauge | `s` | `installation`, `config` | Unix time a pass of the configuration last started |
 | `attribution.pass.last_finished.timestamp` | Gauge | `s` | `installation`, `config`, `status` | Unix time a pass of the configuration last ended with this status |
 | `attribution.pass.last_duration` | Gauge | `s` | `installation`, `config` | The `duration_ms` of the last pass of the configuration, in seconds |
-| `attribution.contexts.discovered` | Gauge | `{context}` | `installation`, `config` | The `discovered` count of the last pass of the configuration |
+| `attribution.contexts.discovered` | Gauge | `{context}` | `installation`, `config` | The `discovered` count of the last pass of the configuration, `-1` when it is unknown |
 | `attribution.contexts.started` | Gauge | `{context}` | `installation`, `config` | The `started` count of the last pass of the configuration |
 | `attribution.contexts.finished` | Gauge | `{context}` | `installation`, `config`, `outcome` | The count of each `outcome` of the last pass of the configuration |
 | `attribution.contexts.succeeded` | Gauge | `{context}` | `installation`, `config` | The `succeeded` count of the last pass of the configuration |
@@ -865,11 +865,11 @@ To read them:
   `last_finished` of its configuration.
 - `last_duration` and the `contexts` gauges hold the duration and counts of the
   last pass that ended, not totals. Read the `last_finished` series first, to
-  see which pass that was and how it ended. After a pass whose `discovered`
-  count is [`null`](./operational_status.md#unmeasured-counts),
-  `attribution.contexts.discovered` has no value until a later pass sets one,
-  so a query over a time range, such as `last_over_time`, can return the value
-  of an earlier pass or run.
+  see which pass that was and how it ended. A pass whose `discovered` count
+  is [`null`](./operational_status.md#unmeasured-counts) sets
+  `attribution.contexts.discovered` to `-1`, so a query over a time range,
+  such as `last_over_time`, returns `-1` and not the count of an earlier pass
+  or run.
 - While the process runs, also while a pass hangs, the gauges it set are in
   every scrape and every push. A killed process sends nothing more, so its pass
   never ends in the metrics: the scrape target is down, or no more values are

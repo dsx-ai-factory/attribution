@@ -473,6 +473,12 @@ and `last_run_summaries` to an empty list, when a pass starts. After a pass
 that raised before discovery returned, they used to keep the values of the
 pass before; now they are `0` and empty.
 
+## Unknown discovered count metric
+
+`attribution.contexts.discovered` is now `-1` after a pass whose discovery did
+not complete, where it had no value before. Queries that read it as a count,
+such as a sum or a threshold, must leave out `-1`.
+
 ## Pass observers
 
 An observer passed to `AttributionOrchestrator` must implement the three
