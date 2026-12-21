@@ -446,7 +446,7 @@ def test_executions_panel_shows_the_discovered_count_of_the_last_pass_or_unknown
 )
 def test_failure_kinds_panel_lists_a_failure_pushed_between_two_subquery_steps(tmp_path, eval_time, since):
     # A failed pass pushes at 66 s, after the 5 s step at 65 s, and a failed scrape ends its series at 71 s, between
-    # two 15 s steps.
+    # the 70 s and 75 s steps.
     series = {'attribution_passes_total{status="failed",reason="missing_file",stage="discover"}': "_x66 1 _x4 stale"}
     samples = [{"labels": '{reason="missing_file",stage="discover",status="failed"}', "value": since}]
     result = promtool_panel_test(tmp_path, "Failure kinds", series, eval_time, samples)

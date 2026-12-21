@@ -251,7 +251,7 @@
       "id": 6,
       "type": "table",
       "title": "Passes by outcome",
-      "description": "How many passes of each configuration ended with each status and [reason](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/operational_status.md#reason-codes) in the time range. It counts the samples of attribution_passes_total, one for each push that carried passes of that status, reason and stage, so two such passes in one push count once. It needs delta pushes, Blueprint's default, and a Collector Prometheus exporter with send_timestamps: true, as in the reference collector.yaml and the attribution-monitoring chart.",
+      "description": "How many passes of each configuration ended with each status and [reason](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/operational_status.md#reason-codes) in the time range. It counts the samples of attribution_passes_total, one for each push that carried passes of that status, reason and stage, so two such passes in one push, or in pushes between two scrapes, count once. It needs delta pushes, Blueprint's default, and a Collector Prometheus exporter with send_timestamps: true, as in the reference collector.yaml and the attribution-monitoring chart.",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "gridPos": {"x": 0, "y": 36, "w": 24, "h": 8},
       "targets": [

@@ -206,7 +206,8 @@ the open pass of an earlier run no longer shows, and does not alert.
 No alert fires for a pass that hangs while its run still pushes, or for a
 configuration that does not run or whose run is killed before its first push;
 the dashboard's **Open passes** shows a hung pass, as it shows every pass that
-has not ended.
+pushed its start in the last day and has not ended. It cannot show a run killed
+before its first push.
 
 ### BlueprintPassFailed
 
