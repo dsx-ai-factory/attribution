@@ -21,12 +21,14 @@ from attribution_blueprint.operations import STATUSES_BY_KIND, Count, Kind, Oper
 # The outcomes of an execution whose processing ended, in the order of the counts of a pass.
 _OUTCOMES = tuple(count for count in Count if count in STATUSES_BY_KIND[Kind.CONTEXT_FINISHED])
 _MS_PER_S = 10**3
+# The value of a count gauge whose count is unmeasured, as a count is never negative.
+UNKNOWN = -1
 
 _meter = metrics.get_meter("attribution_blueprint")
 
 
 class RetainedGauge:
-    """A gauge that shows the last value set for each label set at every collection, until it is set again or cleared.
+    """A gauge that shows the last value set for each label set at every collection, until it is set again.
 
     A label set never set has no point, so a value that was never measured shows no series rather than zero. An
     observable gauge, because a synchronous gauge of an SDK before 1.45 (the ``metrics`` extra allows 1.30) reports a
@@ -42,11 +44,6 @@ class RetainedGauge:
         """Keep ``value`` for ``labels``."""
         with self._lock:
             self._values[frozenset(labels.items())] = value
-
-    def clear(self, labels: Mapping[str, str]) -> None:
-        """Show no value for ``labels`` until it is set again."""
-        with self._lock:
-            self._values.pop(frozenset(labels.items()), None)
 
     def _observe(self, _options: CallbackOptions) -> list[Observation]:
         """Return the value kept for each label set, and nothing before the first one is set."""
@@ -110,8 +107,8 @@ class PassMetrics:
     def finished(self, record: OperationalRecord) -> None:
         """Count the pass by how its pass_finished ``record`` says it ended; set its end time, duration and counts.
 
-        The end time is set under the status of the pass. A ``discovered`` count that is None clears its gauge, so
-        that gauge shows no earlier pass's value beside the counts of this pass.
+        The end time is set under the status of the pass. A ``discovered`` count that is None sets its gauge to
+        ``UNKNOWN``, so that gauge shows no earlier pass's value beside the counts of this pass, also in a new process.
         """
         status = record["status"]
         reason = record.get("reason")
@@ -121,10 +118,8 @@ class PassMetrics:
         _last_finished.set(time.time(), {**self._labels, "status": status})
         _last_duration.set(record["duration_ms"] / _MS_PER_S, self._labels)
         counts = record["counts"]
-        if counts[Count.DISCOVERED] is None:
-            _discovered.clear(self._labels)
-        else:
-            _discovered.set(counts[Count.DISCOVERED], self._labels)
+        discovered = counts[Count.DISCOVERED]
+        _discovered.set(UNKNOWN if discovered is None else discovered, self._labels)
         _started.set(counts[Count.STARTED], self._labels)
         _succeeded.set(counts[Count.SUCCEEDED], self._labels)
         for outcome in _OUTCOMES:
