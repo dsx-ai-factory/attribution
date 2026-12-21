@@ -6,7 +6,8 @@
 # Collector stops showing a series 30 s after the last push (stale). Values are Unix times on a clock that starts at 0.
 # - ok: succeeds at 2m; a second pass finds no work at 101m.
 # - no config label: fails at 2m and again at 31m.
-# - recovered: fails at 2m, ends partial at 11m and succeeds at 21m.
+# - recovered: fails at 2m, ends partial at 11m and succeeds at 21m; its end times carry a reason and stage, as
+#   Blueprint pushes them, which the alert does not keep.
 # - killed: succeeds at 2m; a second pass starts at 5m and stops pushing after 7m.
 # - hung: starts at 1m and pushes until it succeeds at 16m.
 # A second group runs one configuration name at two installations, and two runs of one configuration that overlap.
@@ -28,9 +29,9 @@ tests:
         values: _ _ 120 stale _x27 1860 stale
       - series: attribution_pass_last_started_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="recovered"}
         values: _ 60 60 stale _x6 600 600 stale _x7 1200 1200 stale
-      - series: attribution_pass_last_finished_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="recovered",status="failed"}
+      - series: attribution_pass_last_finished_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="recovered",status="failed",reason="missing_file",stage="discover"}
         values: _ _ 120 stale
-      - series: attribution_pass_last_finished_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="recovered",status="partial"}
+      - series: attribution_pass_last_finished_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="recovered",status="partial",reason="contexts_failed",stage=""}
         values: _x11 660 stale
       - series: attribution_pass_last_finished_timestamp_seconds{job="a/attribution-blueprint",installation="a",config="recovered",status="succeeded"}
         values: _x21 1260 stale

@@ -121,7 +121,6 @@ only in the `otelcol-contrib` distribution; older versions name it
 totals split across load-balanced replicas. A `prometheus` exporter needs
 `send_timestamps: true`, as in `collector.yaml`: without it, every scrape until
 the exporter's `metric_expiration` stores the last push again as new samples, so
-the [dashboard](#view-blueprint-passes) counts a push more than once, and
 BlueprintPassStale fires up to that much later. If Prometheus scrapes the Collector,
 set `honor_labels: true` so it keeps the `job` label that separates installations,
 and keep the target's labels, such as `instance`, the same when the Collector is
@@ -174,12 +173,12 @@ Its panels show the passes of each `job`, `installation` and `config`, and each
 panel's description says what it shows. For your own Grafana, import the file
 and choose your Prometheus datasource.
 
-The panels read the [pass metrics](../../docs/CONFIGURATION.md#pass-metrics).
-**Failure kinds** and **Passes by outcome** read the dashboard's time range;
-Failure kinds steps through it every 5 seconds, so a range of weeks makes a
-heavy query. The
-other panels use the `[1d]` window of the [alerts](#alert-on-blueprint-passes).
-When you change that window in the rules, change it in the dashboard too.
+The panels read the [pass metrics](../../docs/CONFIGURATION.md#pass-metrics)
+and use the `[1d]` window of the [alerts](#alert-on-blueprint-passes). When you
+change that window in the rules, change it in the dashboard too. Each panel
+shows the last pass of each configuration; for earlier passes, read the
+`pass_finished` records. [VALIDATION.md](VALIDATION.md#outstanding-limitations)
+lists what the dashboard does not show.
 
 ## Alert on Blueprint passes
 
@@ -199,7 +198,7 @@ runs of a configuration and within your retention (24 hours here), and adapt:
 | Setting | Default | Set it to |
 | --- | --- | --- |
 | `[3m]` in BlueprintPassStale | 3 minutes | At least twice the push interval, [`OTEL_METRIC_EXPORT_INTERVAL`](../../docs/CONFIGURATION.md#push-to-an-otlp-receiver) |
-| Prometheus `scrape_interval` for the Collector | 5 seconds | Shorter than the Collector's `metric_expiration` in [`collector.yaml`](collector.yaml), or Prometheus can miss a push, such as the only push of a short run; and at least 5 seconds, the step of the subqueries of the [dashboard](#view-blueprint-passes), or the dashboard can miss one |
+| Prometheus `scrape_interval` for the Collector | 5 seconds | Shorter than the Collector's `metric_expiration` in [`collector.yaml`](collector.yaml), or Prometheus can miss a push, such as the only push of a short run |
 
 Like the [push](../../docs/CONFIGURATION.md#push-to-an-otlp-receiver), the rules
 assume that runs of one configuration do not overlap: once a later run ends,
@@ -220,7 +219,7 @@ pass does not.
 1. Read that run's `pass_finished` record, in the `[reporting]` `log_file` or on
    standard error: its `reason`, `stage` and `counts` say why
    ([reason codes](../../docs/operational_status.md#reason-codes)), as does
-   the dashboard's **Failure kinds**. Without one, such as after a warning
+   the dashboard's **Latest pass**. Without one, such as after a warning
    starting `operational reporting failed`, look in the run's log for a line
    starting `attribution run failed`, `attribution run incomplete` or
    `error: file not found`, or, for an execution, `processing failed for ctx`.
