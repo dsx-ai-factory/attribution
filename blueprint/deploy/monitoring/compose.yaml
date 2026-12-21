@@ -44,6 +44,7 @@ services:
       - --storage.tsdb.retention.size=512MB
     volumes:
       - ./prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+      - ./rules/blueprint-passes.yaml:/etc/prometheus/rules/blueprint-passes.yaml:ro
       - prometheus-data:/prometheus
     ports:
       - "127.0.0.1:${MONITORING_PROMETHEUS_PORT:-19090}:9090"

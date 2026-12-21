@@ -17,10 +17,13 @@ Refer to [README.md](README.md#tests) for commands.
 | HTTP errors and conversion | Real-Service counter/histogram presence is verified. A synthetic endpoint injects one 500; healthy smoke resumes without resetting counters. Count comparisons each use one PromQL request. |
 | Same-address upgrade | Only the new version remains current after cache expiry; the old sample remains historically queryable. |
 | Blueprint push (2026-12-03) | Real CLI runs of `workload-0001` against a disposable Service: totals grow per run and stay separate per `service.namespace`; a run during a Collector outage keeps exit code 0 and finishes in under 15 seconds; a restart starts totals again; expired series have no current value while stored samples remain. |
+| Alert rules (2026-12-16) | `promtool check config` and `promtool test rules` pass with promtool 3.2.1, the pinned Prometheus version, and 3.5.0. With native Collector 0.161.0 and Prometheus 3.2.1 builds of the pinned versions, on loopback ports and with rules evaluated every 15 seconds, the pass metrics reach Prometheus with the names and labels that the rules read, one sample per push. A real run against an unreachable Service ended `failed` with exit code 1, and BlueprintPassFailed fired at the next evaluation; a run killed after two pushes fired BlueprintPassStale 8 minutes after its last push. |
 | Service logs (2026-12-04) | The demonstration Service's startup lines reach Loki 3.7.10 over OTLP/gRPC through the Collector and are read through the provisioned Grafana datasource. |
 | Configurations | Both Compose modes and native Collector/Prometheus/Loki validation, including direct scraping. Earlier live direct-scrape validation also passed. |
 | Offline contracts | Freshness, target scoping/IPv6, safe parsing/errors, retries, profile isolation, private bindings, persistence and pipeline wiring. |
 
+Results (2026-12-16): 73 offline cases and the rule tests passed; `validate.sh`
+and the Docker tests were not run (no Docker).
 Results (2026-12-04): 69 offline cases and the CI hook passed; five Docker
 cases passed (the existing-Service case skips without `MONITORING_TEST_TARGET`).
 Results (2026-12-03): 67 offline cases and the CI hook passed; all five Docker
@@ -43,5 +46,5 @@ versions differ from CI requirements.
 
 Not validated: production load, remote authentication/TLS, Loki retention
 deletion, Linux host-gateway
-behavior, VictoriaMetrics-specific semantics, alerts, Blueprint logs and records, attribution results
+behavior, VictoriaMetrics-specific semantics, alert delivery, Blueprint logs and records, attribution results
 or a customer deployment. Service availability is not attribution progress.
