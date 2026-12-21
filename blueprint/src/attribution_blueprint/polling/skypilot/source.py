@@ -70,6 +70,10 @@ class SkyPilotSourceAdapter:
         self, rows: Iterable[QueueTask], *, window: tuple[datetime, datetime] | None = None
     ) -> list[DiscoveredAttempt]:
         """Read one history per job and filter by the reconstructed attempt end."""
+
+        def in_window(when: datetime) -> bool:
+            return window is None or window[0] <= when < window[1]
+
         self.discovery_incomplete = True
         cutoff = window[0] - _QUEUE_OVERLAP if window else None
         tasks: defaultdict[int, set[int]] = defaultdict(set)
@@ -82,9 +86,11 @@ class SkyPilotSourceAdapter:
         incomplete = False
         for job, task_ids in tasks.items():
             history = reconstruct(self.client.get_job_events(job), task_ids=task_ids)
-            incomplete |= history.incomplete
+            # Missing tasks have no timestamp to rule them out of this poll.
+            if history.missing_tasks or any(in_window(when) for when in history.leading_ends):
+                incomplete = True
             for attempt in history.attempts:
-                if window is None or window[0] <= attempt.end < window[1]:
+                if in_window(attempt.end):
                     results.append(
                         DiscoveredAttempt(self.source, job, self.client.workspace, self.client.region, attempt)
                     )

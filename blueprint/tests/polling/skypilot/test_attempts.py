@@ -62,7 +62,7 @@ def test_terminal_state_only_ends_a_started_task(state):
     assert run.state == state
 
 
-def test_start_identity_survives_expiration_of_earlier_run():
+def test_attempt_identity_survives_expiration_of_earlier_run():
     recent = [event(4, "FAILED"), event(3, "RUNNING")]
     full = reconstruct(recent + [event(2, "RECOVERING"), event(1, "RUNNING")])
     first, second = full.attempts
@@ -76,11 +76,12 @@ def test_enum_and_offset_timestamp_preserve_code_and_utc_microseconds():
 
     (run,) = reconstruct(
         [
-            event("2025-01-01T00:02:00Z", "ManagedJobStatus.FAILED", code="USER_JOB_FAILURE"),
+            event("2025-01-01T01:02:00.654321+01:00", "ManagedJobStatus.FAILED", code="USER_JOB_FAILURE"),
             event("2025-01-01T01:00:00.123456+01:00", Status.RUNNING),
         ]
     ).attempts
-    assert run.attempt_id == "t0-s20250101T000000123456Z"
+    assert run.start == datetime.fromisoformat("2025-01-01T00:00:00.123456Z")
+    assert run.attempt_id == "t0-e20250101T000200654321Z"
     assert run.code == "USER_JOB_FAILURE"
 
 
@@ -115,7 +116,7 @@ def test_job_end_only_closes_still_running_tasks(state: str) -> None:
     )
     assert [(a.task_id, a.state) for a in history.attempts] == [(0, "SUCCEEDED"), (1, state), (2, state)]
     assert history.open_runs == {}
-    assert not history.missing_prefix
+    assert not history.leading_ends
 
 
 def test_cancelling_and_unscoped_recovery_do_not_close_a_run() -> None:
@@ -153,7 +154,6 @@ def test_job_terminal_does_not_mask_missing_task_history(state: str) -> None:
     )
     assert [(a.task_id, a.state) for a in history.attempts] == [(0, state)]
     assert history.missing_tasks == {1}
-    assert history.incomplete
 
 
 def test_equal_timestamp_transitions_keep_server_order() -> None:

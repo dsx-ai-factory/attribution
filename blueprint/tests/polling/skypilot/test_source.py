@@ -41,7 +41,7 @@ def test_recovery_and_failure_produce_distinct_attempts_in_the_same_scope():
     assert (first.source, first.workspace, first.region) == ("example", "research", "test")
     assert first.execution_id != second.execution_id
     assert second.attempt.code == "USER_JOB_FAILURE"
-    assert second.execution_id == "example-42-t0-s19700101T001640000000Z"
+    assert second.execution_id == "example-42-t0-e19700101T001641000000Z"
     assert not source.discovery_incomplete
 
 
@@ -95,6 +95,50 @@ def test_leading_recovery_flags_possible_history_loss_and_keeps_later_run():
     (run,) = source.discover_by_ids(["42"])
     assert run.attempt.state == "FAILED"
     assert source.discovery_incomplete
+
+
+@pytest.mark.parametrize(
+    "gap, expected",
+    [
+        pytest.param(998, False, id="before-window"),
+        pytest.param(999, True, id="at-start"),
+        pytest.param(1000, True, id="inside-window"),
+        pytest.param(1001, False, id="at-end"),
+    ],
+)
+def test_poll_only_reports_leading_gaps_in_its_window(gap: int, expected: bool) -> None:
+    """Apply the same half-open window to gaps and completed attempts."""
+    events = [dict(EVENTS[2], timestamp=gap)]
+    source = adapter(Mock(side_effect=[WORKSPACES, ([TASK], 1), events]))
+    assert source.discover_by_time_range(START, END) == []
+    assert source.discovery_incomplete is expected
+
+
+def test_old_gap_does_not_block_a_later_complete_attempt() -> None:
+    """A recovery before the window can precede a fully retained run."""
+    source = adapter(Mock(side_effect=[WORKSPACES, ([TASK], 1), EVENTS[:3]]))
+    (run,) = source.discover_by_time_range(datetime.fromtimestamp(1000, UTC), datetime.fromtimestamp(1002, UTC))
+    assert run.attempt.state == "FAILED"
+    assert not source.discovery_incomplete
+
+
+def test_poll_with_missing_task_history_stays_incomplete() -> None:
+    """A task with no events has no timestamp to exclude from the window."""
+    rows = [TASK, dict(TASK, task_id=1)]
+    source = adapter(Mock(side_effect=[WORKSPACES, (rows, 1), EVENTS]))
+    (run,) = source.discover_by_time_range(START, END)
+    assert run.attempt.task_id == 0
+    assert source.discovery_incomplete
+
+
+def test_execution_id_survives_expiration_of_first_running_marker() -> None:
+    """A repeated RUNNING marker changes the visible start but preserves the closing event."""
+    full = [EVENTS[0], EVENTS[1], dict(EVENTS[1], timestamp=998)]
+    source = adapter(Mock(side_effect=[WORKSPACES, ([TASK], 1), full, WORKSPACES, ([TASK], 1), full[:2]]))
+    (original,) = source.discover_by_ids(["42"])
+    (replay,) = source.discover_by_time_range(START, datetime.fromtimestamp(1002, UTC))
+    assert original.attempt.start < replay.attempt.start
+    assert original.execution_id == replay.execution_id
 
 
 @pytest.mark.parametrize("state", ["CANCELLED", "FAILED_CONTROLLER"])

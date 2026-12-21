@@ -23,8 +23,12 @@ class Attempt:
 
     @property
     def attempt_id(self) -> str:
-        """Keep the same key when earlier attempts age out of retained history."""
-        return f"t{self.task_id}-s{self.start:%Y%m%dT%H%M%S%fZ}"
+        """Identify a closed attempt by its task and unique UTC end time.
+
+        A controller can repeat RUNNING. Retention can move the first visible
+        marker forward while the same closing event remains available.
+        """
+        return f"t{self.task_id}-e{self.end:%Y%m%dT%H%M%S%fZ}"
 
 
 @dataclass
@@ -34,13 +38,8 @@ class History:
     attempts: list[Attempt] = field(default_factory=list)
     open_runs: dict[int, datetime] = field(default_factory=dict)
     unmatched_ends: int = 0
-    missing_prefix: bool = False
+    leading_ends: list[datetime] = field(default_factory=list)
     missing_tasks: set[int] = field(default_factory=set)
-
-    @property
-    def incomplete(self) -> bool:
-        """Flag missing task evidence or a possible gap at the retention boundary."""
-        return bool(self.missing_tasks) or self.missing_prefix
 
     def close_run(self, task: int, when: datetime, state: str, code: str | None) -> None:
         """Pair an end marker with an open execution of the same task."""
@@ -92,7 +91,7 @@ def reconstruct(events: Iterable[Row], *, task_ids: Set[int] | None = None) -> H
             # A leading end can indicate a RUNNING event lost to retention.
             # Later recovery markers can also occur during provisioning.
             if task not in seen:
-                history.missing_prefix = True
+                history.leading_ends.append(when)
             history.close_run(task, when, state, code)
         seen.add(task)
     if task_ids is not None:
