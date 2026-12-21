@@ -13,7 +13,7 @@ import pytest
 import attribution_lib
 from attribution_lib import core
 from attribution_lib.attributor import Attributor
-from attribution_lib.bundled_rules.common.python_tracebacks import PYTHON_EXCEPTION_EVENT
+from attribution_lib.bundled_rules.common.python_tracebacks import PYTHON_EXCEPTION_EVENT, summary_matches_keyword
 from attribution_lib.bundled_rules.tests._shared import default_job_info
 from attribution_lib.checkpoint_backends import MemoryCheckpointBackend
 from attribution_lib.decision_trace import build_decision_graph
@@ -531,6 +531,31 @@ def test_traceback_order_across_daylight_saving_rollback(event_manager, newer_fi
     source = attributor.attribute(backend).outcome_attr.one_source()
     assert source.datum == "0: RuntimeError: training aborted"
     assert source.time.timestamp() == later / 1_000_000_000
+
+
+@pytest.mark.parametrize(
+    "keyword_time, summary_time, expected",
+    [
+        pytest.param(
+            datetime(2024, 11, 3, 5, 55, tzinfo=UTC),
+            datetime(2024, 11, 3, 6, 5, tzinfo=UTC),
+            True,
+            id="later-summary-during-repeated-hour",
+        ),
+        pytest.param(
+            datetime(2024, 11, 3, 6, 5, tzinfo=UTC),
+            datetime(2024, 11, 3, 5, 55, tzinfo=UTC),
+            False,
+            id="earlier-summary-before-repeated-hour",
+        ),
+    ],
+)
+def test_timestamped_keyword_comparison_orders_repeated_hour_by_instant(keyword_time, summary_time, expected):
+    timezone = ZoneInfo("America/New_York")
+    keyword = default_job_info().source('0: File "', "raw keywords")._replace(time=keyword_time.astimezone(timezone))
+    summary = keyword._replace(datum="0: RuntimeError: training aborted", time=summary_time.astimezone(timezone))
+
+    assert summary_matches_keyword(summary, keyword) is expected
 
 
 @pytest.mark.parametrize("has_frame", [False, True])

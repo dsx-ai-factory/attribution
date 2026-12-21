@@ -289,8 +289,12 @@ class TestRenderMetricBody:
 class TestTimeseriesEntry:
     """The entry_timeseries format: explicit timestamps, explicit resources, a declared filter window."""
 
-    @pytest.mark.parametrize("nano_offset", [0, 1, 123_456_789])
-    def test_timestamp_rounding_preserves_repeated_hour(self, nano_offset):
+    @pytest.mark.parametrize(
+        "nano_offset, expected_microsecond",
+        [(0, 0), (1, 1), (123_456_789, 123_457)],
+        ids=["exact-second", "round-up-one-nanosecond", "round-up-fractional-second"],
+    )
+    def test_timestamp_rounding_preserves_repeated_hour(self, nano_offset, expected_microsecond):
         context = InboundContext(
             TimeInterval(None, None),
             ObservationSource.APPLOG,
@@ -301,7 +305,7 @@ class TestTimeseriesEntry:
         source = TimeseriesEntrySource(Observation(context, [entry("body", ts=ns(instant) + nano_offset)]))
         timestamp = next(iter(source)).time()
         assert timestamp.fold == 1
-        assert timestamp.astimezone(UTC) == instant + timedelta(microseconds=-(-nano_offset // 1000))
+        assert timestamp.astimezone(UTC) == datetime(2024, 11, 3, 6, 5, microsecond=expected_microsecond, tzinfo=UTC)
 
     def test_an_entry_decodes_its_timestamp_declared_resources_and_verbatim_body(
         self, timeseries_context, syslog_job_info, timezone
