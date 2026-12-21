@@ -820,7 +820,7 @@ installations that push to one receiver apart even when they share a
 | --- | --- | --- | --- | --- |
 | `attribution.passes` | Counter | `{pass}` | `installation`, `config`, `status`, `reason`, `stage` | Passes that ended, by how their `pass_finished` record says they ended |
 | `attribution.pass.last_started.timestamp` | Gauge | `s` | `installation`, `config` | Unix time a pass of the configuration last started |
-| `attribution.pass.last_finished.timestamp` | Gauge | `s` | `installation`, `config`, `status` | Unix time a pass of the configuration last ended with this status |
+| `attribution.pass.last_finished.timestamp` | Gauge | `s` | `installation`, `config`, `status`, `reason`, `stage` | Unix time a pass of the configuration last ended with this status, reason and stage |
 | `attribution.pass.last_duration` | Gauge | `s` | `installation`, `config` | The `duration_ms` of the last pass of the configuration, in seconds |
 | `attribution.contexts.discovered` | Gauge | `{context}` | `installation`, `config` | The `discovered` count of the last pass of the configuration, `-1` when it is unknown |
 | `attribution.contexts.started` | Gauge | `{context}` | `installation`, `config` | The `started` count of the last pass of the configuration |
@@ -849,18 +849,17 @@ so `reason=""` selects the passes without a reason code.
 
 The metrics carry no `path`, pass ID or other value that changes from run to
 run; the records carry those. Each installation and configuration has one
-`last_started` series, one `last_finished` series for each status its passes
-ended with, one `passes` series for each status, reason and stage that
-occurred together, one `finished` series for each outcome, and one series of
-each other gauge. Passes of one installation and configuration share these
+`last_started` series, one `last_finished` and one `passes` series for each
+status, reason and stage that occurred together, one `finished` series for each
+outcome, and one series of each other gauge. Passes of one installation and configuration share these
 series whatever their `path`, and so do configurations of one installation
 whose records have no `config`, or that have the same file name.
 
 To read them:
 
-- The last pass that succeeded is the `last_finished` series with
-  `status="succeeded"`. The latest outcome of any status is the `last_finished`
-  series of the configuration with the highest value.
+- The last pass that succeeded is the highest `last_finished` series with
+  `status="succeeded"`. The latest outcome, with its reason and stage, is the
+  `last_finished` series of the configuration with the highest value.
 - A pass that started and has not ended has a `last_started` later than every
   `last_finished` of its configuration.
 - `last_duration` and the `contexts` gauges hold the duration and counts of the

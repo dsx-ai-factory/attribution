@@ -377,7 +377,7 @@ def test_a_run_whose_discovery_does_not_complete_pushes_how_its_pass_ended_in_it
     ended = {"installation": "site-a", "config": "a", "status": status}
     assert _pushed(receiver.metrics, PASSES) == [({**ended, "reason": reason, "stage": "discover"}, 1)]
     [(last_finished, _)] = _pushed(receiver.metrics, LAST_FINISHED)
-    assert last_finished == ended
+    assert last_finished == {**ended, "reason": reason, "stage": "discover"}
     unknown = [({"installation": "site-a", "config": "a"}, -1)]  # discovery did not complete: the count is unknown
     assert _pushed(receiver.metrics, DISCOVERED) == unknown
 

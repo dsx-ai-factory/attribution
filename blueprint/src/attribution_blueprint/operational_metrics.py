@@ -22,7 +22,7 @@ from attribution_blueprint.operations import STATUSES_BY_KIND, Count, Kind, Oper
 _OUTCOMES = tuple(count for count in Count if count in STATUSES_BY_KIND[Kind.CONTEXT_FINISHED])
 _MS_PER_S = 10**3
 # The value of a count gauge whose count is unmeasured, as a count is never negative.
-UNKNOWN = -1
+_UNKNOWN = -1
 
 _meter = metrics.get_meter("attribution_blueprint")
 
@@ -64,7 +64,7 @@ _last_started = RetainedGauge(
 _last_finished = RetainedGauge(
     "attribution.pass.last_finished.timestamp",
     unit="s",
-    description="Unix time a pass of the configuration last ended with this status.",
+    description="Unix time a pass of the configuration last ended with this status, reason and stage.",
 )
 _last_duration = RetainedGauge(
     "attribution.pass.last_duration",
@@ -107,19 +107,21 @@ class PassMetrics:
     def finished(self, record: OperationalRecord) -> None:
         """Count the pass by how its pass_finished ``record`` says it ended; set its end time, duration and counts.
 
-        The end time is set under the status of the pass. A ``discovered`` count that is None sets its gauge to
-        ``UNKNOWN``, so that gauge shows no earlier pass's value beside the counts of this pass, also in a new process.
+        The end time is set under the status, reason and stage of the pass. A ``discovered`` count that is None sets
+        its gauge to ``_UNKNOWN``, so that gauge shows no earlier pass's value beside the counts of this pass, also in a
+        new process.
         """
         status = record["status"]
         reason = record.get("reason")
         reason_label = "" if reason is None else reason["code"]
         stage_label = record.get("stage", "")
-        _passes.add(1, {**self._labels, "status": status, "reason": reason_label, "stage": stage_label})
-        _last_finished.set(time.time(), {**self._labels, "status": status})
+        ending = {**self._labels, "status": status, "reason": reason_label, "stage": stage_label}
+        _passes.add(1, ending)
+        _last_finished.set(time.time(), ending)
         _last_duration.set(record["duration_ms"] / _MS_PER_S, self._labels)
         counts = record["counts"]
         discovered = counts[Count.DISCOVERED]
-        _discovered.set(UNKNOWN if discovered is None else discovered, self._labels)
+        _discovered.set(_UNKNOWN if discovered is None else discovered, self._labels)
         _started.set(counts[Count.STARTED], self._labels)
         _succeeded.set(counts[Count.SUCCEEDED], self._labels)
         for outcome in _OUTCOMES:

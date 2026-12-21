@@ -1140,7 +1140,7 @@ def test_pass_metrics_carry_only_bounded_labels_and_no_identifier_or_unlabelled_
     assert [point.attributes for name in PASS_UNITS for point in _points(reader, name, installation="labels")] == [
         {**pass_labels, "status": "succeeded", "reason": "", "stage": ""},
         pass_labels,
-        {**pass_labels, "status": "succeeded"},
+        {**pass_labels, "status": "succeeded", "reason": "", "stage": ""},
         pass_labels,
         pass_labels,
         pass_labels,
