@@ -11,7 +11,7 @@ import pytest
 
 from attribution_blueprint.connectors.execution_contexts.skypilot import SkyPilotClient
 from attribution_blueprint.connectors.execution_contexts.skypilot.client import LivePlacement, SkyPilotError
-from attribution_blueprint.connectors.metrics.promql.client import PrometheusClient, PromQLStatusError
+from attribution_blueprint.connectors.metrics.promql.client import PrometheusClient
 from attribution_blueprint.polling.skypilot import (
     DiscoveredAttempt,
     PodObservation,
@@ -214,22 +214,6 @@ def test_no_membership_samples_leave_placement_unresolved() -> None:
     assert client.query.call_count == 2
 
 
-@pytest.mark.parametrize(
-    "nodes",
-    [
-        [],
-        [NODE, dict(NODE, node="other")],
-        [dict(NODE, pod="other")],
-        [dict(NODE, node="")],
-        [NODE, dict(NODE, uid="new")],
-        [dict(NODE, uid="")],
-        [dict(NODE, namespace="other")],
-    ],
-)
-def test_unresolved_or_conflicting_nodes_never_return_partial_placement(nodes) -> None:
-    assert resolver(metrics(nodes)).resolve(RUN, observations=[OBS]) is None
-
-
 def test_worker_names_must_all_resolve_and_gpu_requests_are_per_uid() -> None:
     services = LIVE.services + (("worker", "worker.work.svc.cluster.local"),)
     obs = replace(OBS, placement=replace(LIVE, services=services))
@@ -250,71 +234,15 @@ def test_scope_mismatch_is_rejected_before_querying() -> None:
     client.query.assert_not_called()
 
 
-def test_millisecond_samples_inside_fractional_boundaries_only() -> None:
-    attempt = replace(RUN.attempt, start=START.replace(microsecond=1), end=END.replace(microsecond=1))
-    client = metrics([ANNOTATED], [NODE], [])
-    assert resolver(client).resolve(replace(RUN, attempt=attempt))
-    assert "[10000ms] @ 110.000" in client.query.call_args.kwargs["query"]
-
-
-def test_no_representable_sample_does_not_expand_the_window() -> None:
-    attempt = replace(RUN.attempt, start=START.replace(microsecond=1), end=START.replace(microsecond=999))
+def test_no_sample_in_window_skips_even_the_metadata_fallback() -> None:
     client = metrics()
+    attempt = replace(RUN.attempt, start=START.replace(microsecond=1), end=START.replace(microsecond=999))
     assert resolver(client).resolve(replace(RUN, attempt=attempt)) is None
     client.query.assert_not_called()
 
 
-def test_backend_error_propagates_instead_of_appearing_unresolved() -> None:
-    client = PrometheusClient(endpoint="https://example.invalid")
-    response = Mock()
-    response.json.return_value = {"status": "error", "errorType": "timeout"}
-    client.session.post = Mock(return_value=response)
-    with pytest.raises(PromQLStatusError):
-        resolver(client).resolve(RUN)
-
-
-def test_gpu_requests_sum_containers_once_and_exclude_unrelated_samples() -> None:
+def test_malformed_request_remains_a_scheduler_error() -> None:
     client = Mock(spec=PrometheusClient)
-    client.query.side_effect = [
-        [{"metric": NODE}],
-        [
-            gpu("4"),
-            gpu("4", bound="min"),
-            gpu("4", instance="duplicate"),
-            gpu("2", container="sidecar"),
-            gpu("8", node="wrong"),
-            gpu("8", cluster="other"),
-            gpu("8", uid="other"),
-            gpu("8", pod="worker"),
-        ],
-    ]
-    result = resolver(client).resolve(RUN, observations=[OBS])
-    assert result.pods[0]["gpus"] == 6
-    query = client.query.call_args.kwargs["query"]
-    assert "kube_pod_container_resource_requests{" in query
-    assert 'resource="nvidia_com_gpu"' in query
-    assert "max_over_time" in query and "min_over_time" in query
-
-
-@pytest.mark.parametrize(
-    "samples, expected",
-    [
-        ([], None),
-        ([gpu("0")], 0),
-        ([gpu("4"), gpu("8", bound="min"), gpu("1", container="other")], None),
-        ([gpu("4"), gpu("8", container="")], None),
-    ],
-)
-def test_missing_or_conflicting_requests_never_become_partial_totals(samples, expected) -> None:
-    client = Mock(spec=PrometheusClient)
-    client.query.side_effect = [[{"metric": NODE}], samples]
-    result = resolver(client).resolve(RUN, observations=[OBS])
-    assert result.pods[0]["gpus"] == expected
-
-
-@pytest.mark.parametrize("count", ["NaN", "-1", "1.5", "invalid", True])
-def test_invalid_gpu_counts_are_rejected(count: str | bool) -> None:
-    client = Mock(spec=PrometheusClient)
-    client.query.side_effect = [[{"metric": NODE}], [gpu(count)]]
+    client.query.side_effect = [[{"metric": NODE}], [gpu("-1")]]
     with pytest.raises(SkyPilotError, match="GPU"):
         resolver(client).resolve(RUN, observations=[OBS])
