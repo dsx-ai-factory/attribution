@@ -9,7 +9,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from attribution_blueprint.connectors.execution_contexts.skypilot import SkyPilotClient
-from attribution_blueprint.connectors.execution_contexts.skypilot.client import QueueTask, SkyPilotError, utc_time
+from attribution_blueprint.connectors.execution_contexts.skypilot.client import (
+    LivePlacement,
+    QueueTask,
+    SkyPilotError,
+    utc_time,
+)
 
 from .attempts import Attempt, reconstruct
 
@@ -26,6 +31,7 @@ class DiscoveredAttempt:
     workspace: str
     region: str
     attempt: Attempt
+    task_name: str | None = None
 
     @property
     def execution_id(self) -> str:
@@ -33,11 +39,35 @@ class DiscoveredAttempt:
         return f"{self.source}-{self.job_id}-{self.attempt.attempt_id}"
 
 
+@dataclass(frozen=True)
+class PodObservation:
+    """A broker can retain this observation until the task's attempt closes."""
+
+    source: str
+    workspace: str
+    region: str
+    job_id: int
+    task_id: int
+    placement: LivePlacement
+
+    def belongs_to(self, run: DiscoveredAttempt) -> bool:
+        """Reject snapshots crossing a recovery, even when pod names are reused."""
+        return (
+            self.source == run.source
+            and self.workspace == run.workspace
+            and self.region == run.region
+            and self.job_id == run.job_id
+            and self.task_id == run.attempt.task_id
+            and run.attempt.start <= self.placement.started <= self.placement.finished < run.attempt.end
+        )
+
+
 class SkyPilotSourceAdapter:
     """Discover ended attempts for the polling broker using a scoped SkyPilot client.
 
     Use a unique source per control plane. Check discovery_incomplete before
-    advancing a checkpoint. A job's current node may belong to a later attempt.
+    advancing a checkpoint. Retain pod_observations from each successful
+    scan, including scans with no endings, for later placement resolution.
     """
 
     def __init__(self, *, source: str, client: SkyPilotClient) -> None:
@@ -47,6 +77,7 @@ class SkyPilotSourceAdapter:
         self.source = source
         self.client = client
         self.discovery_incomplete = False
+        self.pod_observations: tuple[PodObservation, ...] = ()
 
     def discover_by_ids(self, ids: list[str]) -> list[DiscoveredAttempt]:
         """Return retained completed attempts for the selected managed jobs."""
@@ -75,24 +106,41 @@ class SkyPilotSourceAdapter:
             return window is None or window[0] <= when < window[1]
 
         self.discovery_incomplete = True
+        self.pod_observations = ()
         cutoff = window[0] - _QUEUE_OVERLAP if window else None
-        tasks: defaultdict[int, set[int]] = defaultdict(set)
+        tasks: defaultdict[int, dict[int, QueueTask]] = defaultdict(dict)
         for row in rows:
             if cutoff is not None and row.end_at is not None and row.end_at < cutoff:
                 continue
-            tasks[row.job_id].add(row.task_id)
+            job_tasks = tasks[row.job_id]
+            if job_tasks.setdefault(row.task_id, row) != row:
+                raise SkyPilotError("Conflicting SkyPilot queue rows for one task")
 
         results: list[DiscoveredAttempt] = []
         incomplete = False
-        for job, task_ids in tasks.items():
-            history = reconstruct(self.client.get_job_events(job), task_ids=task_ids)
+        for job, job_tasks in tasks.items():
+            history = reconstruct(self.client.get_job_events(job), task_ids=job_tasks.keys())
             # Missing tasks have no timestamp to rule them out of this poll.
             if history.missing_tasks or any(in_window(when) for when in history.leading_ends):
                 incomplete = True
             for attempt in history.attempts:
                 if in_window(attempt.end):
+                    task = job_tasks[attempt.task_id]
                     results.append(
-                        DiscoveredAttempt(self.source, job, self.client.workspace, self.client.region, attempt)
+                        DiscoveredAttempt(
+                            self.source,
+                            job,
+                            self.client.workspace,
+                            self.client.region,
+                            attempt,
+                            task_name=task.task_name,
+                        )
                     )
+        self.pod_observations = tuple(
+            PodObservation(self.source, self.client.workspace, self.client.region, job, row.task_id, row.placement)
+            for job, job_tasks in tasks.items()
+            for row in job_tasks.values()
+            if row.placement is not None
+        )
         self.discovery_incomplete = incomplete
         return results

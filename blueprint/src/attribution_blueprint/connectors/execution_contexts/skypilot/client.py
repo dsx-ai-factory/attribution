@@ -72,7 +72,7 @@ def _request(path: str, body: dict[str, object] | None) -> object:
     return sky.get(common.get_request_id(response))
 
 
-def _queue_rows(request: Request, filters: Mapping[str, object]) -> Iterator[tuple[int, Row]]:
+def _queue_rows(request: Request, filters: Mapping[str, object]) -> Iterator[tuple[int, Row, datetime, datetime]]:
     """Validate each page against the controller's job or tree count.
 
     Parent links predate tree pagination. A separate jobs controller can
@@ -85,7 +85,9 @@ def _queue_rows(request: Request, filters: Mapping[str, object]) -> Iterator[tup
     page = 1
     total = None
     while True:
+        started = datetime.now(UTC)
         rows, count, *_ = cast(_QueuePage, request("/jobs/queue/v2", dict(filters, page=page, limit=_PAGE_SIZE)))
+        finished = datetime.now(UTC)
         if total is not None and count != total:
             raise SkyPilotQueueError("SkyPilot queue changed during pagination")
         total = count
@@ -99,10 +101,38 @@ def _queue_rows(request: Request, filters: Mapping[str, object]) -> Iterator[tup
             raise SkyPilotQueueError("Inconsistent SkyPilot queue page")
         seen_jobs.update(jobs)
         seen_roots.update(roots)
-        yield from members
+        for job, row in members:
+            yield job, row, started, finished
         if page * _PAGE_SIZE >= total:
             return
         page += 1
+
+
+@dataclass(frozen=True)
+class LivePlacement:
+    """Current Kubernetes metadata and the time bounds of its queue page read."""
+
+    started: datetime
+    finished: datetime
+    cluster_name: str | None
+    services: tuple[tuple[str, str], ...]
+
+
+def _live_placement(row: Row, started: datetime, finished: datetime) -> LivePlacement | None:
+    """Keep a complete service map or leave membership to historical evidence."""
+    if str(row.get("status")).removeprefix("ManagedJobStatus.") != "RUNNING":
+        return None
+    cluster = row.get("cluster_name_on_cloud")
+    name = cluster if isinstance(cluster, str) and cluster.strip() else None
+    services = row.get("internal_services")
+    if services is None or services == {}:
+        return LivePlacement(started, finished, name, ()) if name else None
+    if not isinstance(services, Mapping) or not all(
+        isinstance(pod, str) and pod.strip() and isinstance(host, str) and host.strip()
+        for pod, host in services.items()
+    ):
+        return None
+    return LivePlacement(started, finished, name, tuple(sorted(services.items())))
 
 
 @dataclass(frozen=True)
@@ -112,6 +142,8 @@ class QueueTask:
     job_id: int
     task_id: int
     end_at: datetime | None
+    task_name: str | None = None
+    placement: LivePlacement | None = None
 
 
 class SkyPilotClient:
@@ -149,7 +181,19 @@ class SkyPilotClient:
             refresh=False,
             all_users=True,
             skip_finished=False,
-            fields=["job_id", "root_job_id", "task_id", "cloud", "region", "workspace", "end_at"],
+            fields=[
+                "job_id",
+                "root_job_id",
+                "task_id",
+                "cloud",
+                "region",
+                "workspace",
+                "end_at",
+                "status",
+                "internal_services",
+                "cluster_name_on_cloud",
+                "task_name",
+            ],
             sort_by="job_id",
             sort_order="asc",
             infra_match=f"k8s/{self.region}",
@@ -159,7 +203,7 @@ class SkyPilotClient:
             filters["job_ids"] = sorted(selected)
         if submitted_before is not None:
             filters["submitted_before"] = submitted_before
-        for job, row in _queue_rows(self._request, filters):
+        for job, row, started, finished in _queue_rows(self._request, filters):
             if selected is not None and job not in selected:
                 continue
             # Older servers silently ignore infra_match. Regions can match across clouds.
@@ -170,6 +214,11 @@ class SkyPilotClient:
             ):
                 continue
             ended = row.get("end_at")
+            name = row.get("task_name")
             yield QueueTask(
-                job, numeric_id(row["task_id"]), None if ended in _UNFINISHED_END_TIMES else utc_time(ended)
+                job,
+                numeric_id(row["task_id"]),
+                None if ended in _UNFINISHED_END_TIMES else utc_time(ended),
+                name if isinstance(name, str) and name.strip() else None,
+                _live_placement(row, started, finished) if ended in _UNFINISHED_END_TIMES else None,
             )
