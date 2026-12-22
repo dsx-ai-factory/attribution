@@ -1,0 +1,224 @@
+{
+  "uid": "attribution-blueprint-passes",
+  "title": "Blueprint passes",
+  "description": "How the passes of each Blueprint configuration ended, from the pass metrics.",
+  "tags": ["attribution"],
+  "schemaVersion": 39,
+  "time": {"from": "now-24h", "to": "now"},
+  "refresh": "1m",
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {"text": "Attribution Prometheus", "value": "attribution-prometheus"}
+      },
+      {
+        "name": "job",
+        "label": "Job",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "${datasource}"},
+        "query": "label_values(attribution_pass_last_started_timestamp_seconds, job)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {"text": ["All"], "value": ["$__all"]}
+      },
+      {
+        "name": "installation",
+        "label": "Installation",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "${datasource}"},
+        "query": "label_values(attribution_pass_last_started_timestamp_seconds{job=~\"$job\"}, installation)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {"text": ["All"], "value": ["$__all"]}
+      },
+      {
+        "name": "config",
+        "label": "Configuration",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "${datasource}"},
+        "query": "label_values(attribution_pass_last_started_timestamp_seconds{job=~\"$job\",installation=~\"$installation\"}, config)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {"text": ["All"], "value": ["$__all"]}
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Latest pass",
+      "description": "How the last ended pass of each configuration ended: its status, [reason](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/operational_status.md#reason-codes) and stage, and the time since it ended. Open passes lists the passes that have not ended.",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 8},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - topk by (job, installation, config) (1, max by (job, installation, config, status, reason, stage) (last_over_time(attribution_pass_last_finished_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d])))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "s", "custom": {"minWidth": 100}},
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "status"},
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "succeeded": {"color": "green", "index": 0},
+                      "no_work": {"color": "green", "index": 1},
+                      "partial": {"color": "red", "index": 2},
+                      "failed": {"color": "red", "index": 3},
+                      "interrupted": {"color": "gray", "index": 4},
+                      "skipped": {"color": "gray", "index": 5}
+                    }
+                  }
+                ]
+              },
+              {"id": "custom.cellOptions", "value": {"type": "color-text"}}
+            ]
+          }
+        ]
+      },
+      "transformations": [{"id": "organize", "options": {"excludeByName": {"Time": true}, "indexByName": {"config": 0, "installation": 1, "job": 2, "status": 3, "reason": 4, "stage": 5, "Value": 6}, "renameByName": {"Value": "time since"}}}]
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Open passes",
+      "description": "Passes that have not ended, and the time since they started. Such a pass runs, hangs or was killed; BlueprintPassStale fires for a killed one.",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 0, "y": 8, "w": 24, "h": 6},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - (max by (job, installation, config) (last_over_time(attribution_pass_last_started_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d])) unless max by (job, installation, config) (last_over_time(attribution_pass_last_started_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d])) <= max by (job, installation, config) (last_over_time(attribution_pass_last_finished_timestamp_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d])))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "s"}
+      },
+      "transformations": [{"id": "organize", "options": {"excludeByName": {"Time": true}, "renameByName": {"Value": "open for"}}}]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Duration of the last pass",
+      "description": "Seconds from the start to the end of the last pass of each configuration that ended.",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 0, "y": 14, "w": 24, "h": 8},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (job, installation, config) (last_over_time(attribution_pass_last_duration_seconds{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d]))",
+          "legendFormat": "{{job}} {{installation}} {{config}}"
+        }
+      ],
+      "fieldConfig": {"defaults": {"unit": "s", "custom": {"lineInterpolation": "stepAfter"}}},
+      "options": {"legend": {"showLegend": true, "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"]}}
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Executions in the last pass",
+      "description": "The counts of the last pass of each configuration that ended. discovered is unknown when the discovery of that pass did not complete. [How to read them](https://github.com/dsx-ai-factory/attribution/blob/main/blueprint/docs/CONFIGURATION.md#pass-metrics).",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 0, "y": 22, "w": 24, "h": 12},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (job, installation, config) (last_over_time(attribution_contexts_discovered{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d]))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (job, installation, config) (last_over_time(attribution_contexts_started{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d]))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "C",
+          "expr": "max by (job, installation, config) (last_over_time(attribution_contexts_finished{outcome=\"attributed\",job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d]))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "D",
+          "expr": "max by (job, installation, config) (last_over_time(attribution_contexts_succeeded{job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d]))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "E",
+          "expr": "max by (job, installation, config) (last_over_time(attribution_contexts_finished{outcome=\"failed\",job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d]))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "F",
+          "expr": "max by (job, installation, config) (last_over_time(attribution_contexts_finished{outcome=\"conflicted\",job=~\"$job\",installation=~\"$installation\",config=~\"$config\"}[1d]))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "none", "custom": {"minWidth": 100}},
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "discovered"},
+            "properties": [
+              {"id": "mappings", "value": [{"type": "value", "options": {"-1": {"text": "unknown", "color": "gray", "index": 0}}}]},
+              {"id": "custom.cellOptions", "value": {"type": "color-text"}},
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "text"}}
+            ]
+          }
+        ]
+      },
+      "options": {"sortBy": [{"displayName": "discovered", "desc": false}]},
+      "transformations": [
+        {"id": "merge", "options": {}},
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {"Time": true},
+            "renameByName": {
+              "Value #A": "discovered",
+              "Value #B": "started",
+              "Value #C": "attributed",
+              "Value #D": "succeeded",
+              "Value #E": "failed",
+              "Value #F": "conflicted"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

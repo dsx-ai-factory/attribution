@@ -41,10 +41,15 @@ with a NetworkPolicy on shared clusters.
 The Collector runs one replica on purpose: totals live in its memory, so a
 restart starts them again, and replicas would split them. Refer to
 [the reference setup](../monitoring/README.md#collect-blueprint-metrics) for
-what the conversion can lose, and for the signals, their meaning and the
-[alerts](../monitoring/README.md#alert-on-blueprint-passes). Jobs
+what the conversion can lose, and for the signals, their meaning, the
+[alerts](../monitoring/README.md#alert-on-blueprint-passes) and the
+[dashboard](../monitoring/README.md#view-blueprint-passes). Jobs
 `attribution-service` and `attribution-collector` match that setup; the
-daemon's is `kubernetes-daemon`.
+daemon's is `kubernetes-daemon`. The Collector target has the fixed `instance`
+`attribution-collector` and no `pod` label, so a replaced pod keeps one series
+per configuration. After an upgrade from a chart without them, the
+[dashboard](../monitoring/README.md#view-blueprint-passes) can show the larger
+value of the old and the new series for up to a day.
 
 Removal: `helm uninstall` deletes only these objects. Metrics already in
 Prometheus and logs in Loki stay until their own retention removes them.

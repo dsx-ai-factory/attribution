@@ -1140,7 +1140,7 @@ def test_pass_metrics_carry_only_bounded_labels_and_no_identifier_or_unlabelled_
     assert [point.attributes for name in PASS_UNITS for point in _points(reader, name, installation="labels")] == [
         {**pass_labels, "status": "succeeded", "reason": "", "stage": ""},
         pass_labels,
-        {**pass_labels, "status": "succeeded"},
+        {**pass_labels, "status": "succeeded", "reason": "", "stage": ""},
         pass_labels,
         pass_labels,
         pass_labels,
@@ -1199,12 +1199,12 @@ def test_the_duration_gauge_of_a_pass_is_the_duration_ms_of_its_record_in_second
     assert [point.value for point in _points(reader, LAST_DURATION, installation="duration")] == [1.5]
 
 
-def test_a_pass_with_incomplete_discovery_shows_its_own_counts_and_no_discovered_count_of_an_earlier_pass(
+def test_a_pass_with_incomplete_discovery_shows_its_own_counts_and_an_unknown_discovered_count(
     cli_env, reader, tmp_path, mocker
 ):
     section = _reporting("incomplete-after")
     cli.main(_StubbedRun(mocker, tmp_path / "first", {"p": IDS}, section, _mixed_outcomes()).argv)
     cli.main(_StubbedRun(mocker, tmp_path / "second", {"p": WINDOW}, section, {"eca.discovery_incomplete": True}).argv)
 
-    shown = {"started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0}  # not the totals of both
+    shown = {"discovered": -1, "started": 1, "attributed": 1, "succeeded": 1, "failed": 0, "conflicted": 0}
     assert _counts_shown(reader, "incomplete-after") == shown
