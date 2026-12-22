@@ -15,6 +15,7 @@ from attribution_blueprint.connectors.execution_contexts.skypilot.client import 
     SkyPilotError,
     utc_time,
 )
+from attribution_blueprint.polling import DiscoveryBatch
 
 from .attempts import Attempt, reconstruct
 
@@ -78,6 +79,15 @@ class SkyPilotSourceAdapter:
         self.client = client
         self.discovery_incomplete = False
         self.pod_observations: tuple[PodObservation, ...] = ()
+
+    def scan(self, start: datetime, end: datetime) -> DiscoveryBatch[DiscoveredAttempt, PodObservation]:
+        """Snapshot the attempts and live pods from the same discovery call."""
+        attempts = self.discover_by_time_range(start, end)
+        return DiscoveryBatch(
+            attempts=tuple(attempts),
+            observations=self.pod_observations,
+            complete=not self.discovery_incomplete,
+        )
 
     def discover_by_ids(self, ids: list[str]) -> list[DiscoveredAttempt]:
         """Return retained completed attempts for the selected managed jobs."""
