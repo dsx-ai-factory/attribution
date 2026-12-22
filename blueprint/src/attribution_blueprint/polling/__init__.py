@@ -2,3 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Workload discovery for the polling broker."""
+
+from .runner import DiscoveryBatch, Poller, PollingSource
+
+__all__ = ["DiscoveryBatch", "Poller", "PollingSource"]
