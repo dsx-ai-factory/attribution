@@ -603,6 +603,17 @@ class EventStream:
         """Return a callable for adding events."""
         return self.add_event
 
+    def remove_observation_events(self, source: ObsSource) -> None:
+        """Remove this stream's events for a source before replaying its observation."""
+        self.flush()
+        self.execute(
+            """DELETE FROM events WHERE context_id = ? AND obs_context_id IN (
+                SELECT oc.id FROM observation_contexts oc
+                JOIN obs_sources os ON os.id = oc.source WHERE os.name = ?
+            )""",
+            [self.ctx_id, source.value],
+        )
+
     def query_raw(self, sql: str, params: list = []) -> list[tuple]:
         """Execute SQL query and return raw rows."""
         # Flush pending events to ensure query sees all events

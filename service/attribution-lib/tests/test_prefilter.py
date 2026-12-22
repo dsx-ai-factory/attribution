@@ -4,6 +4,7 @@
 import os
 import tempfile
 import textwrap
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,14 +13,55 @@ from attribution_lib.declarative.errors import RegistrationError
 from attribution_lib.declarative.loader import load_toml_rules
 from attribution_lib.exceptions import RuleIngestionError, UninitializedRuleEngineError
 from attribution_lib.observation.inbound import Source as ObservationSource
-from attribution_lib.prefilters import PreFilterSpec, register_pre_filter
-from attribution_lib.rules_engine import RuleLoader
+from attribution_lib.prefilters import AccumulatorOnly, PreFilterSpec, register_pre_filter
+from attribution_lib.rules_engine import RuleLoader, _apply_pre_filter
 
 
 @pytest.fixture
 def active_loader():
     with RuleLoader() as loader:
         yield loader
+
+
+class TestAccumulatorOnlyPrefilter:
+    @pytest.mark.parametrize("rejection", ["keyword", "callable", "tuple"])
+    @pytest.mark.parametrize("reject_first", [False, True])
+    def test_other_filters_can_still_reject_accumulator_candidates(self, rejection, reject_first):
+        entry = SimpleNamespace(body=lambda: "excluded error")
+
+        def candidate(entry, job):
+            return AccumulatorOnly(frozenset({"Traceback"}))
+
+        callables = [candidate]
+        excludes = {"excluded"} if rejection == "keyword" else set()
+        if rejection != "keyword":
+
+            def reject(entry, job):
+                return (True, []) if rejection == "tuple" else True
+
+            callables = [reject, candidate] if reject_first else [candidate, reject]
+        assert _apply_pre_filter(entry, None, excludes, {"error"}, callables) == (True, [], frozenset())
+
+    def test_candidate_does_not_contribute_include_keywords(self):
+        entry = SimpleNamespace(body=lambda: "error")
+        result = _apply_pre_filter(
+            entry, None, set(), {"error"}, [lambda entry, job: AccumulatorOnly(frozenset({"Traceback"}))]
+        )
+        assert result == (True, [], frozenset({"Traceback"}))
+
+    def test_multiple_filters_restrict_to_their_shared_accumulators(self):
+        entry = SimpleNamespace(body=lambda: "error")
+        result = _apply_pre_filter(
+            entry,
+            None,
+            set(),
+            {"error"},
+            [
+                lambda entry, job: AccumulatorOnly(frozenset({"Traceback", "Other"})),
+                lambda entry, job: AccumulatorOnly(frozenset({"Traceback"})),
+            ],
+        )
+        assert result == (True, [], frozenset({"Traceback"}))
 
 
 class TestPreFilterRegistration:
