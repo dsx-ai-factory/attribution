@@ -193,6 +193,10 @@ class InvalidRankError(UnknownResourceError):
         self.rank = rank
 
 
+class EventOperationError(AttributionError):
+    """Raised when an event operation is opened where it cannot run."""
+
+
 class AttributionStateError(AttributionError):
     """Base class for attribution state errors."""
 

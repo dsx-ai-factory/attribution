@@ -436,7 +436,7 @@ class Attributor:
         finally:
             stream.journal = None
 
-    def provenance(self) -> Optional[ProvenanceGraph]:
+    def provenance(self) -> ProvenanceGraph | None:
         """The provenance of the latest ``attribute()`` call, failed or not; None before the first call."""
         return store.graph(self.event_stream.conn, self.event_stream.ctx_id)
 

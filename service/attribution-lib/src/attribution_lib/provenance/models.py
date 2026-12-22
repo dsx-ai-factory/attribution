@@ -14,7 +14,6 @@ so walking them backwards answers "why does this exist" and forwards "what did i
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional
 
 
 class RunStatus(str, Enum):
@@ -30,9 +29,9 @@ class Artifact:
     """An evidence line or an event; ``event_type`` is None for evidence."""
 
     id: str
-    event_type: Optional[str]
-    observation_id: Optional[int]
-    line_num: Optional[int]
+    event_type: str | None
+    observation_id: int | None
+    line_num: int | None
 
 
 @dataclass(frozen=True)
@@ -41,7 +40,7 @@ class Operation:
 
     id: str
     action: str
-    rule: Optional[str]
+    rule: str | None
 
 
 @dataclass(frozen=True)
@@ -62,8 +61,8 @@ class ProvenanceGraph:
     """
 
     status: RunStatus
-    error: Optional[str]
-    unexplained_changes: Optional[int]
+    error: str | None
+    unexplained_changes: int | None
     artifacts: tuple[Artifact, ...]
     operations: tuple[Operation, ...]
     edges: tuple[Edge, ...]

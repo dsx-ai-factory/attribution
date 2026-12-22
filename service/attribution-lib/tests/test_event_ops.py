@@ -8,6 +8,7 @@ from datetime import datetime
 import pytest
 
 from attribution_lib.event_ops import operation
+from attribution_lib.exceptions import EventOperationError
 from attribution_lib.resources.resource_set import AllJobResources
 from attribution_lib.sources import Source
 from test_support.provenance import operate
@@ -39,7 +40,7 @@ def rows(stream):
 
 
 def test_operation_requires_an_executing_rule(stream) -> None:
-    with pytest.raises(RuntimeError, match="no executing rule"), operation(stream, "retire"):
+    with pytest.raises(EventOperationError, match="no executing rule"), operation(stream, "retire"):
         pass
 
 
@@ -77,7 +78,7 @@ def test_retire_leaves_other_streams_rows_with_the_same_id(event_manager, stream
 
 def test_operations_do_not_nest(stream, source) -> None:
     stream.add_event("T.a", {}, source(1))
-    with pytest.raises(RuntimeError, match="inside another"), operate(stream, "demote") as outer:
+    with pytest.raises(EventOperationError, match="inside another"), operate(stream, "demote") as outer:
         outer.retire("TRUE")
         with operate(stream, "demote"):
             pass

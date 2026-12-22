@@ -8,7 +8,7 @@ import tempfile
 import threading
 import weakref
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from enum import Enum, auto
 from multiprocessing.util import Finalize
 from pathlib import Path
@@ -86,7 +86,7 @@ def _translate_out_of_memory():
 
 
 @contextlib.contextmanager
-def atomic(conn: duckdb.DuckDBPyConnection):
+def atomic(conn: duckdb.DuckDBPyConnection) -> Iterator[None]:
     """Run a block of statements as one transaction, rolling back on any
     failure, including a failing `conn.commit()` itself, so a mid-block
     error can't leave a paired DROP/CREATE or DELETE/INSERT half-applied.
@@ -481,11 +481,11 @@ class EventStream:
         self._batch_size_threshold = 500  # Auto-flush after this many events
         # The rule or stage changing this stream's events now (set by the rule engines), and the journal
         # recording those changes during `attribute()`.
-        self.executing_rule: Optional[str] = None
-        self.journal: Optional["Journal"] = None
+        self.executing_rule: str | None = None
+        self.journal: "Journal | None" = None
 
     @contextlib.contextmanager
-    def executing(self, rule: str):
+    def executing(self, rule: str) -> Iterator[None]:
         """Name the rule or stage that operations opened inside this context belong to."""
         previous, self.executing_rule = self.executing_rule, rule
         try:

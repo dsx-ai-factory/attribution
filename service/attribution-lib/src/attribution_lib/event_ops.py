@@ -11,11 +11,13 @@ Operations do not nest: opening one inside another, or inside any transaction, r
 """
 
 import contextlib
-from typing import Any, Iterator, Sequence
+from collections.abc import Iterator, Sequence
+from typing import Any
 
 import duckdb
 
 from attribution_lib.events import EventStream, _translate_out_of_memory, atomic, execute_fetch_one
+from attribution_lib.exceptions import EventOperationError
 
 _ROWS = "_event_op_rows"
 
@@ -23,7 +25,7 @@ _ROWS = "_event_op_rows"
 class EventOperation:
     """One rule decision's changes to a stream's events. Create with :func:`operation`."""
 
-    def __init__(self, stream: EventStream, action: str, rule: str):
+    def __init__(self, stream: EventStream, action: str, rule: str) -> None:
         self._stream = stream
         self._conn = stream.conn
         self._action = action
@@ -50,13 +52,13 @@ class EventOperation:
 def operation(stream: EventStream, action: str) -> Iterator[EventOperation]:
     """Open an operation on ``stream``; all its changes commit or roll back together."""
     if stream.executing_rule is None:
-        raise RuntimeError("no executing rule: open operations inside EventStream.executing()")
+        raise EventOperationError("no executing rule: open operations inside EventStream.executing()")
     stream.flush()
     with contextlib.ExitStack() as stack:
         stack.enter_context(_translate_out_of_memory())
         try:
             stack.enter_context(atomic(stream.conn))
         except duckdb.TransactionException as e:
-            raise RuntimeError("cannot open an operation inside another operation or transaction") from e
+            raise EventOperationError("cannot open an operation inside another operation or transaction") from e
         yield EventOperation(stream, action, stream.executing_rule)
         stream.conn.execute(f"DROP TABLE IF EXISTS {_ROWS}")  # on failure the rollback drops it

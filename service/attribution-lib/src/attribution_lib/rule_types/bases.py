@@ -111,7 +111,7 @@ class LoaderBase(Generic[R]):
         return None
 
 
-def executing(stream: Optional[EventStream], rule: RuleId) -> contextlib.AbstractContextManager:
+def executing(stream: EventStream | None, rule: RuleId) -> contextlib.AbstractContextManager:
     """Name ``rule`` as the one changing ``stream`` while it runs; nothing to name without a stream."""
     return stream.executing(rule) if stream is not None else contextlib.nullcontext()
 

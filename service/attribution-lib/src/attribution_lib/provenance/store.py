@@ -14,8 +14,6 @@ edits or reactivates an extracted row breaks that; ``end`` counts it as unexplai
 Extraction lineage is not stored: the graph derives it from the extracted rows when read.
 """
 
-from typing import Optional
-
 import duckdb
 
 from attribution_lib.events import EventStream, _translate_out_of_memory, atomic
@@ -30,7 +28,7 @@ _DIGEST = (
 class Journal:
     """Records the operations of one ``attribute()`` call on one stream."""
 
-    def __init__(self, stream: EventStream):
+    def __init__(self, stream: EventStream) -> None:
         self._conn = stream.conn
         self._ctx = stream.ctx_id
         self._next_op = 1
@@ -60,7 +58,7 @@ def begin(stream: EventStream) -> Journal:
 
 
 @_translate_out_of_memory()
-def end(stream: EventStream, error: Optional[BaseException] = None) -> None:
+def end(stream: EventStream, error: BaseException | None = None) -> None:
     """End the stream's running call: record its last row, its outcome, and the changes it left unexplained.
 
     An unexplained change is a row the call added, an extracted row it retired that no operation targeted, or
@@ -134,7 +132,7 @@ def _forget(conn: duckdb.DuckDBPyConnection, context_id: int) -> None:
 
 
 @_translate_out_of_memory()
-def graph(conn: duckdb.DuckDBPyConnection, context_id: int) -> Optional[ProvenanceGraph]:
+def graph(conn: duckdb.DuckDBPyConnection, context_id: int) -> ProvenanceGraph | None:
     """The graph of the latest call on stream ``context_id``, or None if there is none."""
     run = conn.execute(
         "SELECT status, error, unexplained_changes, start_watermark, end_watermark FROM provenance_runs "
