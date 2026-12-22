@@ -23,13 +23,16 @@ def _make_extractor(name: str, regex: str, sources: frozenset = frozenset()) -> 
     )
 
 
-def _make_accumulator(name: str, regex: str, sources: frozenset = frozenset()) -> ExtractorAccumulatorRule:
+def _make_accumulator(
+    name: str, regex: str, sources: frozenset = frozenset(), body_patterns: tuple[str, ...] = ("body line",)
+) -> ExtractorAccumulatorRule:
     return ExtractorAccumulatorRule(
         name=name,
         author="test",
         location=RuleLocation("test.py", 1),
         match_re=regex,
         factory=lambda: None,
+        body_patterns=body_patterns,
         source_filters=sources,
     )
 
@@ -95,6 +98,15 @@ class TestExtractorHash:
 
         loader2 = RuleLoader()
         loader2.register_rule(_make_accumulator("r1", r"error", frozenset({ObservationSource.APPLOG})))
+
+        assert loader1.build().extractor_hash() != loader2.build().extractor_hash()
+
+    def test_accumulator_body_patterns_affect_hash(self):
+        loader1 = RuleLoader()
+        loader1.register_rule(_make_accumulator("r1", r"error", body_patterns=("frame from",)))
+
+        loader2 = RuleLoader()
+        loader2.register_rule(_make_accumulator("r1", r"error", body_patterns=("frame at",)))
 
         assert loader1.build().extractor_hash() != loader2.build().extractor_hash()
 
