@@ -157,6 +157,7 @@ _REFINER_ORDER = [
     "XidGenericCleanup",
     "Xid145RxpipePrivErrCascade",
     "ExternalTerminationCascade",
+    "PyxisErrorCleanup",
     "NodeOfflineXid145Cascade",
     "PmixCleanup",
     "NSConnectionLost",
@@ -2909,6 +2910,27 @@ def gb200_priority_root_cause(context: RefinerContext):
         for sym in all_symptoms:
             if sym not in matching_root_cause_symptoms:
                 symptoms.discard(sym)
+
+
+@refiner_def(name="PyxisErrorCleanup", author="NVIDIA Attribution team", priority=_priority("PyxisErrorCleanup"))
+def pyxis_error_cleanup(context: RefinerContext) -> None:
+    """Demote the generic Pyxis error when a primary failure survives cleanup.
+
+    Args:
+        context: The job symptoms and node attributions after teardown filtering.
+    """
+    symptoms = context.symptoms
+    if symptoms is None:
+        return
+    if (
+        "ext4 filesystem corruption" in symptoms
+        or "Node failure reported by slurm" in symptoms
+        or "pyxis: couldn't start container" in symptoms
+    ):
+        symptoms.discard("error: pyxis")
+        if context.my_bad_nodes is not None:
+            for _node, group in context.my_bad_nodes.symptom_groups():
+                group.discard("error: pyxis")
 
 
 # DAG cascade pruning — runs last, on the already-refined symptoms and my_bad_nodes
