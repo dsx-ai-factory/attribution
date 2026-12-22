@@ -20,7 +20,14 @@ It creates:
   Its Service is ClusterIP only.
 
 It needs the Prometheus Operator CRDs (Prometheus Operator 0.72 or later) and
-Prometheus 2.48 or later.
+Prometheus 2.48 or later. On your Prometheus resource, set
+`tsdb.outOfOrderTimeWindow` to at least `1m` and at least four times
+`collector.interval` (`1m` with the default;
+`prometheus.prometheusSpec.tsdb.outOfOrderTimeWindow` in kube-prometheus-stack),
+so it stores a late push. A window that is set but too short for the time the
+Collector shows a pushed sample (twice `collector.interval`, at least 30
+seconds) makes Prometheus fail whole Collector scrapes; refer to
+[the reference setup](../monitoring/README.md#collect-blueprint-metrics) for why.
 
 ```bash
 helm install attribution-monitoring blueprint/deploy/attribution-monitoring \
