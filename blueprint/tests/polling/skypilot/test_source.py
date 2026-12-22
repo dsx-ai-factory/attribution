@@ -3,7 +3,7 @@
 
 """Check polling broker discovery against synthetic job histories."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock, call
 from zoneinfo import ZoneInfo
 
@@ -11,10 +11,13 @@ import pytest
 
 from attribution_blueprint.connectors.execution_contexts.skypilot import SkyPilotClient
 from attribution_blueprint.connectors.execution_contexts.skypilot.client import (
+    LivePlacement,
+    QueueTask,
     Request,
     SkyPilotError,
     SkyPilotQueueError,
 )
+from attribution_blueprint.polling import Poller
 from attribution_blueprint.polling.skypilot import SkyPilotSourceAdapter
 
 WORKSPACES = {"ws-a": {"name": "research"}, "ws-b": {"name": "research-other"}}
@@ -347,3 +350,34 @@ def test_empty_source_cannot_produce_an_ambiguous_identity() -> None:
     with pytest.raises(SkyPilotError, match="source"):
         SkyPilotSourceAdapter(source=" ", client=client)
     request.assert_not_called()
+
+
+def test_poller_preserves_live_observations_through_an_incomplete_scan_and_recovery() -> None:
+    """A later scan with no service map must not erase an earlier batch."""
+    first_scan = datetime.fromtimestamp(995, UTC)
+    second_scan = datetime.fromtimestamp(997, UTC)
+    services = (("head", "head.work.svc.cluster.local"),)
+    client = Mock(spec=SkyPilotClient, workspace="research", region="test")
+    client.list_jobs.side_effect = [
+        [QueueTask(42, 0, None, placement=LivePlacement(first_scan, first_scan, None, services))],
+        [QueueTask(42, 0, None, placement=LivePlacement(second_scan, second_scan, None, services))],
+        [QueueTask(42, 0, END)],
+    ]
+    client.get_job_events.side_effect = [[EVENTS[3]], [], EVENTS]
+    source = SkyPilotSourceAdapter(source="example", client=client)
+    commit = Mock()
+    start = datetime.fromtimestamp(990, UTC)
+    poller = Poller(source=source, commit=commit, start=start, interval=timedelta(seconds=1))
+    poller.poll_once(first_scan)
+    poller.poll_once(second_scan)
+    poller.poll_once(END)
+    (active, first), (partial, held), (closed, final) = [entry.args for entry in commit.call_args_list]
+    assert active.complete and not active.attempts
+    assert not partial.complete and partial.observations
+    assert first == held == first_scan
+    assert final == END and closed.complete and not closed.observations
+    (attempt,) = closed.attempts
+    assert attempt.attempt.state == "RECOVERING"
+    assert active.observations[0].belongs_to(attempt)
+    assert partial.observations[0].belongs_to(attempt)
+    assert client.get_job_events.call_args_list == [call(42)] * 3
