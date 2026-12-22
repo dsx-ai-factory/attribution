@@ -3,6 +3,13 @@
 
 """SkyPilot source for the polling broker."""
 
-from .source import DiscoveredAttempt, SkyPilotSourceAdapter
+from .placement import AttemptPlacement, SkyPilotPlacementResolver
+from .source import DiscoveredAttempt, PodObservation, SkyPilotSourceAdapter
 
-__all__ = ["DiscoveredAttempt", "SkyPilotSourceAdapter"]
+__all__ = [
+    "AttemptPlacement",
+    "DiscoveredAttempt",
+    "PodObservation",
+    "SkyPilotPlacementResolver",
+    "SkyPilotSourceAdapter",
+]
