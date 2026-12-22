@@ -127,7 +127,7 @@ def test_run_to_react_resolves_exact_catalog_fallbacks(tmp_path, symptom, catalo
     assert card["catalogId"] == catalog_id
     assert card["action"] != ""
     assert card["supportDetails"] != []
-    assert card["severity"] is not None
+    assert card["severity"] is None
     if catalog_id == "nvrx-ft-launcher-exit-0":
         run = replace(run, outcome="Pass")
         run.raw_result["verdict"]["attribution_outcome"] = "Pass"
