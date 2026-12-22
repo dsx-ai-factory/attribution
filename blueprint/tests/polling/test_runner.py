@@ -135,6 +135,33 @@ def test_run_captures_short_lived_pod_on_the_retry_tick() -> None:
     assert stop.wait.call_args_list == [call(30)] * 3
 
 
+def test_run_samples_cutoff_after_a_slow_write_retry() -> None:
+    source = Mock(spec=PollingSource)
+    source.scan.side_effect = [EMPTY, LIVE]
+    commit = Mock(side_effect=TimeoutError)
+    poller = Poller(source=source, commit=commit, start=START, interval=INTERVAL)
+    with pytest.raises(TimeoutError):
+        poller.poll_once(FIRST)
+
+    stop = Mock(spec=Event)
+    stop.is_set.return_value = False
+    stop.wait.return_value = True
+    after_retry = SECOND + timedelta(seconds=4)
+    with patch("attribution_blueprint.polling.runner.datetime") as clock:
+        clock.now.return_value = SECOND
+
+        def slow_write(batch: DiscoveryBatch, checkpoint: datetime) -> None:
+            clock.now.return_value = after_retry
+
+        commit.side_effect = slow_write
+        poller.run(stop, retry_on=(TimeoutError,))
+
+    # A job submitted during the retry is visible only with the later cutoff.
+    assert source.scan.call_args_list == [call(START, FIRST), call(FIRST, after_retry)]
+    commit.assert_called_with(LIVE, after_retry)
+    assert poller.checkpoint == after_retry
+
+
 def test_stop_during_retry_prevents_a_new_scan() -> None:
     source = Mock(spec=PollingSource)
     source.scan.return_value = LIVE
@@ -151,6 +178,7 @@ def test_stop_during_retry_prevents_a_new_scan() -> None:
     with patch("attribution_blueprint.polling.runner.datetime") as clock:
         clock.now.return_value = SECOND
         poller.run(stop, retry_on=(TimeoutError,))
+        clock.now.assert_not_called()
     assert poller.checkpoint == FIRST
     source.scan.assert_called_once_with(START, FIRST)
 

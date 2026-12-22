@@ -81,11 +81,18 @@ class Poller(Generic[_Attempt, _Observation]):
         self._pending = None
 
     def poll_once(self, end: datetime, *, stop: Event | None = None) -> None:
-        """Retry a pending write, then scan the current window unless stopping."""
-        end = assert_aware(end, "end").astimezone(UTC)
+        """Retry a pending write, then scan up to the caller's fixed cutoff."""
+        self._poll(end=assert_aware(end, "end").astimezone(UTC), stop=stop)
+
+    def _poll(self, *, end: datetime | None, stop: Event | None) -> None:
         if self._pending is not None:
             self._write(*self._pending)
-        if end <= self._checkpoint or (stop is not None and stop.is_set()):
+        if stop is not None and stop.is_set():
+            return
+        # Live discovery must include jobs submitted while the write was retrying.
+        if end is None:
+            end = datetime.now(UTC)
+        if end <= self._checkpoint:
             return
         start = self._checkpoint - min(self._overlap, self._checkpoint - self._start)
         batch = self._source.scan(start, end)
@@ -95,7 +102,7 @@ class Poller(Generic[_Attempt, _Observation]):
         """Poll immediately, then wait between scans. Only retry explicitly selected errors."""
         while not stop.is_set():
             try:
-                self.poll_once(datetime.now(UTC), stop=stop)
+                self._poll(end=None, stop=stop)
             except retry_on as error:
                 # Exception messages and traceback locals may contain workload data.
                 stage = "write" if self._pending is not None else "scan"
