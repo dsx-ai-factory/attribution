@@ -396,7 +396,9 @@ with operation(event_stream, "demote") as op:
     op.retire(where_sql, params)  # deactivate the matching active events
 ```
 
-All changes in an operation commit or roll back together, and operations do not nest. The engine records which rule is running, so the operation does not name it. Opening an operation outside a running rule raises an error; code that runs outside the engines wraps it in `EventStream.executing(rule)`. A rule that writes events another way, such as through `EventStream.execute`, still works, but its changes have no recorded origin: the `attribute()` call counts them as unexplained changes.
+All changes in an operation commit or roll back together. Opening an operation inside another one raises an error and rolls back the outer one. The engine records which rule is running, so the operation does not name it. Opening an operation outside a running rule raises an error; code that runs outside the engines wraps it in `EventStream.executing(rule)`.
+
+Rules only add events or retire them; they never delete an event or change one in place. The next `attribute()` call undoes this one by deleting the rows it added and reactivating the rows it retired (see [Undoing an `attribute()` call](#undoing-an-attribute-call)), so it cannot restore a deleted or edited row. A rule that writes events another way, such as through `EventStream.execute`, still works, but its changes have no recorded origin, and the `attribute()` call counts them as unexplained changes: rows added or retired outside an operation, retired rows reactivated, and, as one more change, any deleted or edited extracted rows.
 
 ### Refiner
 
@@ -455,7 +457,7 @@ Outcome is intended to convey a category (or multiple categories) for the attrib
 
 ### Undoing an `attribute()` call
 
-The [Ingest-Attribution Cycle](#ingest-attribution-cycle) process is made possible by careful handling of the event table during the attribution process. Ingestion only appends, and an `attribute()` call only inserts rows and retires existing ones. So each call records the stream's highest event id when it begins and ends, and which rows were already inactive. The next `attribute()` undoes the previous call exactly: it deletes the rows that call inserted and reactivates the rows it retired. Undoing a call touches only its own stream's rows.
+The [Ingest-Attribution Cycle](#ingest-attribution-cycle) process is made possible by careful handling of the event table during the attribution process. Ingestion only appends, and an `attribute()` call only inserts rows and retires existing ones. So each call records the stream's highest event id when it begins and ends, and which rows were already inactive. The next `attribute()` undoes the previous call exactly: it deletes the rows that call inserted and reactivates the rows it retired. A call that deletes, edits or reactivates an extracted row breaks this: its provenance counts the change as unexplained, and the undo cannot reverse it. Undoing a call touches only its own stream's rows.
 
 Until the next call, the stream holds the working events from the latest `attribute()` call, which is what that call's provenance reads. This is also true after a failed call: its changes stay, and its provenance is kept with the error. Rows that `ingest()` adds afterwards stay outside that provenance and survive the undo. If a call could not record its end (for example, recording the failure also failed), `ingest()` first fixes that end at the stream's current highest event id, so the rows it adds are never taken for the call's.
 

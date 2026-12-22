@@ -254,7 +254,7 @@ CREATE INDEX idx_events_ctx_timestamp ON events(context_id, timestamp);
 -- Provenance of the latest attribute() call on each stream; see attribution_lib.provenance.store.
 CREATE TABLE provenance_runs (
     context_id INTEGER PRIMARY KEY, status VARCHAR NOT NULL, error VARCHAR,
-    start_watermark BIGINT NOT NULL, end_watermark BIGINT, unexplained_changes BIGINT
+    start_watermark BIGINT NOT NULL, end_watermark BIGINT, unexplained_changes BIGINT, extraction_digest UBIGINT
 );
 CREATE TABLE provenance_operations (
     context_id INTEGER NOT NULL, id BIGINT NOT NULL, action VARCHAR NOT NULL, rule VARCHAR NOT NULL

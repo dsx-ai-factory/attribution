@@ -7,11 +7,13 @@ A rule opens an operation naming the action. The rule or stage making the change
 (:meth:`EventStream.executing`), which the rule engines set around each rule. Inside the operation the rule calls
 :meth:`EventOperation.retire`. The event change and, during ``attribute()``, its record in the stream's journal
 commit in one transaction. Without a journal the event change is the same and nothing else is written.
-Operations do not nest: opening one inside another fails to begin its transaction.
+Operations do not nest: opening one inside another, or inside any transaction, raises and rolls back the outer one.
 """
 
 import contextlib
 from typing import Any, Iterator, Sequence
+
+import duckdb
 
 from attribution_lib.events import EventStream, _translate_out_of_memory, atomic, execute_fetch_one
 
@@ -50,6 +52,11 @@ def operation(stream: EventStream, action: str) -> Iterator[EventOperation]:
     if stream.executing_rule is None:
         raise RuntimeError("no executing rule: open operations inside EventStream.executing()")
     stream.flush()
-    with _translate_out_of_memory(), atomic(stream.conn):
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(_translate_out_of_memory())
+        try:
+            stack.enter_context(atomic(stream.conn))
+        except duckdb.TransactionException as e:
+            raise RuntimeError("cannot open an operation inside another operation or transaction") from e
         yield EventOperation(stream, action, stream.executing_rule)
         stream.conn.execute(f"DROP TABLE IF EXISTS {_ROWS}")  # on failure the rollback drops it

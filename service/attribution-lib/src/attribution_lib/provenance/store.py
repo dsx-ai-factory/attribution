@@ -6,10 +6,11 @@
 Tables live on the EventManager's connection and are keyed by the stream's context id. Like the manager, they
 are used by one thread at a time.
 
-Each call records the stream's highest event id when it starts and ends (its watermarks), and the rows that
-were already inactive when it started. Extracted rows, at or below the start, never change except that the call
-may retire them; the call's own rows lie between the watermarks. So undoing the call is exact: delete its rows
-and reactivate the extracted rows that it retired.
+Each call records the stream's highest event id when it starts and ends (its watermarks), the rows that were
+already inactive when it started, and a digest of the extracted rows. Extracted rows, at or below the start,
+never change except that the call may retire them; the call's own rows lie between the watermarks. So undoing
+the call is exact: delete its rows and reactivate the extracted rows that it retired. A call that deletes,
+edits or reactivates an extracted row breaks that; ``end`` counts it as unexplained, since undo cannot repair it.
 Extraction lineage is not stored: the graph derives it from the extracted rows when read.
 """
 
@@ -19,6 +20,11 @@ import duckdb
 
 from attribution_lib.events import EventStream, _translate_out_of_memory, atomic
 from attribution_lib.provenance.models import Artifact, Edge, Operation, ProvenanceGraph, RunStatus
+
+# Every column of an extracted row but its status, which the call may change; used over the stream's events.
+_DIGEST = (
+    "bit_xor(hash(id, event_type, timestamp, line_num, source_datum, source_rule, resources, obs_context_id, payload))"
+)
 
 
 class Journal:
@@ -42,7 +48,7 @@ def begin(stream: EventStream) -> Journal:
     with _translate_out_of_memory(), atomic(stream.conn):
         _undo(stream.conn, stream.ctx_id)
         stream.conn.execute(
-            "INSERT INTO provenance_runs SELECT ?, ?, NULL, coalesce(max(id), 0), NULL, NULL "
+            f"INSERT INTO provenance_runs SELECT ?, ?, NULL, coalesce(max(id), 0), NULL, NULL, {_DIGEST} "
             "FROM events WHERE context_id = ?",
             [stream.ctx_id, RunStatus.RUNNING.value, stream.ctx_id],
         )
@@ -57,19 +63,23 @@ def begin(stream: EventStream) -> Journal:
 def end(stream: EventStream, error: Optional[BaseException] = None) -> None:
     """End the stream's running call: record its last row, its outcome, and the changes it left unexplained.
 
-    An unexplained change is a row the call added, or an extracted row it retired that no operation targeted.
-    A row already inactive when the call started is not a change.
+    An unexplained change is a row the call added, an extracted row it retired that no operation targeted, or
+    an extracted row it reactivated. Deleting or editing extracted rows counts as one more, since the digest
+    shows only that they changed. A row already inactive when the call started is not a change.
     """
     stream.flush()
     stream.conn.execute(
-        """
+        f"""
         UPDATE provenance_runs r SET status = $status, error = $error, end_watermark = w.last,
             unexplained_changes = w.unexplained
         FROM (SELECT coalesce(max(e.id), 0) AS last, count(*) FILTER (
-                  e.id > run.start_watermark OR e.status = 0
+                  e.id > run.start_watermark
+                  OR e.status = 0
                       AND e.id NOT IN (SELECT event_id FROM provenance_inputs WHERE context_id = $ctx)
                       AND e.id NOT IN (SELECT event_id FROM provenance_inactive WHERE context_id = $ctx)
-              ) AS unexplained
+                  OR e.status = 1 AND e.id IN (SELECT event_id FROM provenance_inactive WHERE context_id = $ctx)
+              ) + ({_DIGEST} FILTER (e.id <= run.start_watermark)
+                   IS DISTINCT FROM any_value(run.extraction_digest))::INT AS unexplained
               FROM events e, provenance_runs run WHERE e.context_id = $ctx AND run.context_id = $ctx) w
         WHERE r.context_id = $ctx
         """,

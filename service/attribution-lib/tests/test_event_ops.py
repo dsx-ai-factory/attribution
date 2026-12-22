@@ -5,7 +5,6 @@
 
 from datetime import datetime
 
-import duckdb
 import pytest
 
 from attribution_lib.event_ops import operation
@@ -76,6 +75,10 @@ def test_retire_leaves_other_streams_rows_with_the_same_id(event_manager, stream
     assert [row[2] for row in rows(other)] == [1]
 
 
-def test_operations_do_not_nest(stream) -> None:
-    with pytest.raises(duckdb.TransactionException), operate(stream, "demote"), operate(stream, "demote"):
-        pass
+def test_operations_do_not_nest(stream, source) -> None:
+    stream.add_event("T.a", {}, source(1))
+    with pytest.raises(RuntimeError, match="inside another"), operate(stream, "demote") as outer:
+        outer.retire("TRUE")
+        with operate(stream, "demote"):
+            pass
+    assert stream.query_raw("SELECT status FROM events") == [(1,)]  # the outer operation rolled back

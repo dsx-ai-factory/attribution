@@ -100,6 +100,24 @@ def test_changes_without_an_operation_are_counted(stream, add) -> None:
     assert not any(e.target == written for e in g.edges)
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "DELETE FROM events WHERE id = $a",
+        "UPDATE events SET source_rule = (SELECT id FROM rules WHERE name = 'r2') WHERE id = $a",
+        "UPDATE events SET status = 1 WHERE id = $retired",
+    ],
+    ids=["deleted", "edited in place", "reactivated"],
+)
+def test_extracted_rows_deleted_edited_or_reactivated_are_unexplained(stream, add, change) -> None:
+    """Undo cannot restore these changes, so the call counts them even though no row was added or retired."""
+    a, retired = add("T.a", 1), add("T.a", 2)
+    stream.execute("UPDATE events SET status = 0 WHERE id = ?", [retired])
+    with recording(stream):
+        stream.conn.execute(change, {k: v for k, v in {"a": a, "retired": retired}.items() if f"${k}" in change})
+    assert graph(stream).unexplained_changes == 1
+
+
 def test_consumed_node_attributions_stay_as_inactive_rows(stream, add, simple_job_factory) -> None:
     consumed = add("Attribution.node.bad", 1, payload={"node": "n1", "symptom": "S"})
     kept = add("Attribution.node.bad", 2, payload={"node": "n1"})
