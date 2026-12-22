@@ -71,15 +71,14 @@ def end(stream: EventStream, error: Optional[BaseException] = None) -> None:
     stream.conn.execute(
         f"""
         UPDATE provenance_runs r SET status = $status, error = $error, end_watermark = w.last,
-            unexplained_changes = w.unexplained
+            unexplained_changes = w.changed + (w.digest IS DISTINCT FROM r.extraction_digest)::INT
         FROM (SELECT coalesce(max(e.id), 0) AS last, count(*) FILTER (
                   e.id > run.start_watermark
                   OR e.status = 0
                       AND e.id NOT IN (SELECT event_id FROM provenance_inputs WHERE context_id = $ctx)
                       AND e.id NOT IN (SELECT event_id FROM provenance_inactive WHERE context_id = $ctx)
                   OR e.status = 1 AND e.id IN (SELECT event_id FROM provenance_inactive WHERE context_id = $ctx)
-              ) + ({_DIGEST} FILTER (e.id <= run.start_watermark)
-                   IS DISTINCT FROM any_value(run.extraction_digest))::INT AS unexplained
+              ) AS changed, {_DIGEST} FILTER (e.id <= run.start_watermark) AS digest
               FROM events e, provenance_runs run WHERE e.context_id = $ctx AND run.context_id = $ctx) w
         WHERE r.context_id = $ctx
         """,

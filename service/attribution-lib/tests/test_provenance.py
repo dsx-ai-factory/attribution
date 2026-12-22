@@ -118,6 +118,15 @@ def test_extracted_rows_deleted_edited_or_reactivated_are_unexplained(stream, ad
     assert graph(stream).unexplained_changes == 1
 
 
+@pytest.mark.parametrize("extracted", [1, 0], ids=["last row deleted", "always empty"])
+def test_a_stream_left_empty_still_compares_its_digest(stream, add, extracted) -> None:
+    for line in range(extracted):
+        add("T.a", line)
+    with recording(stream):
+        stream.execute("DELETE FROM events")
+    assert graph(stream).unexplained_changes == extracted
+
+
 def test_consumed_node_attributions_stay_as_inactive_rows(stream, add, simple_job_factory) -> None:
     consumed = add("Attribution.node.bad", 1, payload={"node": "n1", "symptom": "S"})
     kept = add("Attribution.node.bad", 2, payload={"node": "n1"})
