@@ -4,10 +4,11 @@
 from typing import Protocol
 
 from attribution_blueprint import mca_registry as _registry
+from attribution_blueprint.connectors import EvidenceCollector
 from attribution_blueprint.types import ExecutionContext, Observation, Source
 
 
-class MetricsConnector(Protocol):
+class MetricsConnector(EvidenceCollector, Protocol):
     @property
     def source(self) -> Source: ...
 

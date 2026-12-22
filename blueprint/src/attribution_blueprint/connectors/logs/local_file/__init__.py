@@ -104,6 +104,10 @@ class LocalFileLogConnector:
         self._templates = list(log_path_templates)
         self._source = source
         self._max_bytes = parse_size(max_bytes_per_file) if max_bytes_per_file is not None else None
+        # collect() sets only truncated, when it cuts a file to max_bytes_per_file. It does not report a skipped or
+        # failed read, so not_queried and first_failure keep their values.
+        self.not_queried, self.truncated = False, False
+        self.first_failure: Exception | None = None
 
     @property
     def source(self) -> Source:
@@ -130,6 +134,7 @@ class LocalFileLogConnector:
         # attribution_lib has paths that crash on them.
         assert_aware(context["start_time"], "start_time")
         assert_aware(context["end_time"], "end_time")
+        self.truncated = False
         if self._source in _PER_NODE_SOURCES:
             return self._collect_syslog(context)
         observations: list[Observation] = []
@@ -412,6 +417,7 @@ class LocalFileLogConnector:
                     logger.debug(
                         f"local_file: {path} is {filesize}B > cap {self._max_bytes}B, reading last {self._max_bytes}B"
                     )
+                    self.truncated = True
                     start = filesize - self._max_bytes
                     if path.suffix == ".jsonl":
                         # The tail usually starts mid-record, and that fragment would fail JSON
