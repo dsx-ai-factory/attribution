@@ -39,6 +39,7 @@ class History:
     open_runs: dict[int, datetime] = field(default_factory=dict)
     unmatched_ends: int = 0
     leading_ends: list[datetime] = field(default_factory=list)
+    ambiguous_ends: list[datetime] = field(default_factory=list)
     missing_tasks: set[int] = field(default_factory=set)
 
     def close_run(self, task: int, when: datetime, state: str, code: str | None) -> None:
@@ -48,7 +49,9 @@ class History:
             self.unmatched_ends += 1
             return
         if when <= start:
-            raise SkyPilotError("Ambiguous SkyPilot execution interval")
+            # Keep validating later events, but never publish a zero-length run.
+            self.ambiguous_ends.append(when)
+            return
         self.attempts.append(Attempt(task, start, when, state, code))
 
 

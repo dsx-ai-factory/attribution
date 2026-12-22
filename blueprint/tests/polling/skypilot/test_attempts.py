@@ -141,8 +141,10 @@ def test_invalid_status_code_is_rejected() -> None:
 
 def test_ambiguous_interval_cannot_be_published() -> None:
     """A single instant does not establish an execution interval."""
-    with pytest.raises(SkyPilotError, match="Ambiguous"):
-        reconstruct([event(1, "CANCELLED", None), event(1, "RUNNING")])
+    history = reconstruct([event(1, "CANCELLED", None), event(1, "RUNNING")])
+    assert history.attempts == []
+    assert history.open_runs == {}
+    assert history.ambiguous_ends == [datetime.fromtimestamp(1, UTC)]
 
 
 @pytest.mark.parametrize("state", ["CANCELLED", "FAILED_CONTROLLER"])

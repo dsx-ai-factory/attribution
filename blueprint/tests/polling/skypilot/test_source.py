@@ -73,6 +73,60 @@ def test_discovery_failure_marks_results_incomplete():
     assert source.discovery_incomplete
 
 
+@pytest.mark.parametrize("state", ["CANCELLED", "FAILED_CONTROLLER"])
+def test_ambiguous_job_does_not_abort_discovery_of_other_jobs(state: str) -> None:
+    rows = [TASK, dict(TASK, job_id=43), dict(TASK, job_id=44)]
+    ambiguous = [dict(task_id=None, timestamp=1000, new_status=state), EVENTS[1]]
+    source = adapter(Mock(side_effect=[WORKSPACES, (rows, 3), EVENTS[2:], ambiguous, EVENTS[2:]]))
+
+    runs = source.discover_by_time_range(START, END)
+    assert [run.job_id for run in runs] == [42, 44]
+    assert source.discovery_incomplete
+
+
+def test_id_discovery_skips_ambiguous_job_and_returns_healthy_job() -> None:
+    rows = [TASK, dict(TASK, job_id=43)]
+    ambiguous = [dict(EVENTS[0], timestamp=1000), EVENTS[1], *EVENTS[2:]]
+    source = adapter(Mock(side_effect=[WORKSPACES, (rows, 2), ambiguous, EVENTS[:2]]))
+    (run,) = source.discover_by_ids(["42", "43"])
+    assert run.job_id == 43
+    assert source.discovery_incomplete
+
+
+@pytest.mark.parametrize(
+    "when, expected",
+    [pytest.param(998, False, id="before"), pytest.param(999, True, id="start"), pytest.param(1001, False, id="end")],
+)
+def test_ambiguous_end_only_holds_its_own_window(when: int, expected: bool) -> None:
+    events = [dict(EVENTS[2], timestamp=when), dict(EVENTS[1], timestamp=when)]
+    source = adapter(Mock(side_effect=[WORKSPACES, ([TASK], 1), events]))
+    assert source.discover_by_time_range(START, END) == []
+    assert source.discovery_incomplete is expected
+
+
+def test_old_ambiguity_preserves_later_attempt_for_same_job() -> None:
+    events = [*EVENTS[:2], dict(EVENTS[2], timestamp=998), dict(EVENTS[1], timestamp=998)]
+    source = adapter(Mock(side_effect=[WORKSPACES, ([TASK], 1), events]))
+    (run,) = source.discover_by_time_range(START, datetime.fromtimestamp(1002, UTC))
+    assert run.attempt.state == "FAILED"
+    assert not source.discovery_incomplete
+
+
+def test_ambiguous_interval_does_not_hide_malformed_event() -> None:
+    events = [dict(EVENTS[0], code=123), dict(EVENTS[2], timestamp=1000), EVENTS[1]]
+    source = adapter(Mock(side_effect=[WORKSPACES, ([TASK], 1), events]))
+    with pytest.raises(SkyPilotError, match="status code"):
+        source.discover_by_ids(["42"])
+    assert source.discovery_incomplete
+
+
+def test_history_request_error_still_aborts_discovery() -> None:
+    source = adapter(Mock(side_effect=[WORKSPACES, ([TASK], 1), SkyPilotError("unavailable")]))
+    with pytest.raises(SkyPilotError, match="unavailable"):
+        source.discover_by_time_range(START, END)
+    assert source.discovery_incomplete
+
+
 def test_missing_history_is_incomplete_and_next_success_resets_flag():
     source = adapter(Mock(side_effect=[WORKSPACES, ([TASK], 1), [], WORKSPACES, ([TASK], 1), EVENTS]))
     assert source.discover_by_ids(["42"]) == []
@@ -128,6 +182,57 @@ def test_poll_with_missing_task_history_stays_incomplete() -> None:
     source = adapter(Mock(side_effect=[WORKSPACES, (rows, 1), EVENTS]))
     (run,) = source.discover_by_time_range(START, END)
     assert run.attempt.task_id == 0
+    assert source.discovery_incomplete
+
+
+@pytest.mark.parametrize("terminal_task", [0, None], ids=["task", "job"])
+def test_delayed_cancellation_keeps_window_open_until_retry(terminal_task: int | None) -> None:
+    """The queue can report an end before the cancellation is visible in history."""
+    queue = ([dict(TASK, end_at=1000)], 1)
+    running = dict(task_id=0, timestamp=990, new_status="RUNNING")
+    cancelled = dict(task_id=terminal_task, timestamp=1000, new_status="CANCELLED")
+    request = Mock(side_effect=[WORKSPACES, queue, [running], WORKSPACES, queue, [cancelled, running]])
+    source = adapter(request)
+
+    assert source.discover_by_time_range(START, END) == []
+    assert source.discovery_incomplete
+
+    (run,) = source.discover_by_time_range(START, datetime.fromtimestamp(1010, UTC))
+    assert run.attempt.state == "CANCELLED"
+    assert run.attempt.end == datetime.fromtimestamp(1000, UTC)
+    assert not source.discovery_incomplete
+
+
+@pytest.mark.parametrize(
+    "end_at, expected",
+    [
+        pytest.param(None, False, id="still-running"),
+        pytest.param(998, False, id="before-window"),
+        pytest.param(999, True, id="at-start"),
+        pytest.param(1001, False, id="at-end"),
+    ],
+)
+def test_open_run_only_holds_the_window_containing_its_queue_end(end_at: int | None, expected: bool) -> None:
+    rows = [dict(TASK, end_at=end_at)]
+    source = adapter(Mock(side_effect=[WORKSPACES, (rows, 1), [EVENTS[3]]]))
+    assert source.discover_by_time_range(START, END) == []
+    assert source.discovery_incomplete is expected
+
+
+def test_finished_task_does_not_mark_running_sibling_incomplete() -> None:
+    rows = [dict(TASK, end_at=1000), dict(TASK, task_id=1)]
+    events = [dict(EVENTS[0], timestamp=1000), dict(EVENTS[3], task_id=1), EVENTS[3]]
+    source = adapter(Mock(side_effect=[WORKSPACES, (rows, 1), events]))
+    (run,) = source.discover_by_time_range(START, END)
+    assert run.attempt.task_id == 0
+    assert not source.discovery_incomplete
+
+
+def test_conflicting_queue_end_times_stop_discovery() -> None:
+    rows = [TASK, dict(TASK, end_at=1000)]
+    source = adapter(Mock(side_effect=[WORKSPACES, (rows, 1), [EVENTS[3]]]))
+    with pytest.raises(SkyPilotError, match="Conflicting"):
+        source.discover_by_time_range(START, END)
     assert source.discovery_incomplete
 
 

@@ -8,6 +8,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from loguru import logger
+
 from attribution_blueprint.connectors.execution_contexts.skypilot import SkyPilotClient
 from attribution_blueprint.connectors.execution_contexts.skypilot.client import QueueTask, SkyPilotError, utc_time
 
@@ -76,19 +78,28 @@ class SkyPilotSourceAdapter:
 
         self.discovery_incomplete = True
         cutoff = window[0] - _QUEUE_OVERLAP if window else None
-        tasks: defaultdict[int, set[int]] = defaultdict(set)
+        tasks: defaultdict[int, dict[int, QueueTask]] = defaultdict(dict)
         for row in rows:
             if cutoff is not None and row.end_at is not None and row.end_at < cutoff:
                 continue
-            tasks[row.job_id].add(row.task_id)
+            job_tasks = tasks[row.job_id]
+            if job_tasks.setdefault(row.task_id, row) != row:
+                raise SkyPilotError("Conflicting SkyPilot queue rows for one task")
 
         results: list[DiscoveredAttempt] = []
         incomplete = False
-        for job, task_ids in tasks.items():
-            history = reconstruct(self.client.get_job_events(job), task_ids=task_ids)
+        for job, job_tasks in tasks.items():
+            history = reconstruct(self.client.get_job_events(job), task_ids=job_tasks.keys())
             # Missing tasks have no timestamp to rule them out of this poll.
             if history.missing_tasks or any(in_window(when) for when in history.leading_ends):
                 incomplete = True
+            if any(in_window(when) for when in history.ambiguous_ends):
+                logger.warning("Skipping SkyPilot job {} with an ambiguous execution interval", job)
+                incomplete = True
+                continue
+            # The queue can report an end before the corresponding event is visible.
+            queue_ends = (job_tasks[task_id].end_at for task_id in history.open_runs)
+            incomplete = incomplete or any(end_at is not None and in_window(end_at) for end_at in queue_ends)
             for attempt in history.attempts:
                 if in_window(attempt.end):
                     results.append(
