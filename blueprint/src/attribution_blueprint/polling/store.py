@@ -47,7 +47,7 @@ CREATE INDEX IF NOT EXISTS poll_pending ON poll_outbox(scope, sequence) WHERE de
 
 
 class PollingStateError(BlueprintComponentError):
-    """An operation would violate the checkpoint or delivery contract."""
+    """The polling store rejected its configuration or a state operation."""
 
 
 @dataclass(frozen=True)
@@ -79,8 +79,9 @@ class SQLitePollingStore(Generic[_Attempt, _Observation]):
         execution_id: Callable[[_Attempt], str],
         observation_key: Callable[[_Observation], str],
     ) -> None:
+        """Open or create the SQLite database and initialize polling tables for the given scope."""
         if not scope.strip() or str(path) in ("", ":memory:"):
-            raise ValueError("A polling scope and persistent SQLite path are required")
+            raise PollingStateError("A polling scope and persistent SQLite path are required")
         self._scope = scope
         self._path = Path(path).absolute()
         self._attempt = TypeAdapter(attempt_type)
@@ -151,7 +152,7 @@ class SQLitePollingStore(Generic[_Attempt, _Observation]):
     def pending(self, *, limit: int = 100, after: int = 0) -> list[PendingAttempt[_Attempt]]:
         """Page past unresolved attempts without acknowledging them. Restart each pass at zero."""
         if limit <= 0:
-            raise ValueError("limit must be positive")
+            raise PollingStateError("limit must be positive")
         with self._connection() as db:
             rows = db.execute(
                 """SELECT sequence, execution_id, attempt, event FROM poll_outbox
@@ -166,7 +167,7 @@ class SQLitePollingStore(Generic[_Attempt, _Observation]):
     def prepare(self, execution_id: str, event: bytes) -> None:
         """Persist the exact event before sending. A retry must use identical bytes."""
         if not isinstance(event, bytes) or not event:
-            raise ValueError("Expected nonempty event bytes")
+            raise PollingStateError("Expected nonempty event bytes")
         with self._connection() as db:
             updated = db.execute(
                 """UPDATE poll_outbox SET event = ? WHERE scope = ? AND execution_id = ?

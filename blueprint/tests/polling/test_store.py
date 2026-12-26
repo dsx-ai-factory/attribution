@@ -126,16 +126,38 @@ def test_coexisting_scopes_have_independent_progress_and_delivery(tmp_path: Path
     assert left.pending()[0].event == b"event"
 
 
-def test_invalid_state_inputs(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="persistent"):
+def test_store_rejects_in_memory_database() -> None:
+    with pytest.raises(PollingStateError, match="persistent"):
         store(Path(":memory:"))
+
+
+def test_store_rejects_blank_scope(tmp_path: Path) -> None:
+    with pytest.raises(PollingStateError, match="scope"):
+        store(tmp_path / "state.db", scope=" ")
+
+
+def test_commit_rejects_blank_execution_id_without_advancing_checkpoint(tmp_path: Path) -> None:
     db = store(tmp_path / "state.db")
     with pytest.raises(sqlite3.IntegrityError):
         db.commit(DiscoveryBatch((" ",), (), complete=True), START)
     assert db.checkpoint() is None
+
+
+def test_commit_rejects_naive_checkpoint(tmp_path: Path) -> None:
+    db = store(tmp_path / "state.db")
     with pytest.raises(ValueError, match="tz-aware"):
         db.commit(LIVE, START.replace(tzinfo=None))
-    with pytest.raises(ValueError, match="limit"):
-        db.pending(limit=0)
-    with pytest.raises(ValueError, match="empty"):
+
+
+@pytest.mark.parametrize("limit", [0, -1], ids=["zero", "negative"])
+def test_pending_rejects_nonpositive_limit(tmp_path: Path, limit: int) -> None:
+    db = store(tmp_path / "state.db")
+    with pytest.raises(PollingStateError, match="limit"):
+        db.pending(limit=limit)
+
+
+def test_prepare_rejects_empty_event(tmp_path: Path) -> None:
+    db = store(tmp_path / "state.db")
+    db.commit(DONE, START)
+    with pytest.raises(PollingStateError, match="empty"):
         db.prepare("first", b"")

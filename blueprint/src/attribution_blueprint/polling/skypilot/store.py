@@ -15,6 +15,7 @@ class SkyPilotPollingStore(SQLitePollingStore[DiscoveredAttempt, PodObservation]
     """Keep snapshots from separate tasks and control planes isolated."""
 
     def __init__(self, path: Path, *, source: SkyPilotSourceAdapter) -> None:
+        """Bind the SQLite store to the source's SkyPilot control plane, workspace and region."""
         self._identity = (source.source, source.client.workspace, source.client.region)
         super().__init__(
             path,
