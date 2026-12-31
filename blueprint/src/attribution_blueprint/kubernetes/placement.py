@@ -99,52 +99,56 @@ class PodPlacementLookup:
     def _resolve(self, names: Set[str], members: Mapping[str, str]) -> tuple[PlacedPod, ...]:
         if self.window is None or not names or not all(name.strip() for name in names):
             return ()
-        selector = _matcher("uid", members) if members else _matcher("pod", names)
-        if self.created_since is not None:
-            current = self._created_since(selector, names, members, self.created_since)
-            if not current or (not members and set(current.values()) != names):
+        if members and self.created_since is not None:
+            members = self._created_since(members, self.created_since)
+            if not members:
                 return ()
-            members = current
-            names = set(current.values())
-            selector = _matcher("uid", members)
+            names = set(members.values())
         if members and len(names) != len(members):
             return ()
-        pods = self._pods(selector, names, members)
+        pods = self._pods(names, members)
         if not pods:
             return ()
         self._add_gpu_requests(pods)
         return tuple(pods[uid] for uid in sorted(pods))
 
     def _created_since(
-        self, selector: str, names: Set[str], members: Mapping[str, str], boundary: float
+        self, members: Mapping[str, str], boundary: float, *, names: Set[str] | None = None
     ) -> dict[str, str]:
         """A terminating pod can still be scraped after its replacement starts."""
+        selector = _matcher("pod", names) if names else _matcher("uid", members)
         rows = self.client.query(
             name="kubernetes_pod_created",
             query=self.samples(f"kube_pod_created{{{self.scope},{selector}}}"),
             timestamp=self.timestamp,
             raise_on_status=True,
         )
-        births: dict[str, tuple[str, float]] = {}
+        births: dict[str, float] = {}
         for row in rows:
             labels = row.get("metric") or {}
             uid, name = labels.get("uid"), labels.get("pod")
-            if not self.in_scope(labels) or name not in names or (members and members.get(uid) != name):
+            if not self.in_scope(labels) or (names and name not in names):
                 continue
-            if not isinstance(uid, str) or not uid.strip():
-                return {}
+            if not names and uid not in members:
+                continue
             created = _creation_time(row.get("value"))
             # A creation second straddling the recovery is ambiguous.
             if created is None or created < boundary < created + 1:
                 return {}
-            if births.setdefault(uid, (name, created)) != (name, created):
+            # A current UID seen only in creation data also makes the name ambiguous.
+            if uid not in members:
+                if created >= boundary:
+                    return {}
+                continue
+            if members[uid] != name or births.setdefault(uid, created) != created:
                 return {}
-        if members and births.keys() != members.keys():
+        if births.keys() != members.keys():
             return {}
-        return {uid: name for uid, (name, created) in births.items() if created >= boundary}
+        return {uid: members[uid] for uid, created in births.items() if created >= boundary}
 
-    def _pods(self, selector: str, names: Set[str], members: Mapping[str, str]) -> dict[str, PlacedPod]:
+    def _pods(self, names: Set[str], members: Mapping[str, str]) -> dict[str, PlacedPod]:
         """Require one UID and one node for each expected name inside the attempt."""
+        selector = _matcher("uid", members) if members else _matcher("pod", names)
         rows = self.client.query(
             name="kubernetes_pod_info",
             query=self.samples(f'kube_pod_info{{{self.scope},{selector},node!=""}}'),
@@ -162,6 +166,12 @@ class PodPlacementLookup:
             pod = PlacedPod(pod_uid=uid, pod_name=name, node_name=node, source="prometheus", gpus=None)
             if pods.setdefault(uid, pod) != pod:
                 return {}
+        if pods and not members and self.created_since is not None:
+            # A service name can span multiple UIDs. Discover them from pod
+            # info first so missing creation samples cannot hide a replacement.
+            candidates = {uid: pod["pod_name"] for uid, pod in pods.items()}
+            current = self._created_since(candidates, self.created_since, names=names)
+            pods = {uid: pods[uid] for uid in current}
         if len(pods) != len(names) or {pod["pod_name"] for pod in pods.values()} != names:
             return {}
         return pods

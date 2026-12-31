@@ -115,32 +115,67 @@ def after_recovery(client: PrometheusClient) -> PodPlacementLookup:
     )
 
 
+@pytest.mark.parametrize("missing", ["creation", "placement", "neither"])
+def test_reused_name_requires_one_verified_current_uid(missing: str) -> None:
+    client = Mock(spec=PrometheusClient)
+    replacement = dict(NODE, uid="replacement", node="gpu-2")
+
+    def query(*, name, **kwargs):
+        if name == "kubernetes_pod_info":
+            return [{"metric": NODE}] if missing == "placement" else [{"metric": NODE}, {"metric": replacement}]
+        if name == "kubernetes_pod_created":
+            rows = [{"metric": POD, "value": [105, "95"]}]
+            if missing != "creation":
+                rows.append({"metric": replacement, "value": [105, "99"]})
+            return rows
+        return [gpu("8")]
+
+    client.query.side_effect = query
+    assert after_recovery(client).by_name({"head"}) == ()
+    assert [call.kwargs["name"] for call in client.query.call_args_list] == [
+        "kubernetes_pod_info",
+        "kubernetes_pod_created",
+    ]
+
+
 @pytest.mark.parametrize("value", [None, [105, "invalid"], [105, "NaN"], [105, "90"], [105, "111"], [105, "89"]])
 def test_unverified_or_prior_pod_is_never_used_after_recovery(value) -> None:
     client = Mock(spec=PrometheusClient)
-    client.query.return_value = [{"metric": POD, "value": value}]
+    client.query.side_effect = [[{"metric": NODE}], [{"metric": POD, "value": value}]]
     assert not after_recovery(client).by_name({"head"})
-    client.query.assert_called_once()
+    assert client.query.call_count == 2
 
 
 def test_missing_or_conflicting_creation_metadata_leaves_all_pods_unresolved() -> None:
     client = Mock(spec=PrometheusClient)
     head = {"metric": POD, "value": [105, "95"]}
-    client.query.return_value = [head, dict(head, metric=dict(WORKER, namespace="other"))]
+    client.query.side_effect = [
+        [head, dict(head, metric=dict(WORKER, namespace="other"))],
+        [{"metric": NODE}, {"metric": WORKER}],
+        [head],
+        [head, dict(head, value=[105, "96"])],
+        [{"metric": NODE}],
+        [dict(head, metric=dict(POD, uid=""))],
+    ]
     assert not after_recovery(client).by_uid({"a": "head", "b": "worker"})
     assert not after_recovery(client).by_name({"head", "worker"})
-    client.query.return_value = [head, dict(head, value=[105, "96"])]
     assert not after_recovery(client).by_uid({"a": "head"})
-    client.query.return_value = [dict(head, metric=dict(POD, uid=""))]
     assert not after_recovery(client).by_name({"head"})
 
 
-def test_only_the_new_uid_survives_name_reuse_across_recovery() -> None:
+@pytest.mark.parametrize("by_name", [False, True], ids=["known-uids", "service-name"])
+def test_only_the_new_uid_survives_name_reuse_across_recovery(by_name: bool) -> None:
     client = Mock(spec=PrometheusClient)
     old = {"metric": dict(POD, uid="old"), "value": [105, "89"]}
     new = {"metric": POD, "value": [105, "91"]}
-    client.query.side_effect = [[old, new, new], [{"metric": NODE}], [gpu("8")]]
-    pods = after_recovery(client).by_uid({"a": "head", "old": "head"})
+    births = [old, new, new, dict(new, metric=WORKER)]
+    if by_name:
+        # A stale UID can have a creation record but no placement in this window.
+        client.query.side_effect = [[{"metric": NODE}], births, [gpu("8")]]
+        pods = after_recovery(client).by_name({"head"})
+    else:
+        client.query.side_effect = [births, [{"metric": NODE}], [gpu("8")]]
+        pods = after_recovery(client).by_uid({"a": "head", "old": "head"})
     assert [(p["pod_uid"], p["gpus"]) for p in pods] == [("a", 8)]
 
 

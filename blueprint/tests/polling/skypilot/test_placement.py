@@ -133,8 +133,8 @@ def test_recovery_uses_distinct_pod_uids_in_separate_attempt_windows() -> None:
     client.query.side_effect = [
         [{"metric": NODE}],
         [gpu("8")],
-        [{"metric": dict(POD, uid="c"), "value": [125, "115"]}],
         [{"metric": dict(NODE, uid="c", node="gpu-2")}],
+        [{"metric": dict(POD, uid="c"), "value": [125, "115"]}],
         [gpu("4", uid="c", node="gpu-2")],
     ]
     lookup = resolver(client)
@@ -149,8 +149,9 @@ def test_recovery_uses_distinct_pod_uids_in_separate_attempt_windows() -> None:
     queries = [call.kwargs["query"] for call in client.query.call_args_list]
     assert 'pod=~"head"' in queries[0]
     assert 'uid=~"a"' in queries[1]
-    assert "kube_pod_created" in queries[2]
-    assert 'uid=~"c"' in queries[3] and 'uid=~"c"' in queries[4]
+    assert 'pod=~"head"' in queries[2]
+    assert "kube_pod_created" in queries[3]
+    assert 'pod=~"head"' in queries[3] and 'uid=~"c"' in queries[4]
     assert all("[9999ms] @ 109.999" in query for query in queries[:2])
     assert all("[9999ms] @ 129.999" in query for query in queries[2:])
 
