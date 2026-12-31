@@ -3,6 +3,7 @@
 
 """SkyPilot source for the polling broker."""
 
+from .events import build_completion_event
 from .placement import AttemptPlacement, SkyPilotPlacementResolver
 from .source import DiscoveredAttempt, PodObservation, SkyPilotSourceAdapter
 
@@ -12,4 +13,5 @@ __all__ = [
     "PodObservation",
     "SkyPilotPlacementResolver",
     "SkyPilotSourceAdapter",
+    "build_completion_event",
 ]
