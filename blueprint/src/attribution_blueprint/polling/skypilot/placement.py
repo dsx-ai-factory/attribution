@@ -53,6 +53,7 @@ class SkyPilotPlacementResolver:
             namespace=self.namespace,
             start=run.attempt.start,
             end=run.attempt.end,
+            created_since=run.attempt.recovery_at,
         )
         if lookup.window is None:
             return None
@@ -96,7 +97,7 @@ class SkyPilotPlacementResolver:
             matchers = ",".join(f"{key}={promql_string(value)}" for key, value in identity.items())
             rows = self.client.query(
                 name=f"skypilot_{metric}",
-                query=f"last_over_time({metric}{{{lookup.scope},{matchers}}}{lookup.window})",
+                query=lookup.samples(f"{metric}{{{lookup.scope},{matchers}}}"),
                 timestamp=lookup.timestamp,
                 raise_on_status=True,
             )
