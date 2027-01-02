@@ -1301,11 +1301,10 @@ class TestPyxisSymptomFiltering:
             f"'pyxis: couldn't start container' should be discarded: {list(result.symptoms())}"
         )
 
-    def test_generic_symptoms_preserved_without_pyxis_specific_errors(
+    def test_container_start_failure_discards_generic_pyxis_error(
         self, event_stream, core_test_job_info, source_set_factory
     ):
-        """Test that generic symptoms are preserved when specific pyxis errors are absent."""
-        # Create symptoms without specific pyxis errors
+        """Discard the generic Pyxis error and preserve the container-start failure."""
         bad_nodes = JobNodeAttributions()
         bad_nodes.add("test-node-001", source_set_factory("No such file or directory"))
         bad_nodes.add("test-node-001", source_set_factory("error: pyxis"))
@@ -1317,13 +1316,10 @@ class TestPyxisSymptomFiltering:
             my_bad_nodes=bad_nodes,
         )
 
-        # Verify symptoms are preserved when specific pyxis errors are absent
         assert any("No such file or directory" in s for s in result.symptoms()), (
             f"'No such file or directory' should be preserved: {list(result.symptoms())}"
         )
-        assert any("error: pyxis" in s for s in result.symptoms()), (
-            f"'error: pyxis' should be preserved: {list(result.symptoms())}"
-        )
+        assert "error: pyxis" not in result
         assert any("pyxis: couldn't start container" in s for s in result.symptoms()), (
             f"'pyxis: couldn't start container' should be preserved: {list(result.symptoms())}"
         )
