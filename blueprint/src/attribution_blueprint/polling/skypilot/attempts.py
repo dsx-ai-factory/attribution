@@ -28,7 +28,7 @@ class Attempt:
         A controller can repeat RUNNING. Retention can move the first visible
         marker forward while the same closing event remains available.
         """
-        return f"t{self.task_id}-e{self.end:%Y%m%dT%H%M%S%fZ}"
+        return f"t{self.task_id}-e{utc_time(self.end):%Y%m%dT%H%M%S%fZ}"
 
 
 @dataclass
