@@ -1317,6 +1317,11 @@ reads `namespace` and `pod_names` from the execution context and runs
 context's `pod_nodes` mapping (pod name to node). The Kueue adapter populates all
 three fields.
 
+A pod name can be used again after its pod is deleted. When the context's
+`pod_placements` give the UID of a pod, the connector first runs
+`kubectl get pod`. If the live pod has another UID, the connector does not read
+its logs and counts the pod as a failed read.
+
 ```toml
 [log.applog]
 component = "kubectl_logs"
@@ -1344,7 +1349,7 @@ Fields:
 | `previous`            | No       | `false`         | Read logs from a previous container instance.                                                    |
 | `since_context_start` | No       | `false`         | Add `--since-time` using the execution context start time.                                       |
 | `max_bytes_per_pod`   | No       | `16MB`          | Tail cap applied to each pod log: a positive integer byte count or a size string such as `16MB`. |
-| `timeout_seconds`     | No       | `60`            | Timeout for each `kubectl logs` command.                                                         |
+| `timeout_seconds`     | No       | `60`            | Timeout for each `kubectl` command.                                                              |
 
 
 `timestamps`, `previous`, and `since_context_start` accept TOML booleans, or
@@ -1548,7 +1553,7 @@ count once per client call.
 | `kubernetes_daemon` | `/v1/placements` or `/v1/history` |
 | `kubernetes` | HTTP method, such as `GET` |
 | `slurm` | Command name `sacct` |
-| `kubectl_logs` | Command name `logs` |
+| `kubectl_logs` | Command name `get` or `logs` |
 | `attribution_service` | Client method: `create_attributor`, `ingest_observation`, `get_attribution`, or `delete_attributor` |
 | `kafka` | `produce` |
 

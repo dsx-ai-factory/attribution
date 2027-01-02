@@ -18,13 +18,17 @@ retention, or admin ``kubectl delete pod`` removes the pod object,
 ``kubectl logs`` returns ``NotFound``. The connector counts that pod as a
 failed read, like a pod whose ``kubectl logs`` fails or times out; the same
 pod-GC limitation documented for the kueue ECA's node attribution applies here.
+
+A pod name can be used again once its pod is deleted, and ``kubectl logs``
+takes only the name. When the context's ``pod_placements`` give the UID of a
+pod, the connector first checks that the live pod has that UID.
 """
 
 from __future__ import annotations
 
 import re
 import subprocess
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from datetime import timezone
 
@@ -153,6 +157,18 @@ def _exit_error(
     return KubectlLogsConnectionError(cause) if match[1] in _UNAVAILABLE_REASONS else KubectlLogsRuntimeError(cause)
 
 
+def _pod_uids(context: ExecutionContext) -> dict[str, set[str]]:
+    """Return the known UIDs of the context's pods by pod name.
+
+    A name has several UIDs when its pod was deleted and created again within the context.
+    """
+    uids: dict[str, set[str]] = defaultdict(set)
+    for placement in context.get("pod_placements") or []:
+        if placement.get("pod_uid"):
+            uids[placement["pod_name"]].add(placement["pod_uid"])
+    return uids
+
+
 def _tail_bytes(body: str, cap: int) -> str:
     """Keep only the trailing `cap` bytes of `body`. Crash symptoms
     (CUDA errors, NCCL aborts, OOM kills) typically land near the end of
@@ -172,8 +188,10 @@ class KubectlLogsConnector:
     ``kubectl logs`` fails or times out, including a pod already deleted,
     produces a warning and counts as a failed read. With ``previous``, a pod
     with no previous container is read with no logs. ``context["pod_nodes"]``
-    (pod -> node) stamps each entry with the node it came from. The kueue ECA
-    populates all three.
+    (pod -> node) stamps each entry with the node it came from.
+    ``context["pod_placements"]`` gives the pods' UIDs: a live pod with another
+    UID than its name has there is a newer pod, and counts as a failed read.
+    The kueue ECA populates all four.
     """
 
     def __init__(
@@ -220,7 +238,8 @@ class KubectlLogsConnector:
                 the API server, or the server answers ServiceUnavailable or TooManyRequests.
             KubectlLogsTimeoutError: When every pod's read times out.
             KubectlLogsRuntimeError: When every pod's read fails for another cause, such as a deleted
-                pod, or when the pods fail with causes of different types above.
+                pod or a name that a newer pod reuses, or when the pods fail with causes of different
+                types above.
         """
         # Naive datetimes would break --since-time rendering, and the
         # service rejects naive observations anyway. Fail at the
@@ -240,12 +259,15 @@ class KubectlLogsConnector:
             return []
 
         pod_nodes: dict[str, str] = context.get("pod_nodes") or {}
+        pod_uids = _pod_uids(context)
         observations: list[Observation] = []
         issues: Counter[str] = Counter()
         failure_types: set[type[Exception]] = set()
         pods_read = 0
         for pod in pod_names:
             try:
+                if pod in pod_uids:
+                    self._check_pod_uid(pod, namespace, pod_uids[pod])
                 body = self._read_pod_logs(pod, namespace, context)
             except _READ_ERRORS as error:
                 issues[str(error)] += 1
@@ -274,13 +296,16 @@ class KubectlLogsConnector:
 
     # --- private kubectl plumbing -----------------------------------------
 
-    def _build_argv(self, pod: str, namespace: str, context: ExecutionContext) -> list[str]:
+    def _cluster_argv(self) -> list[str]:
         argv: list[str] = [self._kubectl_path]
         if self._kubeconfig:
             argv += ["--kubeconfig", self._kubeconfig]
         if self._context:
             argv += ["--context", self._context]
-        argv += ["logs", pod, "-n", namespace]
+        return argv
+
+    def _build_argv(self, pod: str, namespace: str, context: ExecutionContext) -> list[str]:
+        argv = [*self._cluster_argv(), "logs", pod, "-n", namespace]
         if self._container:
             argv += ["-c", self._container]
         else:
@@ -296,11 +321,34 @@ class KubectlLogsConnector:
             argv += [f"--since-time={start.strftime('%Y-%m-%dT%H:%M:%SZ')}"]
         return argv
 
+    def _check_pod_uid(self, pod: str, namespace: str, uids: set[str]) -> None:
+        """Check that the live pod is one of the context's pods, not a newer one with the same name.
+
+        Raises:
+            KubectlLogsRuntimeError: When the live pod has none of `uids`. The errors of `_run` apply too.
+        """
+        command = f"kubectl get pod {pod} -n {namespace}"
+        argv = [*self._cluster_argv(), "get", "pod", pod, "-n", namespace, "-o", "jsonpath={.metadata.uid}"]
+        if self._run("get", argv, command) not in uids:
+            error = KubectlLogsRuntimeError("name reused by a newer pod")
+            logger.warning(f"kubectl_logs: `{command}` {error}")
+            raise error
+
     def _read_pod_logs(self, pod: str, namespace: str, context: ExecutionContext) -> str:
-        """Return the pod's `kubectl logs` stdout, or an empty string when it has no previous container.
+        """Return the pod's `kubectl logs` stdout, or an empty string when it has no previous container."""
+        argv = self._build_argv(pod, namespace, context)
+        return self._run("logs", argv, f"kubectl logs {pod} -n {namespace}")
+
+    def _run(self, operation: str, argv: list[str], command: str) -> str:
+        """Run a kubectl command and return its stdout, or an empty string when the pod has no previous container.
 
         The message of an error raised here, which the warning repeats, keeps at most the
         Kubernetes reason from kubectl's error text.
+
+        Args:
+            operation: The kubectl command name that labels the request metrics.
+            argv: The command line to run.
+            command: The text that names the command in the log messages.
 
         Raises:
             KubectlLogsPermissionError: When the API server forbids the read, kubectl is not logged in
@@ -310,9 +358,8 @@ class KubectlLogsConnector:
             KubectlLogsTimeoutError: When the command times out.
             KubectlLogsRuntimeError: When the command fails for another cause.
         """
-        argv = self._build_argv(pod, namespace, context)
         try:
-            with track("kubectl_logs", "logs") as call:
+            with track("kubectl_logs", operation) as call:
                 result = subprocess.run(
                     argv,
                     check=True,
@@ -323,15 +370,13 @@ class KubectlLogsConnector:
                 call.response_bytes = len(result.stdout.encode())
         except subprocess.CalledProcessError as e:
             if _NO_PREVIOUS_CONTAINER_RE.search(e.stderr or ""):
-                logger.info(f"kubectl_logs: `kubectl logs {pod} -n {namespace}` found no previous container")
+                logger.info(f"kubectl_logs: `{command}` found no previous container")
                 return ""
             error = _exit_error(e)
-            logger.warning(f"kubectl_logs: `kubectl logs {pod} -n {namespace}` {error}")
+            logger.warning(f"kubectl_logs: `{command}` {error}")
             raise error from e
         except subprocess.TimeoutExpired as e:
-            logger.warning(
-                f"kubectl_logs: `kubectl logs {pod} -n {namespace}` timed out after {self._timeout_seconds}s"
-            )
+            logger.warning(f"kubectl_logs: `{command}` timed out after {self._timeout_seconds}s")
             raise KubectlLogsTimeoutError(f"timed out after {self._timeout_seconds}s") from e
         return result.stdout or ""
 
