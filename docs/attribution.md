@@ -139,6 +139,7 @@ classDiagram
     class ExtractorAccumulatorRule {
         match_re
         factory
+        body_patterns
         source_filters
     }
     class FilterRule {

@@ -378,7 +378,7 @@ class TestNcclWatchdogAccumulator:
         """NcclWatchdogAccumulator emits NCCLWatchdog.report for stack trace lines."""
         stack_log = [
             "[rank0]:[E118 15:31:43.493196954 ProcessGroupNCCL.cpp:603] Stack trace of the failed collective:",
-            "#0 at /redacted_path/6c8972f9:603",
+            "#0 forward from /a/b.py:603",
         ]
         result = app_tst_bldr(big_jobinfo, stack_log)
         nccl_data = NcclWatchdogParseState.collect(result.event_stream)
@@ -389,12 +389,12 @@ class TestNcclWatchdogAccumulator:
     def test_deduplicates_identical_stack_traces(self, app_tst_bldr, big_jobinfo):
         """Same stack trace from multiple ranks is grouped into one entry."""
         log = """[rank0]:[E118 15:31:43.493196954 ProcessGroupNCCL.cpp:603] Stack trace of the failed collective:
-#0 at /redacted_path/6c8972f9:603
-#1 at /redacted_path/6c8972f9:1234
+#0 forward from /a/b.py:603
+#1 backward from /a/b.py:1234
 
 [rank1]:[E118 15:31:44.123456789 ProcessGroupNCCL.cpp:603] Stack trace of the failed collective:
-#0 at /redacted_path/6c8972f9:603
-#1 at /redacted_path/6c8972f9:1234
+#0 forward from /a/b.py:603
+#1 backward from /a/b.py:1234
 """.split("\n")
         result = app_tst_bldr(big_jobinfo, log)
         nccl_data = NcclWatchdogParseState.collect(result.event_stream)[0]
@@ -406,12 +406,12 @@ class TestNcclWatchdogAccumulator:
     def test_separates_different_stack_traces(self, app_tst_bldr, big_jobinfo):
         """Different stack traces from different ranks produce separate entries."""
         log = """[rank0]:[E118 15:31:43.493196954 ProcessGroupNCCL.cpp:603] Stack trace of the failed collective:
-#0 at /redacted_path/6c8972f9:603
-#1 at /redacted_path/6c8972f9:1234
+#0 forward from /a/b.py:603
+#1 backward from /a/b.py:1234
 
 [rank1]:[E118 15:31:44.123456789 ProcessGroupNCCL.cpp:603] Stack trace of the failed collective:
-#0 at /redacted_path/6c8972f9:777
-#1 at /redacted_path/6c8972f9:888
+#0 forward from /a/b.py:777
+#1 backward from /a/b.py:888
 """.split("\n")
         result = app_tst_bldr(big_jobinfo, log)
         nccl_data = NcclWatchdogParseState.collect(result.event_stream)[0]
@@ -424,39 +424,39 @@ class TestNcclWatchdogAccumulator:
     def test_stack_trace_tolerates_noise(self, app_tst_bldr, big_jobinfo):
         """Non-stack lines between stack lines don't break trace collection."""
         log = """[rank0]:[E118 15:31:43.493196954 ProcessGroupNCCL.cpp:603] Stack trace of the failed collective:
-#0 at /redacted_path/6c8972f9:603
+#0 forward from /a/b.py:603
 Some other log line
-#1 at /redacted_path/6c8972f9:1234
+#1 backward from /a/b.py:1234
 Another log line
-#2 at /redacted_path/111b1ae2(+0x12ab56) [0x7f8b4f12ab56]
+#2 step from /a/c.py:42
 """.split("\n")
         result = app_tst_bldr(big_jobinfo, log)
         nccl_data = NcclWatchdogParseState.collect(result.event_stream)[0]
 
         assert len(nccl_data.stacktrace_by_key) == 1
         trace_content = list(nccl_data.stacktrace_by_key.keys())[0]
-        assert "#0 at" in trace_content
-        assert "#1 at" in trace_content
-        assert "#2 at" in trace_content
+        assert "#0 forward" in trace_content
+        assert "#1 backward" in trace_content
+        assert "#2 step" in trace_content
         assert "Some other log line" not in trace_content
 
     def test_stack_trace_ends_after_max_lookahead(self, app_tst_bldr, big_jobinfo):
         """Stack trace collection stops after 20 consecutive non-stack lines."""
         lines = ["[rank0]:[E118 15:31:43.493196954 ProcessGroupNCCL.cpp:603] Stack trace of the failed collective:"]
-        lines.append("#0 at /redacted_path/6c8972f9:603")
+        lines.append("#0 forward from /a/b.py:603")
         # Add 25 non-stack lines (exceeds default max_lookahead of 20)
         for i in range(25):
             lines.append(f"Non-stack log line {i}")
         # This stack line comes after the lookahead limit and should not be included
-        lines.append("#1 at /redacted_path/6c8972f9:1234")
+        lines.append("#1 backward from /a/b.py:1234")
 
         result = app_tst_bldr(big_jobinfo, lines)
         nccl_data = NcclWatchdogParseState.collect(result.event_stream)[0]
 
         assert len(nccl_data.stacktrace_by_key) == 1
         trace_content = list(nccl_data.stacktrace_by_key.keys())[0]
-        assert "#0 at" in trace_content
-        assert "#1 at" not in trace_content
+        assert "#0 forward" in trace_content
+        assert "#1 backward" not in trace_content
 
 
 class TestCollectRankpulseAll:
@@ -465,8 +465,8 @@ class TestCollectRankpulseAll:
     def test_collects_nccl_and_rankpulse(self, app_tst_bldr, big_jobinfo):
         """Both accumulators emit data consumed by the combined collector."""
         combined_log = """[rank0]:[E118 15:31:43.493196954 ProcessGroupNCCL.cpp:603] Stack trace of the failed collective:
-#0 at /redacted_path/6c8972f9:603
-#1 at /redacted_path/6c8972f9:1234
+#0 forward from /a/b.py:603
+#1 backward from /a/b.py:1234
 [rank0]:[E1014 22:57:41.268311790 ProcessGroupNCCL.cpp:685] [Rank 0] Watchdog caught collective operation timeout: WorkNCCL(SeqNum=123, OpType=ALLREDUCE, NumelIn=1024, NumelOut=1024, Timeout(ms)=600000) ran for 600000 milliseconds before timing out.
 [RANK 0] rankpulse - INFO: CPU hang detected at [2025-10-14 03:01:37]: GPU 0% for 5s
 [RANK 0] rankpulse - INFO: ----- CPU callstack -----

@@ -89,7 +89,12 @@ def _untagged_rules() -> list[Rule]:
         ),
         FilterRule(name="filter", author="test", location=location, processor=lambda context: None),
         ExtractorAccumulatorRule(
-            name="accumulator", author="test", location=location, match_re="trigger", factory=lambda: None
+            name="accumulator",
+            author="test",
+            location=location,
+            match_re="trigger",
+            factory=lambda: None,
+            body_patterns=("trigger",),
         ),
         RefinerRule(name="refiner", author="test", location=location, processor=lambda context: None),
         CollectorRule(
