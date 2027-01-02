@@ -7,7 +7,7 @@ import hashlib
 from typing import Optional
 
 from attribution_lib.decision_trace_recorder import NodeSymptomSnapshot, snapshot_bad_nodes
-from attribution_lib.rule_types.bases import OrderedLoader, OrderedSubEngine, rule_type
+from attribution_lib.rule_types.bases import OrderedLoader, OrderedSubEngine, executing, rule_type
 from attribution_lib.rule_types.definitions import (
     ExecutionContext,
     RefinerContext,
@@ -57,7 +57,8 @@ class RefinerEngine(OrderedSubEngine[RefinerRule, RefinerProcessor]):
                 before = set(symptoms.symptoms()) if symptoms is not None else set()
                 if cached_bad is None:
                     cached_bad = snapshot_bad_nodes(my_bad_nodes)
-            processor(context)
+            with executing(context.event_stream, name):
+                processor(context)
             if recorder is not None and before is not None:
                 after = set(symptoms.symptoms()) if symptoms is not None else set()
                 after_bad = snapshot_bad_nodes(my_bad_nodes)

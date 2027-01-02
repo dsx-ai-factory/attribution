@@ -19,7 +19,7 @@ from attribution_lib.core import (
     get_bundled_rules_path,
 )
 from attribution_lib.decision_trace_recorder import Action, DecisionRecorder, NodeType
-from attribution_lib.events import EventManager
+from attribution_lib.events import BAD_PAIR_EVENT_TYPES, EventManager
 from attribution_lib.failed_node_provenance import FailedNodeResolution
 from attribution_lib.filter import run_post_outcome_refiners, run_pre_outcome_refiners, run_scrub_phase_refiners
 from attribution_lib.hooks import singlehooks
@@ -42,6 +42,7 @@ from attribution_lib.bundled_rules.common.scheduler_formatting import (
 )
 from attribution_lib.sources import Source, SourceSet, SymptomSet
 from attribution_lib.symptoms.symptom_enums import RegisteredSymptoms
+from test_support.provenance import graph, inputs, recording
 
 
 @pytest.fixture(autouse=True)
@@ -1195,7 +1196,11 @@ class TestIBSymptomCleanup:
         assert "EFA Error-5" not in symptoms
 
     def test_ib_error_with_link_down_keeps_link_down(self, stream, obs_ctx, job_info):
-        """CASE 1: IB error + link down = fabric issue. Keep link down, discard IB."""
+        """CASE 1: IB error + link down = fabric issue. Keep link down, discard IB, retire the bad pairs."""
+        stream.mgr.preload_event_types(set(BAD_PAIR_EVENT_TYPES))
+        for event_type in BAD_PAIR_EVENT_TYPES:
+            stream.add_event(event_type, {"node": "node01", "peer": "node02"}, _make_source(obs_ctx))
+        pairs = {f"event:{i}" for (i,) in stream.query_raw("SELECT id FROM events")}
         symptoms = _make_symptoms(
             obs_ctx,
             "IB Error-12 (IBV_WC_RETRY_EXC_ERR)",
@@ -1208,10 +1213,14 @@ class TestIBSymptomCleanup:
             },
         )
 
-        _run_ib_cleanup(stream, job_info, symptoms, bad_nodes)
+        with recording(stream):
+            _run_ib_cleanup(stream, job_info, symptoms, bad_nodes)
 
         assert "link down(east-west)" in symptoms
         assert "IB Error-12 (IBV_WC_RETRY_EXC_ERR)" not in symptoms
+        g = graph(stream)
+        (op,) = (o for o in g.operations if o.action == "retire")
+        assert (op.rule, inputs(g, op.id, "target")) == ("IBSymptomCleanup", pairs)
 
     def test_no_ib_errors_no_change(self, stream, obs_ctx, job_info):
         """When no IB/EFA symptoms exist, nothing is discarded."""

@@ -162,20 +162,13 @@ def test_event_consumption_baseline(benchmark, event_stream, dummy_ctx, simple_j
         node_to_ranks=make_node_to_ranks(node_names, 1),
     )
 
-    def consume_without_committing():
-        """Consume events inside a transaction so every round sees the same rows.
-
-        Returns:
-            Per-node attributions created from the persisted events.
-        """
-        stream.execute("BEGIN TRANSACTION")
-        try:
-            return JobNodeAttributions.from_event_stream(stream, job_info)
-        finally:
-            stream.execute("ROLLBACK")
+    def reactivate():
+        """Consumption retires the rows it reads; reactivate them so every round sees the same rows."""
+        stream.execute("UPDATE events SET status = 1 WHERE context_id = ?", [stream.ctx_id])
 
     attributions = benchmark.pedantic(
-        consume_without_committing,
+        lambda: JobNodeAttributions.from_event_stream(stream, job_info),
+        setup=reactivate,
         rounds=BENCHMARK_ROUNDS,
         warmup_rounds=BENCHMARK_WARMUP_ROUNDS,
         iterations=1,

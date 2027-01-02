@@ -25,6 +25,7 @@ from attribution_lib.observation.inbound import (
 from attribution_lib.resources import AllJobResources, Node, ResourceSet
 from attribution_lib.rules_engine import RuleLoader
 from attribution_lib.sources import Source
+from test_support.provenance import graph, inputs, recording
 
 
 @pytest.fixture(autouse=True)
@@ -100,6 +101,13 @@ def create_event(stream, obs_ctx, event_type, payload, time, line_num, rule="som
     )
     stream.add_event(event_type, payload, source)
     stream.flush()
+
+
+def _filter_recorded(stream, job_info):
+    """Run the filters while journaling as an ``attribute()`` call would; returns the provenance graph."""
+    with recording(stream):
+        filter_events(stream, job_info)
+    return graph(stream)
 
 
 def test_demote_tflops_symptoms(stream, obs_ctx, job_info):
@@ -480,13 +488,14 @@ def test_demote_process_completes_cascade(stream, obs_ctx, job_info):
         stream, obs_ctx, "Attribution.node.bad", {"node": "node01", "symptom": "No such file or directory"}, t2, 200
     )
 
-    filter_events(stream, job_info)
-    stream.flush()
+    graph = _filter_recorded(stream, job_info)
 
-    # Noise event at 200 should be deactivated
-    bad_id = stream.mgr.types.get_id("Attribution.node.bad")
-    rows = stream.query_raw("SELECT status FROM events WHERE event_type=? AND line_num=200", [bad_id])
-    assert rows[0][0] == 0
+    # Noise event at 200 should be deactivated, by one retirement that names it
+    ((noise_id, status),) = stream.query_raw("SELECT id, status FROM events WHERE line_num=200")
+    assert status == 0
+    (op,) = (o for o in graph.operations if o.action == "retire")
+    assert op.rule == "ProcessCompletesCascade"
+    assert inputs(graph, op.id, "target") == {f"event:{noise_id}"}
 
 
 def test_clean_informational_xids_demoted(stream, obs_ctx, job_info):
