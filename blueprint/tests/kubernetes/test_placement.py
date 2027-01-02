@@ -77,7 +77,8 @@ def test_unresolved_or_conflicting_nodes_never_return_partial_placement(nodes) -
 def test_millisecond_samples_inside_fractional_boundaries_only() -> None:
     client = metrics([NODE], [])
     assert lookup(client, START.replace(microsecond=1), END.replace(microsecond=1)).by_name({"head"})
-    assert "[10000ms] @ 110.000" in client.query.call_args.kwargs["query"]
+    assert "[9999ms] @ 110.000" in client.query.call_args.kwargs["query"]
+    assert "== 100.001" in client.query.call_args.kwargs["query"]
 
 
 def test_no_representable_sample_does_not_expand_the_window() -> None:
@@ -85,6 +86,97 @@ def test_no_representable_sample_does_not_expand_the_window() -> None:
     query = lookup(client, START.replace(microsecond=1), START.replace(microsecond=999))
     assert not query.by_name({"head"})
     client.query.assert_not_called()
+    with pytest.raises(PlacementError, match="millisecond"):
+        query.samples("kube_pod_info")
+
+
+def test_single_millisecond_requires_an_exact_sample_without_lookback() -> None:
+    client = metrics([NODE], [])
+    assert lookup(client, START, START.replace(microsecond=1)).by_name({"head"})
+    for call in client.query.call_args_list:
+        query = call.kwargs["query"]
+        assert "timestamp(" in query and "== 100.000" in query and "@ 100.000" in query
+        assert "_over_time" not in query
+
+
+def test_creation_boundary_must_not_follow_the_attempt_start() -> None:
+    with pytest.raises(PlacementError, match="boundary"):
+        PodPlacementLookup(client=metrics(), cluster="test", namespace="work", start=START, end=END, created_since=END)
+
+
+def after_recovery(client: PrometheusClient) -> PodPlacementLookup:
+    return PodPlacementLookup(
+        client=client,
+        cluster="test",
+        namespace="work",
+        start=START,
+        end=END,
+        created_since=datetime.fromtimestamp(90.5, UTC),
+    )
+
+
+@pytest.mark.parametrize("missing", ["creation", "placement", "neither"])
+def test_reused_name_requires_one_verified_current_uid(missing: str) -> None:
+    client = Mock(spec=PrometheusClient)
+    replacement = dict(NODE, uid="replacement", node="gpu-2")
+
+    def query(*, name, **kwargs):
+        if name == "kubernetes_pod_info":
+            return [{"metric": NODE}] if missing == "placement" else [{"metric": NODE}, {"metric": replacement}]
+        if name == "kubernetes_pod_created":
+            rows = [{"metric": POD, "value": [105, "95"]}]
+            if missing != "creation":
+                rows.append({"metric": replacement, "value": [105, "99"]})
+            return rows
+        return [gpu("8")]
+
+    client.query.side_effect = query
+    assert after_recovery(client).by_name({"head"}) == ()
+    assert [call.kwargs["name"] for call in client.query.call_args_list] == [
+        "kubernetes_pod_info",
+        "kubernetes_pod_created",
+    ]
+
+
+@pytest.mark.parametrize("value", [None, [105, "invalid"], [105, "NaN"], [105, "90"], [105, "111"], [105, "89"]])
+def test_unverified_or_prior_pod_is_never_used_after_recovery(value) -> None:
+    client = Mock(spec=PrometheusClient)
+    client.query.side_effect = [[{"metric": NODE}], [{"metric": POD, "value": value}]]
+    assert not after_recovery(client).by_name({"head"})
+    assert client.query.call_count == 2
+
+
+def test_missing_or_conflicting_creation_metadata_leaves_all_pods_unresolved() -> None:
+    client = Mock(spec=PrometheusClient)
+    head = {"metric": POD, "value": [105, "95"]}
+    client.query.side_effect = [
+        [head, dict(head, metric=dict(WORKER, namespace="other"))],
+        [{"metric": NODE}, {"metric": WORKER}],
+        [head],
+        [head, dict(head, value=[105, "96"])],
+        [{"metric": NODE}],
+        [dict(head, metric=dict(POD, uid=""))],
+    ]
+    assert not after_recovery(client).by_uid({"a": "head", "b": "worker"})
+    assert not after_recovery(client).by_name({"head", "worker"})
+    assert not after_recovery(client).by_uid({"a": "head"})
+    assert not after_recovery(client).by_name({"head"})
+
+
+@pytest.mark.parametrize("by_name", [False, True], ids=["known-uids", "service-name"])
+def test_only_the_new_uid_survives_name_reuse_across_recovery(by_name: bool) -> None:
+    client = Mock(spec=PrometheusClient)
+    old = {"metric": dict(POD, uid="old"), "value": [105, "89"]}
+    new = {"metric": POD, "value": [105, "91"]}
+    births = [old, new, new, dict(new, metric=WORKER)]
+    if by_name:
+        # A stale UID can have a creation record but no placement in this window.
+        client.query.side_effect = [[{"metric": NODE}], births, [gpu("8")]]
+        pods = after_recovery(client).by_name({"head"})
+    else:
+        client.query.side_effect = [births, [{"metric": NODE}], [gpu("8")]]
+        pods = after_recovery(client).by_uid({"a": "head", "old": "head"})
+    assert [(p["pod_uid"], p["gpus"]) for p in pods] == [("a", 8)]
 
 
 def test_backend_error_propagates_instead_of_appearing_unresolved() -> None:

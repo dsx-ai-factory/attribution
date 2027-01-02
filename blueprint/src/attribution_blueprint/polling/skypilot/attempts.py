@@ -20,6 +20,7 @@ class Attempt:
     end: datetime
     state: str
     code: str | None
+    recovery_at: datetime | None = None
 
     @property
     def attempt_id(self) -> str:
@@ -41,18 +42,25 @@ class History:
     leading_ends: list[datetime] = field(default_factory=list)
     ambiguous_ends: list[datetime] = field(default_factory=list)
     missing_tasks: set[int] = field(default_factory=set)
+    _recoveries: dict[int, datetime] = field(default_factory=dict)
 
     def close_run(self, task: int, when: datetime, state: str, code: str | None) -> None:
         """Pair an end marker with an open execution of the same task."""
         start = self.open_runs.pop(task, None)
         if start is None:
+            # The previous start may have expired. Later markers can arrive
+            # after the replacement pod exists, so keep the first boundary.
+            if state == "RECOVERING":
+                self._recoveries.setdefault(task, when)
             self.unmatched_ends += 1
             return
         if when <= start:
             # Keep validating later events, but never publish a zero-length run.
             self.ambiguous_ends.append(when)
             return
-        self.attempts.append(Attempt(task, start, when, state, code))
+        self.attempts.append(Attempt(task, start, when, state, code, self._recoveries.get(task)))
+        if state == "RECOVERING":
+            self._recoveries[task] = when
 
 
 def _timeline(events: Iterable[Row], task_ids: Set[int] | None) -> list[tuple[datetime, int | None, Row]]:

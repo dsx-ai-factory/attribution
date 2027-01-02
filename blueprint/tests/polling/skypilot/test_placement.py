@@ -55,6 +55,45 @@ def source(request: Mock) -> SkyPilotSourceAdapter:
     return SkyPilotSourceAdapter(source="example", client=sky)
 
 
+def recovered_run() -> DiscoveredAttempt:
+    events = [
+        dict(task_id=0, timestamp=110, new_status="SUCCEEDED"),
+        dict(task_id=0, timestamp=100, new_status="RUNNING"),
+        # A duplicate recovery marker can follow creation of the replacement.
+        dict(task_id=0, timestamp=98, new_status="RECOVERING"),
+        dict(task_id=0, timestamp=90, new_status="RECOVERING"),
+        dict(task_id=0, timestamp=80, new_status="RUNNING"),
+    ]
+    task = dict(TASK, task_name="train", status="SUCCEEDED", end_at=110)
+    adapter = source(Mock(side_effect=[WORKSPACES, ([task], 1), events]))
+    (run,) = adapter.discover_by_time_range(START, datetime.fromtimestamp(111, UTC))
+    return run
+
+
+@pytest.mark.parametrize("observation", [None, LABELS_ONLY, OBS], ids=["annotation", "cluster", "service"])
+def test_recovery_excludes_a_terminating_pod_still_sampled_in_the_new_run(observation) -> None:
+    run = recovered_run()
+    metadata = HEAD if observation is LABELS_ONLY else ANNOTATED
+    previous = dict(metadata, uid="old", pod="head" if observation is OBS else "old-head")
+    client = Mock(spec=PrometheusClient)
+    # Both pods are visible, but only the new one was created after recovery, during setup.
+    old = {"metric": dict(previous, node="old-node"), "value": [101, "70"]}
+    new = {"metric": NODE, "value": [101, "95"]}
+
+    def query(*, name, **kwargs):
+        if name.startswith("skypilot_"):
+            return [{"metric": previous}, {"metric": metadata}]
+        if name == "kubernetes_pod_created":
+            return [old, new]
+        if name == "kubernetes_pod_info":
+            return [old, new]
+        return [gpu("8")]
+
+    client.query.side_effect = query
+    placement = resolver(client).resolve(run, observations=[observation] if observation else [])
+    assert [(pod["pod_uid"], pod["node_name"]) for pod in placement.pods] == [("a", "gpu-1")]
+
+
 def test_recovery_uses_distinct_pod_uids_in_separate_attempt_windows() -> None:
     """Retain two live observations, then replay after both service maps disappear."""
     task = dict(TASK, internal_services=SERVICES)
@@ -95,6 +134,7 @@ def test_recovery_uses_distinct_pod_uids_in_separate_attempt_windows() -> None:
         [{"metric": NODE}],
         [gpu("8")],
         [{"metric": dict(NODE, uid="c", node="gpu-2")}],
+        [{"metric": dict(POD, uid="c"), "value": [125, "115"]}],
         [gpu("4", uid="c", node="gpu-2")],
     ]
     lookup = resolver(client)
@@ -109,9 +149,11 @@ def test_recovery_uses_distinct_pod_uids_in_separate_attempt_windows() -> None:
     queries = [call.kwargs["query"] for call in client.query.call_args_list]
     assert 'pod=~"head"' in queries[0]
     assert 'uid=~"a"' in queries[1]
-    assert 'uid=~"c"' in queries[3]
-    assert all("[10000ms] @ 109.999" in query for query in queries[:2])
-    assert all("[10000ms] @ 129.999" in query for query in queries[2:])
+    assert 'pod=~"head"' in queries[2]
+    assert "kube_pod_created" in queries[3]
+    assert 'pod=~"head"' in queries[3] and 'uid=~"c"' in queries[4]
+    assert all("[9999ms] @ 109.999" in query for query in queries[:2])
+    assert all("[9999ms] @ 129.999" in query for query in queries[2:])
 
 
 @pytest.mark.parametrize(

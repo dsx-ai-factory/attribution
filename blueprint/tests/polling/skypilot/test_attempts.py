@@ -31,8 +31,22 @@ def test_repeated_recoveries_only_close_an_open_run():
         ]
     )
     assert history.attempts == [
-        Attempt(0, datetime.fromtimestamp(3, UTC), datetime.fromtimestamp(5, UTC), "RECOVERING", None),
-        Attempt(0, datetime.fromtimestamp(8, UTC), datetime.fromtimestamp(9, UTC), "SUCCEEDED", None),
+        Attempt(
+            0,
+            datetime.fromtimestamp(3, UTC),
+            datetime.fromtimestamp(5, UTC),
+            "RECOVERING",
+            None,
+            datetime.fromtimestamp(2, UTC),
+        ),
+        Attempt(
+            0,
+            datetime.fromtimestamp(8, UTC),
+            datetime.fromtimestamp(9, UTC),
+            "SUCCEEDED",
+            None,
+            datetime.fromtimestamp(5, UTC),
+        ),
     ]
     assert history.unmatched_ends == 3
     assert history.open_runs == {}
@@ -68,6 +82,14 @@ def test_attempt_identity_survives_expiration_of_earlier_run():
     first, second = full.attempts
     assert first.attempt_id != second.attempt_id
     assert second.attempt_id == reconstruct(recent).attempts[0].attempt_id
+
+
+def test_recovery_marker_survives_a_missing_start_and_stays_scoped_to_its_task():
+    first, second = reconstruct(
+        [event(5, "CANCELLED", None), event(4, "RUNNING", 1), event(3, "RUNNING"), event(2, "RECOVERING")]
+    ).attempts
+    assert first.recovery_at == datetime.fromtimestamp(2, UTC)
+    assert second.recovery_at is None
 
 
 def test_enum_and_offset_timestamp_preserve_code_and_utc_microseconds():
