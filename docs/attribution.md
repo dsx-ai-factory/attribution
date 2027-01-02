@@ -32,6 +32,39 @@ N.B. Outcomes will become compound in the future, allowing a set of semantically
 
 Primary data for attribution comes from logs, metrics, and telemetry. It is important to track this information throughout the attribution process, so information about the provenance of a given internal representation (symptom, outcome, event, etc) is carried with it. A source will often say from which rule the item originated, as well as the line number, time, and type of data that produced it. See [Events](#events) for how source information is represented on an event record.
 
+For a generic `Python Exception` root cause, the bundled rules retain the final
+exception line as source evidence when it follows a traceback frame from the
+same declared node, replica, and explicit worker labels in one observation. Unlabelled
+tracebacks can also supply evidence when no producer identity is available.
+The source carries the exception type
+and message, original line number, and available timestamp. The symptom remains
+`Python Exception`, and more specific failure rules retain their priority.
+The rules recognize conventional exception suffixes and qualified custom names.
+Other custom names require a matching `raise` statement in the traceback, so
+capitalized metrics such as `Loss: 0.5` do not complete a pending traceback.
+Each frame event carries its own summary, or an explicit absence of one, so
+interleaved labelled and unlabelled workers cannot share exception evidence.
+Each active accumulator retains the last frame in input order for each producer.
+Among these emitted frame events, the latest compatible frame is selected by
+timestamp when all candidates are timestamped, otherwise by ingestion order.
+Keyword provenance is also respected.
+If that traceback is incomplete, the existing keyword-based source is retained
+rather than an older exception summary.
+When pre-filtering is enabled, escaped custom summaries that require `raise`
+verification and escaped displayed `raise` lines reach only the active traceback
+accumulator. They remain filtered from general extraction and keyword matching;
+other callable and keyword exclusions still apply. Unescaped lines follow normal
+extraction, and `pre_filtered=True` bypasses this filter. Lines delivered to the
+accumulator count as accepted input; candidates without an active accumulator
+remain dropped.
+When an observation grows, sources with accumulator rules are re-extracted
+from their complete input so tracebacks can span a cache boundary without
+losing their original line numbers. This also replays small appends without
+completed accumulator events, because a pending match is not checkpointed.
+Other cached sources are retained. Batches with multiple observations of one
+source fingerprint every sibling and use full extraction when any sibling
+changes, avoiding partial replay that drops the other observations' evidence.
+
 `JobInfoBuilder` accepts two optional inputs for a record that represents part of an allocation, such as an array task's participation in an NVRx cycle. `allocation_failure` is a `SchedulerFailure`: the allocation's ID, state, failed node and source. Its time is when the scheduler reported the failure, not when the failure began. `execution_cancellation` is an `ExecutionCancellation` that the caller has established for this record: the record ID, who cancelled it, and a timezone-aware source time. A mismatched record ID or a missing identity or timestamp is rejected.
 
 A supplied cancellation provides the record's cancellation symptom, regardless of the record's raw scheduler state. Independent faults still take precedence. `allocation_failure` changes attribution only together with a cancellation. When the record's state is `NODE_FAIL` and the allocation's failed node is not among the record's nodes, the inherited node failure is not attributed to the record, unless the record's own `failed_node` names a different node that is among its nodes. Omitting both inputs keeps existing behavior.

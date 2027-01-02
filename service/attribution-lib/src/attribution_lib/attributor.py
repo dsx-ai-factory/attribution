@@ -42,7 +42,7 @@ from attribution_lib.observation.inbound import (
     Source as ObservationSource,
 )
 from attribution_lib.observation.processing import EntrySourceBase
-from attribution_lib.rule_types.definitions import RuleId, RuleParameters
+from attribution_lib.rule_types.definitions import ExtractorAccumulatorRule, RuleId, RuleParameters
 from attribution_lib.rules_engine import SOURCE_CONFIGS, body_fallbacks_for, process_observation_source
 
 
@@ -295,17 +295,30 @@ class Attributor:
                 extraction_observations.append(observation)
 
         current_fingerprints = {}
-        observations_by_source: dict[str, InboundObservation] = {}
+        observations_by_source: dict[str, list[InboundObservation]] = {}
         for observation in extraction_observations:
             source_name = observation.context.source.value
-            fingerprint = compute_data_fingerprint(
-                observation.lines,
-                extraction_context=observation.context,
-                body_fallbacks=body_fallbacks_for(observation.context.source, self.job_info),
-            )
+            observations_by_source.setdefault(source_name, []).append(observation)
+        for source_name, source_observations in observations_by_source.items():
+            fingerprints = [
+                compute_data_fingerprint(
+                    observation.lines,
+                    extraction_context=observation.context,
+                    body_fallbacks=body_fallbacks_for(observation.context.source, self.job_info),
+                )
+                for observation in source_observations
+            ]
+            if len(fingerprints) == 1:
+                fingerprint = fingerprints[0]
+            else:
+                # Source-level checkpoints cannot slice individual siblings.
+                # Hash all their fingerprints as one item: any sibling change
+                # invalidates the group and forces a complete extraction.
+                fingerprint = compute_data_fingerprint(
+                    [{"observations": [item.to_dict() if item is not None else None for item in fingerprints]}]
+                )
             if fingerprint is not None:
                 current_fingerprints[source_name] = fingerprint
-            observations_by_source[source_name] = observation
 
         self._source_fingerprints = current_fingerprints
 
@@ -342,17 +355,33 @@ class Attributor:
             ):
                 raise RuntimeError("Cache reported valid but returned incomplete checkpoint state")
             event_manager = cache_result.event_manager
+            event_stream = event_manager.create_stream(job_id_str)
             self._batch_raw_keywords = set(cache_result.metadata.raw_keywords)
+            accumulator_sources = {
+                source
+                for rule in rules_engine.rules.values()
+                if isinstance(rule, ExtractorAccumulatorRule)
+                for source in rule.source_filters
+            }
             incremental_observations = []
             for source_name, diff in cache_result.data_diffs.items():
                 if diff.result == DataDiffResult.NEW_SOURCE:
                     logger.debug("job {}: new source '{}', will extract fully", job_id_str, source_name)
-                    source_observation = observations_by_source.get(source_name)
-                    if source_observation is not None:
-                        incremental_observations.append(source_observation)
+                    incremental_observations.extend(observations_by_source.get(source_name, []))
                 elif diff.result == DataDiffResult.APPENDED:
-                    source_observation = observations_by_source.get(source_name)
-                    if source_observation is not None:
+                    source_observations = observations_by_source.get(source_name)
+                    if source_observations:
+                        source_observation = source_observations[0]
+                        if source_observation.context.source in accumulator_sources:
+                            # Checkpoints contain emitted events, not unfinished
+                            # accumulator state. Replay this source to preserve
+                            # cross-boundary matches and original line numbers.
+                            # This also replays small appends without completed
+                            # accumulator events: absence of an event does not
+                            # prove that there is no unfinished match.
+                            event_stream.remove_observation_events(source_observation.context.source)
+                            incremental_observations.append(source_observation)
+                            continue
                         sliced_lines = source_observation.lines[diff.cached_count :]
                         if sliced_lines:
                             logger.debug(
@@ -372,7 +401,6 @@ class Attributor:
                     job_id_str,
                     len(incremental_observations),
                 )
-                event_stream = event_manager.create_stream(job_id_str)
                 self._batch_raw_keywords.update(
                     _extract_observations(event_stream, incremental_observations, self.job_info, rules_engine)
                 )
@@ -388,7 +416,7 @@ class Attributor:
             else:
                 logger.info("job {}: checkpoint restored, all sources unchanged — skipping extraction", job_id_str)
 
-        self.event_stream = event_manager.create_stream(job_id_str)
+        self.event_stream = event_stream
 
     def attribute(
         self,

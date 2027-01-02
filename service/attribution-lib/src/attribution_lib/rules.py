@@ -4,7 +4,13 @@
 """Public authoring surface for Python rule modules."""
 
 from attribution_lib.declarative.context import const, expr_helper, rows, rule_processor
-from attribution_lib.prefilters import MetricSpec, PreFilterSpec, register_metric_spec, register_pre_filter
+from attribution_lib.prefilters import (
+    AccumulatorOnly,
+    MetricSpec,
+    PreFilterSpec,
+    register_metric_spec,
+    register_pre_filter,
+)
 from attribution_lib.rule_types.definitions import (
     CollectorRule,
     EventTriple,
@@ -36,6 +42,7 @@ from attribution_lib.symptoms.registration import (
 from attribution_lib.symptoms.selector import SymptomSelector
 
 __all__ = [
+    "AccumulatorOnly",
     "CollectorRule",
     "EventTriple",
     "ExtractorAccumulator",

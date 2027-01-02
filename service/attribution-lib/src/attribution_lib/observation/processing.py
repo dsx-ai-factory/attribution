@@ -4,7 +4,7 @@ import re
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import (
     Any,
     Generic,
@@ -412,7 +412,8 @@ class TimeseriesEntryObj(EntryBase):
         # `ts` represents "entry occurred no later than this time". A datetime holds microseconds
         # (see https://docs.python.org/3/library/datetime.html), so leftover nanoseconds round up.
         seconds, micro = divmod(-(-self._ts // 1_000), 10**6)
-        return datetime.fromtimestamp(seconds, self._context.timezone) + timedelta(microseconds=micro)
+        instant = datetime.fromtimestamp(seconds, UTC) + timedelta(microseconds=micro)
+        return instant.astimezone(self._context.timezone)
 
     @method_cache
     def _verified_resources(self, job_info: JobInfo) -> ResourceSet:
