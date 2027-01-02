@@ -29,7 +29,7 @@ from __future__ import annotations
 import re
 import subprocess
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence, Set
 from datetime import timezone
 
 from loguru import logger
@@ -321,7 +321,7 @@ class KubectlLogsConnector:
             argv += [f"--since-time={start.strftime('%Y-%m-%dT%H:%M:%SZ')}"]
         return argv
 
-    def _check_pod_uid(self, pod: str, namespace: str, uids: set[str]) -> None:
+    def _check_pod_uid(self, pod: str, namespace: str, uids: Set[str]) -> None:
         """Check that the live pod is one of the context's pods, not a newer one with the same name.
 
         Raises:
@@ -339,7 +339,7 @@ class KubectlLogsConnector:
         argv = self._build_argv(pod, namespace, context)
         return self._run("logs", argv, f"kubectl logs {pod} -n {namespace}")
 
-    def _run(self, operation: str, argv: list[str], command: str) -> str:
+    def _run(self, operation: str, argv: Sequence[str], command: str) -> str:
         """Run a kubectl command and return its stdout, or an empty string when the pod has no previous container.
 
         The message of an error raised here, which the warning repeats, keeps at most the

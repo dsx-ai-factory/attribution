@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
@@ -109,7 +110,7 @@ def _stub_logs(
     by_pod: dict[str, str],
     *,
     errors: dict[str, Exception] | None = None,
-    live_uids: dict[str, str | Exception] | None = None,
+    live_uids: Mapping[str, str | Exception] | None = None,
 ):
     """Make `subprocess.run` return per-pod stdout, or raise the pod's
     exception from `errors`. `kubectl get pod` returns the pod's UID from
