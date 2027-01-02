@@ -15,6 +15,8 @@ Connectors are located under [`src/attribution_blueprint/connectors/logs/`](../s
 
 A connector is a class satisfying the
 [`LogConnector`](../src/attribution_blueprint/connectors/logs/__init__.py) protocol. Conformance is structural: a class whose members match the protocol satisfies it.
+Besides `source` and `collect`, the protocol declares the attributes `not_queried`, `truncated` and `first_failure`
+of [`EvidenceCollector`](../src/attribution_blueprint/connectors/__init__.py), which say what the last `collect()` did not read.
 
 Additionally, new log connectors need a module-level `_build(...)` that turns a resolved config into an
 instance, and one `register_component(...)` call at module scope that hands that
@@ -38,6 +40,9 @@ class ExampleLogConnector:
     def __init__(self, *, endpoint: str, source: Source):
         self._endpoint = endpoint
         self._source = source
+        # collect() reads everything or raises, so these keep their values.
+        self.not_queried, self.truncated = False, False
+        self.first_failure: Exception | None = None
 
     @property
     def source(self) -> Source:

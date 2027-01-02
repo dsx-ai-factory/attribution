@@ -128,12 +128,14 @@ def test_only_a_query_set_whose_every_template_is_skipped_reports_an_error(mocke
     [report] = result["connector_reports"]
     assert (report["status"], report["reason"]) == ("error", reason)
     assert warning.call_args.args[0] == f"collector Source.SYSLOG failed for ctx 1000001: {reason}"
+    assert conn.not_queried
 
 
 def test_an_empty_query_set_runs_no_query_and_returns_no_observations(mocker):
     mocker.patch("requests.Session.post", side_effect=[])
     conn = VictoriaLogsConnector(endpoint="http://logs.example", source=Source.SYSLOG, templates={Source.SYSLOG: []})
     assert conn.collect(_context()) == []
+    assert conn.not_queried
 
 
 @pytest.mark.parametrize("missing_first", [True, False])
@@ -570,12 +572,15 @@ def test_max_pages_cap_preserves_rows_and_reports_incomplete(mocker):
         ],
     )
     warning = mocker.patch.object(victorialogs.logger, "warning")
+    connector = _connector(limit=2, max_pages=2)
+    connector.first_failure = RuntimeError("earlier")
 
     with pytest.raises(PartialCollectionError, match="page limit of 2") as raised:
-        _connector(limit=2, max_pages=2).collect(_context())
+        connector.collect(_context())
     assert len(json.loads(raised.value.observations[0]["body"])) == 3
     assert post.call_count == 2
     assert any("page limit of 2" in call.args[0] for call in warning.call_args_list)
+    assert (connector.truncated, connector.first_failure) == (True, None)
 
 
 def test_page_budget_preserves_evidence_but_does_not_report_complete(mocker):
@@ -693,6 +698,7 @@ def test_request_failure_retains_pages_and_other_queries(later_query, error_type
     connector = VictoriaLogsConnector(
         endpoint="http://logs.example", source=Source.SYSLOG, templates={Source.SYSLOG: queries}, limit=2
     )
+    connector.truncated, connector.first_failure = later_query, RuntimeError("earlier")
     pipeline, service, output = _reporting_pipeline(mocker)
 
     result, succeeded = pipeline._process_one(_context(), [connector])
@@ -708,6 +714,8 @@ def test_request_failure_retains_pages_and_other_queries(later_query, error_type
     expected = ["one", "three"] if later_query is True else ["two", "one", "three"]
     assert [entry["body"] for entry in json.loads(wire["body"])] == expected
     assert output.write.call_args.args[1]["connector_reports"] == [report]
+    # A later page that fails leaves its query truncated, not failed.
+    assert (connector.truncated, connector.first_failure) == ((False, error) if later_query else (True, None))
 
 
 @pytest.mark.parametrize("failed_first", [True, False], ids=["failure-first", "failure-last"])
@@ -729,6 +737,7 @@ def test_query_failures_attempt_other_queries_and_report_partial(failed_first, e
     assert post.call_count == 2
     assert "must not expose" not in str(raised.value)
     assert [entry for obs in raised.value.observations for entry in json.loads(obs["body"])] == entries
+    assert (connector.first_failure, error.__traceback__) == (error, None)
 
 
 def test_all_query_requests_fail_after_attempting_every_query_and_preserve_first_error(mocker):
@@ -738,12 +747,14 @@ def test_all_query_requests_fail_after_attempting_every_query_and_preserve_first
     connector = VictoriaLogsConnector(
         endpoint="http://logs.example", source=Source.SYSLOG, templates={Source.SYSLOG: ["first", "{missing}", "last"]}
     )
+    connector.truncated, connector.first_failure = True, RuntimeError("earlier")
 
     with pytest.raises(requests.Timeout) as raised:
         connector.collect(_context())
 
     assert raised.value is first
     assert post.call_count == 2
+    assert (connector.not_queried, connector.truncated, connector.first_failure) == (False, False, None)
 
 
 def test_first_page_timeout_propagates_without_replacing_the_error(mocker):
