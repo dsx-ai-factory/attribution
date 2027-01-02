@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
@@ -100,15 +101,31 @@ def _ctx(**extra) -> dict:
     return base
 
 
-def _stub_logs(mocker, by_pod: dict[str, str], *, errors: dict[str, Exception] | None = None):
+def _placement(pod_name: str, pod_uid: str) -> dict:
+    return {"pod_uid": pod_uid, "pod_name": pod_name, "node_name": "kueue-demo-worker", "source": "live"}
+
+
+def _stub_logs(
+    mocker,
+    by_pod: dict[str, str],
+    *,
+    errors: dict[str, Exception] | None = None,
+    live_uids: Mapping[str, str | Exception] | None = None,
+):
     """Make `subprocess.run` return per-pod stdout, or raise the pod's
-    exception from `errors`."""
+    exception from `errors`. `kubectl get pod` returns the pod's UID from
+    `live_uids`, or raises it."""
     errors = errors or {}
 
     def _side_effect(cmd, **_kwargs):
         # `kubectl logs <pod> [flags...]` - first positional after "logs"
         # is the pod name.
         argv = list(cmd)
+        if "get" in argv:
+            uid = live_uids[argv[argv.index("pod") + 1]]
+            if isinstance(uid, Exception):
+                raise uid
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=uid, stderr="")
         try:
             pod = argv[argv.index("logs") + 1]
         except (ValueError, IndexError):  # pragma: no cover - defensive
@@ -588,6 +605,77 @@ def test_multi_byte_output_over_the_cap_in_bytes_reports_partial(mocker):
 
     assert str(excinfo.value) == "kubectl logs: kept the last 64 bytes (max_bytes_per_pod) for 1 of 1 pods"
     assert [_text(o) for o in excinfo.value.observations] == ["█" * 21 + "\n"]
+
+
+def test_a_pod_whose_name_a_newer_pod_reuses_is_a_failed_read(mocker):
+    run = _stub_logs(
+        mocker,
+        {_POD_0: "another job\n", _POD_1: "rank=1\n"},
+        live_uids={_POD_0: "uid-of-a-newer-pod", _POD_1: "uid-1"},
+    )
+    context = _ctx(pod_placements=[_placement(_POD_0, "uid-0"), _placement(_POD_1, "uid-1")])
+
+    with pytest.raises(PartialCollectionError) as raised:
+        KubectlLogsConnector().collect(context)
+
+    assert str(raised.value) == "kubectl logs: name reused by a newer pod for 1 of 2 pods"
+    assert [_text(o) for o in raised.value.observations] == ["rank=1\n"]
+    assert ["logs", _POD_0] not in [call.args[0][1:3] for call in run.call_args_list]
+
+
+def test_every_pod_name_reused_raises_runtime_error(mocker):
+    _stub_logs(mocker, {_POD_0: "another job\n"}, live_uids={_POD_0: "uid-of-a-newer-pod"})
+    context = _ctx(pod_names=[_POD_0], pod_placements=[_placement(_POD_0, "uid-0")])
+
+    with pytest.raises(KubectlLogsRuntimeError, match="name reused by a newer pod for 1 of 1 pods"):
+        KubectlLogsConnector().collect(context)
+
+
+def test_a_pod_deleted_before_its_uid_is_read_is_a_failed_read(mocker):
+    _stub_logs(mocker, {}, live_uids={_POD_0: _NOT_FOUND})
+    context = _ctx(pod_names=[_POD_0], pod_placements=[_placement(_POD_0, "uid-0")])
+
+    with pytest.raises(KubectlLogsRuntimeError, match=r"exited 1 \(NotFound\) for 1 of 1 pods"):
+        KubectlLogsConnector().collect(context)
+
+
+def test_a_pod_recreated_within_the_context_is_read(mocker):
+    _stub_logs(mocker, {_POD_0: "second try\n"}, live_uids={_POD_0: "uid-b"})
+    context = _ctx(pod_names=[_POD_0], pod_placements=[_placement(_POD_0, "uid-a"), _placement(_POD_0, "uid-b")])
+
+    assert [_text(o) for o in KubectlLogsConnector().collect(context)] == ["second try\n"]
+
+
+def test_only_a_pod_with_a_known_uid_is_checked(mocker):
+    run = _stub_logs(mocker, {_POD_0: "rank=0\n", _POD_1: "rank=1\n"}, live_uids={_POD_0: "uid-0"})
+    context = _ctx(pod_placements=[_placement(_POD_0, "uid-0"), _placement(_POD_1, "")])
+
+    observations = KubectlLogsConnector().collect(context)
+
+    assert len(observations) == 2
+    assert [call.args[0][1] for call in run.call_args_list] == ["get", "logs", "logs"]
+
+
+def test_the_uid_check_uses_the_configured_cluster(mocker):
+    run = _stub_logs(mocker, {_POD_0: "rank=0\n"}, live_uids={_POD_0: "uid-0"})
+    context = _ctx(pod_names=[_POD_0], pod_placements=[_placement(_POD_0, "uid-0")])
+
+    KubectlLogsConnector(kubeconfig="/etc/k.yaml", context="prod-batch").collect(context)
+
+    assert run.call_args_list[0].args[0] == [
+        "kubectl",
+        "--kubeconfig",
+        "/etc/k.yaml",
+        "--context",
+        "prod-batch",
+        "get",
+        "pod",
+        _POD_0,
+        "-n",
+        "kueue-demo",
+        "-o",
+        "jsonpath={.metadata.uid}",
+    ]
 
 
 def test_since_time_bounds_to_context_start(mocker):
