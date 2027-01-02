@@ -288,7 +288,20 @@ def calculate_symptoms(
     """Calculate job-level symptoms from per-node attributions and raw keywords.
 
     Aggregates all per-node symptoms into a job-level SymptomSet, then runs
-    refiner rules (including DAG cascade pruning as the final refiner).
+    refiner rules, including DAG cascade pruning before GB200 priority filtering
+    and the final job-lifecycle fallbacks.
+
+    Args:
+        event_stream: Events available to the refiner rules.
+        job_info: Job metadata used by the rules.
+        my_bad_nodes: Per-node and job-level attributions to refine.
+        raw_keywords: Optional raw keyword evidence for fallback rules.
+        extract_job_metadata_from_logfile: Whether refiners may use log metadata.
+        bad_node_result: Optional result to receive the refined BaseSymptom view.
+        recorder: Optional recorder for refinement decisions.
+
+    Returns:
+        The refined job-level symptom set used for outcome selection.
     """
     raw_keywords = raw_keywords or SymptomSet()
 
@@ -302,7 +315,8 @@ def calculate_symptoms(
     # Aggregate per-node symptoms into a job-level SymptomSet[str].
     # Refiners see the full unpruned set; the SuppressNonFatalJobSymptoms refiner
     # then drops "(non-fatal)" informational symptoms from the job level (they stay
-    # on my_bad_nodes), and DAG cascade pruning runs last.
+    # on my_bad_nodes). DAG cascade pruning precedes GB200 priority filtering
+    # and the final job-lifecycle fallbacks.
     for _node, node_group in my_bad_nodes.items():
         for symptom_str in list(node_group.symptoms()):
             symptoms.add(node_group.attributions[symptom_str])

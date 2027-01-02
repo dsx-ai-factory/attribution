@@ -170,12 +170,15 @@ _REFINER_ORDER = [
     "ExtractJobMetadataFallback",
     "_reserved_final_1",
     "Xid149AndNvlinkFiltering",
-    "Gb200PriorityRootCause",
     "_reserved_final_2",
     # After every pre-outcome cleanup, so it sees each cascade symptom's final sources.
     "CudaOomTeardownCascade",
-    # DAG cascade pruning operates on the refined set, not the original
+    # DAG cascade pruning operates on the refined set, not the original.
     "DagCascadePruning",
+    # Filter by GB200 priority only if its trigger survived DAG pruning. Filtering
+    # first can remove a root cause from symptoms while its node evidence prunes
+    # the GB200 trigger, leaving neither symptom available for outcome selection.
+    "Gb200PriorityRootCause",
     # Reads the refined symptoms and changes drops bad pairs. It must run before
     # get_clean_bad_nodes removes IB symptoms from the per-node sets.
     "DropOrphanBadPairs",
@@ -2883,7 +2886,14 @@ def xid149_and_nvlink_filtering(context: RefinerContext):
     name="Gb200PriorityRootCause", author="NVIDIA Attribution team", priority=_priority("Gb200PriorityRootCause")
 )
 def gb200_priority_root_cause(context: RefinerContext):
-    """Priority-based root cause symptom filtering for GB200."""
+    """Filter job symptoms using GB200 triggers that survived DAG pruning.
+
+    Args:
+        context: Refiner context containing the job symptoms after DAG pruning.
+
+    Returns:
+        None. Non-GB200 job symptoms are discarded when a GB200 trigger remains.
+    """
     symptoms = context.symptoms
     if symptoms is None:
         return
@@ -2911,7 +2921,7 @@ def gb200_priority_root_cause(context: RefinerContext):
                 symptoms.discard(sym)
 
 
-# DAG cascade pruning — runs last, on the already-refined symptoms and my_bad_nodes
+# DAG cascade pruning runs before GB200 priority filtering and lifecycle fallbacks.
 
 
 @refiner_def(name="DagCascadePruning", author="NVIDIA Attribution team", priority=_priority("DagCascadePruning"))
@@ -2921,7 +2931,14 @@ def dag_cascade_pruning(context: RefinerContext):
     Translates the full my_bad_nodes to BaseSymptom, applies DAG cascade
     rules, replaces raw symptom names in the job-level symptoms with the
     translated+pruned result, and projects pruning decisions back to
-    my_bad_nodes.
+    my_bad_nodes. Aggregate sources not represented by active node evidence
+    remain available as demoted provenance rather than being purged.
+
+    Args:
+        context: Refiner context containing job symptoms, node evidence, and metadata.
+
+    Returns:
+        None. Updates the aggregate, per-node evidence, and translated symptom view.
     """
     my_bad_nodes = context.my_bad_nodes
     symptoms = context.symptoms
@@ -2929,13 +2946,14 @@ def dag_cascade_pruning(context: RefinerContext):
     if my_bad_nodes is None or symptoms is None or job_info is None:
         return
 
-    # Snapshot which my_bad_nodes symptoms were discarded by earlier refiners
-    all_from_bad_nodes: set[str] = set()
+    # Snapshot the active node sources before pruning and identify earlier discards.
+    sources_from_bad_nodes: dict[str, set[Source]] = {}
     for _node, node_group in my_bad_nodes.items():
         for symptom_str in node_group.symptoms():
             if "non-fatal" not in symptom_str:
-                all_from_bad_nodes.add(symptom_str)
+                sources_from_bad_nodes.setdefault(symptom_str, set()).update(node_group.attributions[symptom_str])
 
+    all_from_bad_nodes = set(sources_from_bad_nodes)
     discarded_by_refiners = all_from_bad_nodes - set(symptoms.symptoms())
 
     node_symptoms_base, skipped = translate_and_prune_node_attributions(
@@ -2946,6 +2964,10 @@ def dag_cascade_pruning(context: RefinerContext):
     context.skipped_symptom_ids = skipped
 
     for s in all_from_bad_nodes & set(symptoms.symptoms()):
+        # Only node evidence is rebuilt below. Retain other aggregate sources as
+        # interesting evidence without letting them reactivate a pruned symptom.
+        source_set = symptoms[s]
+        source_set.discard_selected(set(source_set) - sources_from_bad_nodes[s])
         symptoms.discard(s, purge=True)
     for per_node_set in node_symptoms_base.values():
         for bs, src_set in per_node_set.items():

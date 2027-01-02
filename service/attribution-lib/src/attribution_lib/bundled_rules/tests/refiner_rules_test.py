@@ -15,9 +15,11 @@ from attribution_lib.attr_types import JobNodeAttributions
 from attribution_lib.core import (
     AttributionResult,
     CalcBadNodesAttributionResult,
+    attribute,
     calculate_symptoms,
     get_bundled_rules_path,
 )
+from attribution_lib.decision_trace import build_decision_graph
 from attribution_lib.decision_trace_recorder import Action, DecisionRecorder, NodeType
 from attribution_lib.events import EventManager
 from attribution_lib.failed_node_provenance import FailedNodeResolution
@@ -4425,6 +4427,168 @@ class TestXid149AndNvlinkFiltering:
 
 
 class TestGb200PriorityRootCause:
+    @pytest.mark.parametrize("state", ["FAILED", "PREEMPTED"], ids=["failed", "preempted"])
+    @pytest.mark.parametrize(
+        ("root_cause", "shared_symptom", "expected_aggregate_sources"),
+        [
+            pytest.param(
+                "Stopping nvidia-imex.service",
+                "Connection closed",
+                {"node evidence", "job-level evidence"},
+                id="gb200-discard",
+            ),
+            pytest.param(
+                "kernel panic",
+                "Stopping nvidia-imex.service",
+                {"job-level evidence"},
+                id="dag-discard",
+            ),
+        ],
+    )
+    def test_filtered_symptom_preserves_node_and_job_level_provenance(
+        self, stream, obs_ctx, state, root_cause, shared_symptom, expected_aggregate_sources
+    ):
+        """Preserve both evidence occurrences without reactivating a filtered symptom.
+
+        Args:
+            stream: Event stream for the synthetic job.
+            obs_ctx: Observation context for the source occurrences.
+            state: Final scheduler state.
+            root_cause: Symptom that must determine the final outcome.
+            shared_symptom: Symptom reported by a node and an unlabelled job log.
+            expected_aggregate_sources: Demoted occurrences retained in the aggregate.
+
+        Returns:
+            None.
+        """
+        job_info = _job_info_with(state=state, nodes=["node01", "node02"], scheduler=Scheduler.SLURM)
+        node_source = _make_source(obs_ctx, datum="node evidence", line_num=1)._replace(
+            resources=ResourceSet([Node(hostname="node01")])
+        )
+        job_source = _make_source(obs_ctx, datum="job-level evidence", line_num=2)._replace(resources=ResourceSet([]))
+        bad_nodes = _make_bad_nodes(obs_ctx, {"node01": [root_cause]})
+        bad_nodes.add(["node01"], SourceSet(shared_symptom).add(node_source))
+        bad_nodes.job_level.add(SourceSet(shared_symptom).add(job_source))
+        recorder = DecisionRecorder(job_id=job_info.id)
+
+        result = attribute(
+            event_stream=stream,
+            job_info=job_info,
+            bad_node_result=CalcBadNodesAttributionResult(my_bad_nodes=bad_nodes),
+            extract_job_metadata_from_logfile=False,
+            recorder=recorder,
+        )
+
+        assert result.outcome_attr is not None
+        assert result.outcome_attr.value().outcome == "Fail InfraSW"
+        assert result.outcome_attr.value().root_cause_symptom == root_cause
+        assert set(result.symptoms.symptoms()) == {root_cause}
+        assert list(result.symptoms[shared_symptom]) == []
+        assert {source.datum for source in result.symptoms[shared_symptom].all_sources()} == expected_aggregate_sources
+        graph = build_decision_graph(recorder, result)
+        assert {
+            node.datum
+            for node in graph.nodes
+            if node.node_type == NodeType.EXTRACTION and node.symptom == shared_symptom
+        } == {"node evidence", "job-level evidence"}
+
+    @pytest.mark.parametrize("state", ["FAILED", "PREEMPTED"], ids=["failed", "preempted"])
+    @pytest.mark.parametrize(
+        ("cause", "expected_outcome"),
+        [
+            pytest.param("kernel panic", "Fail InfraSW", id="kernel-panic"),
+            pytest.param("Node reboot initiated", "Fail InfraSW", id="initiated-reboot"),
+            pytest.param("CSP Event GPU Fault", "Fail InfraHW", id="gpu-fault"),
+        ],
+    )
+    def test_cause_that_prunes_imex_survives_full_attribution(self, stream, obs_ctx, state, cause, expected_outcome):
+        """Retain the initiating symptom when DAG pruning removes IMEX stopping.
+
+        Args:
+            stream: Event stream for the synthetic job.
+            obs_ctx: Observation context used to construct node evidence.
+            state: Scheduler state at the end of the job.
+            cause: Failure symptom that cascade-prunes IMEX stopping.
+            expected_outcome: Existing outcome mapping for the surviving cause.
+
+        Returns:
+            None.
+        """
+        job_info = _job_info_with(state=state, scheduler=Scheduler.SLURM)
+        bad_nodes = _make_bad_nodes(obs_ctx, {"node01": [cause, "Stopping nvidia-imex.service"]})
+        result = attribute(
+            event_stream=stream,
+            job_info=job_info,
+            bad_node_result=CalcBadNodesAttributionResult(my_bad_nodes=bad_nodes),
+            extract_job_metadata_from_logfile=False,
+        )
+
+        assert result.outcome_attr is not None
+        assert result.outcome_attr.value().outcome == expected_outcome
+        assert result.outcome_attr.value().root_cause_symptom == cause
+        assert set(result.symptoms.symptoms()) == {cause}
+        assert set(result.bad_nodes_attr.my_bad_nodes["node01"].symptoms()) == {cause}
+
+    @pytest.mark.parametrize(
+        "priority_symptom",
+        [
+            pytest.param("XID-149.4-NETIR_LINK_DOWN-ALIGNMENT_LOSS-0", id="xid149"),
+            pytest.param("Stopping nvidia-imex.service", id="imex"),
+            pytest.param("NV_ERR_FABRIC_MANAGER_NOT_PRESENT", id="fabric-manager"),
+        ],
+    )
+    def test_surviving_priority_symptom_still_filters_job_symptoms(self, stream, obs_ctx, job_info, priority_symptom):
+        """Keep GB200 priority filtering active after its trigger survives the DAG.
+
+        Args:
+            stream: Event stream for the synthetic job.
+            obs_ctx: Observation context used to construct node evidence.
+            job_info: Job metadata passed to the refiners.
+            priority_symptom: GB200 symptom that must survive DAG pruning.
+
+        Returns:
+            None.
+        """
+        bad_nodes = _make_bad_nodes(obs_ctx, {"node01": [priority_symptom, "Connection closed"]})
+        symptoms = _make_symptoms(obs_ctx, priority_symptom, "Connection closed")
+
+        _run(stream, job_info, symptoms, bad_nodes)
+
+        assert set(symptoms.symptoms()) == {priority_symptom}
+        assert priority_symptom in bad_nodes["node01"].symptoms()
+
+    @pytest.mark.parametrize(
+        ("state", "expected_symptoms"),
+        [
+            pytest.param("FAILED", {"the process completes"}, id="failed"),
+            pytest.param("PREEMPTED", {"the process completes", "Job preempted"}, id="preempted"),
+        ],
+    )
+    def test_completion_that_prunes_imex_reaches_outcome_selection(self, stream, obs_ctx, state, expected_symptoms):
+        """Preserve the existing completion cascade when it removes IMEX stopping.
+
+        Args:
+            stream: Event stream for the synthetic job.
+            obs_ctx: Observation context used to construct node evidence.
+            state: Scheduler state at the end of the job.
+            expected_symptoms: Job symptoms retained by the existing completion rules.
+
+        Returns:
+            None.
+        """
+        job_info = _job_info_with(state=state, scheduler=Scheduler.SLURM)
+        bad_nodes = _make_bad_nodes(obs_ctx, {"node01": ["the process completes", "Stopping nvidia-imex.service"]})
+        result = attribute(
+            event_stream=stream,
+            job_info=job_info,
+            bad_node_result=CalcBadNodesAttributionResult(my_bad_nodes=bad_nodes),
+            extract_job_metadata_from_logfile=False,
+        )
+
+        assert result.outcome_attr is not None
+        assert result.outcome_attr.value().outcome == "Pass"
+        assert set(result.symptoms.symptoms()) == expected_symptoms
+
     def test_xid149_keeps_only_root_cause(self, stream, obs_ctx, job_info):
         symptoms = _make_symptoms(
             obs_ctx,
