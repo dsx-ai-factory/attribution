@@ -501,6 +501,18 @@ and `last_run_summaries` to an empty list, when a pass starts. After a pass
 that raised before discovery returned, they used to keep the values of the
 pass before; now they are `0` and empty.
 
+## Pass end metrics
+
+`attribution.contexts.discovered` is now `-1` after a pass whose discovery did
+not complete, where it had no value before. Queries that read it as a count,
+such as a sum or a threshold, must leave out `-1`.
+
+`attribution.pass.last_finished.timestamp` now also has the `reason` and
+`stage` labels of the pass, as `attribution.passes` has. A configuration has
+one series for each status, reason and stage that occurred, so a query that
+expects one series per status must aggregate them, such as with
+`max by (job, installation, config, status)`.
+
 ## Pass observers
 
 An observer passed to `AttributionOrchestrator` must implement the three
