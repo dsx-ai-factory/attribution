@@ -37,6 +37,8 @@ kubectl auth can-i list jobs.batch -n team-a
 kubectl auth can-i list workloads.kueue.x-k8s.io -n team-a
 # Time-range discovery without eca.kueue.namespace:
 kubectl auth can-i list workloads.kueue.x-k8s.io --all-namespaces
+# Pod logs also need get access to Pods:
+kubectl auth can-i get pods -n team-a
 ```
 
 The adapter reads `kueue.x-k8s.io/v1beta1` by default. If the cluster does not
@@ -46,7 +48,8 @@ bare `<version>` when you deploy `kubernetes-daemon`.
 
 Optional capabilities require:
 
-- permission to run `kubectl logs` for the workload pods
+- permission to run `kubectl logs` for the workload pods, including `get` access
+  to Pods
 - network access and credentials for Loki when collecting node syslogs
 - network access to `kubernetes-daemon` or Prometheus when either
   fallback placement source is configured
