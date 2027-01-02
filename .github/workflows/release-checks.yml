@@ -41,6 +41,18 @@ jobs:
           enable-cache: true
       - name: Install Python
         run: uv python install "$UV_PYTHON"
+      - name: Install promtool
+        # The pinned Prometheus image's promtool, so the PromQL checks of the reference monitoring tests run.
+        env:
+          MONITORING_SERVICE_TARGET: 127.0.0.1:8000
+        run: |
+          image="$(docker compose -f blueprint/deploy/monitoring/compose.yaml config --format json \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["prometheus"]["image"])')"
+          container="$(docker create "$image")"
+          mkdir "$RUNNER_TEMP/promtool-bin"
+          docker cp "$container:/bin/promtool" "$RUNNER_TEMP/promtool-bin/promtool"
+          docker rm "$container"
+          echo "$RUNNER_TEMP/promtool-bin" >> "$GITHUB_PATH"
       - name: Test CI tooling
         run: bash .ci/run-tests.sh ci-tests
       - name: Release status
